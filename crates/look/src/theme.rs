@@ -40,6 +40,7 @@ fn ca(hex: u32) -> Hsla {
 }
 
 impl Theme {
+  #[must_use]
   pub fn of(appearance: WindowAppearance) -> Self {
     match appearance {
       WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
@@ -95,6 +96,7 @@ impl Theme {
 
   /// A cell's tint for a load from 0 to 1. The root lifts small loads, which
   /// are most of them, off the floor.
+  #[must_use]
   pub fn heat(&self, load: f32) -> Hsla {
     let load = load.clamp(0.0, 1.0);
     if load < 0.002 {
@@ -105,6 +107,7 @@ impl Theme {
       .opacity(0.06 + (self.heat_top - 0.06) * load.sqrt())
   }
 
+  #[must_use]
   pub fn bars(&self) -> ScrollbarStyle {
     if self.dark {
       return ScrollbarStyle::default();
@@ -117,6 +120,7 @@ impl Theme {
     }
   }
 
+  #[must_use]
   pub fn search(&self) -> TextFieldStyle {
     TextFieldStyle {
       text: self.text,

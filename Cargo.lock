@@ -1132,6 +1132,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "files"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "files-core",
+ "gpui",
+ "gpui_platform",
+ "icons",
+ "lithe",
+ "lithe-build",
+ "look",
+]
+
+[[package]]
+name = "files-core"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1965,6 +1988,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "icons"
+version = "0.1.0"
+dependencies = [
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2469,6 +2499,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "look"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "icons",
+ "image",
+ "lithe",
+ "smallvec",
 ]
 
 [[package]]
@@ -4372,10 +4413,9 @@ dependencies = [
  "async-channel",
  "gpui",
  "gpui_platform",
- "image",
  "lithe",
  "lithe-build",
- "smallvec",
+ "look",
  "tasks-core",
 ]
 
@@ -4384,6 +4424,7 @@ name = "tasks-core"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "icons",
  "windows 0.61.3",
 ]
 

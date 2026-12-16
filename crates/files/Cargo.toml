@@ -1,0 +1,20 @@
+[package]
+name = "files"
+description = "Winoxide Explorer: find a file, open it, put it somewhere else"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+files-core.workspace = true
+icons.workspace = true
+look.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+lithe.workspace = true
+async-channel.workspace = true
+
+[build-dependencies]
+lithe-build.workspace = true

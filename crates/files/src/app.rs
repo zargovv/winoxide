@@ -1,0 +1,1087 @@
+//! The window's state: where we are, what is there, what is selected, and
+//! what is being done. Nothing here waits for a disk or another program.
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use files_core::folder::{self, News};
+use files_core::helper::{Helpers, Running};
+use files_core::job::{Job, Word};
+use files_core::order::{self, Column, Sort};
+use files_core::path::{bad_name, typed};
+use files_core::selection::{Reach, Selection};
+use files_core::{Drive, Entry, Place, sys};
+use gpui::{
+  App, AppContext as _, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable as _,
+  InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, NavigationDirection,
+  ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Styled as _, Subscription,
+  Task, Window, div, point, px,
+};
+use lithe::{Anchors, Host, Motion, Pointer, Scrollbars, TextField, TextFieldEvent};
+use look::{FONT, Theme};
+
+use crate::drag::{Aim, describe, title};
+use crate::list::ROW;
+use crate::pictures::Pictures;
+
+/// How far the folder has answered.
+pub enum State {
+  Reading(Instant),
+  Ready,
+  Failed(SharedString),
+}
+
+/// What the context menu is about.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MenuOf {
+  Selection,
+  Folder,
+}
+
+/// A job under way.
+pub struct Under {
+  id: u64,
+  pub job: Job,
+  /// The program that hasn't answered.
+  pub waiting: Option<String>,
+  pub running: Running,
+}
+
+pub struct Notice {
+  pub text: SharedString,
+  until: Instant,
+}
+
+/// Asked for where there was no window at hand; done with the next frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wish {
+  Rename,
+  Address,
+  /// Pressed outside what was being typed in.
+  Settle,
+}
+
+pub struct Renaming {
+  pub name: OsString,
+  pub field: Entity<TextField>,
+  _sub: Subscription,
+}
+
+pub struct Address {
+  pub field: Entity<TextField>,
+  _sub: Subscription,
+}
+
+/// How soon a folder that doesn't answer is mentioned.
+pub const PATIENCE: Duration = Duration::from_millis(400);
+
+pub struct Explorer {
+  pub m: Motion,
+  pub ptr: Pointer,
+  pub anchors: Anchors,
+  pub bars: Scrollbars,
+  pub theme: Theme,
+  pub focus: FocusHandle,
+  pub search: Entity<TextField>,
+  pub address: Option<Address>,
+  pub query: String,
+
+  pub path: PathBuf,
+  pub back: Vec<PathBuf>,
+  pub forward: Vec<PathBuf>,
+  /// Counts folders opened, so that late answers are told apart.
+  pub visit: u64,
+  pub state: State,
+  pub entries: Arc<Vec<Entry>>,
+  /// What is listed, from the top: indices into `entries`.
+  pub shown: Vec<usize>,
+  pub sort: Sort,
+  pub hidden: bool,
+  pub picked: Selection,
+  /// The paths of what is selected, ready for a drag.
+  pub paths: Arc<Vec<PathBuf>>,
+  /// To be selected once it turns up, and whether to rename it then.
+  expected: Option<(OsString, bool)>,
+  typed: (String, Instant),
+
+  pub places: Vec<Place>,
+  pub drives: Vec<Drive>,
+  pub pictures: Pictures,
+
+  helpers: Helpers,
+  pub jobs: Vec<Under>,
+  next_job: u64,
+  pub notice: Option<Notice>,
+  pub aim: Option<Aim>,
+  pub menu: Option<MenuOf>,
+  pub menu_was: MenuOf,
+  pub menu_at: Point<Pixels>,
+  pub renaming: Option<Renaming>,
+  wish: Option<Wish>,
+  /// The folder the window's title names.
+  titled: PathBuf,
+
+  pub list: ScrollHandle,
+  pub side: ScrollHandle,
+  born: Instant,
+  /// Until the first full frame was reported.
+  began: Option<Instant>,
+  trace: bool,
+  reader: Task<()>,
+  sorter: Task<()>,
+  _subs: Vec<Subscription>,
+}
+
+impl Host for Explorer {
+  fn motion(&mut self) -> &mut Motion {
+    &mut self.m
+  }
+
+  fn pointer(&mut self) -> &mut Pointer {
+    &mut self.ptr
+  }
+}
+
+impl Explorer {
+  pub fn new(
+    start: Option<PathBuf>,
+    began: Instant,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) -> Self {
+    let theme = Theme::of(window.appearance());
+    let search =
+      cx.new(|cx| TextField::new(theme.search(), window, cx).placeholder("Search this folder"));
+    let mut m = Motion::new();
+    m.set_reduced(lithe::platform::reduced_motion("FILES_REDUCED_MOTION"));
+    let subs = vec![
+      cx.subscribe(&search, |this, _, e: &TextFieldEvent, cx| {
+        if matches!(e, TextFieldEvent::Changed) {
+          this.searched(cx);
+        }
+      }),
+      cx.observe_window_appearance(window, |this, window, cx| {
+        this.set_theme(&Theme::of(window.appearance()), cx);
+      }),
+    ];
+    let focus = cx.focus_handle();
+    window.focus(&focus, cx);
+    let (pictures, fetched) = Pictures::new();
+    cx.spawn(async move |this, cx| {
+      while let Ok(first) = fetched.recv().await {
+        let taken = this.update(cx, |this, cx| {
+          this.pictures.take(first);
+          while let Ok(more) = fetched.try_recv() {
+            this.pictures.take(more);
+          }
+          cx.notify();
+        });
+        if taken.is_err() {
+          return;
+        }
+      }
+    })
+    .detach();
+    let places = sys::places();
+    let start = start
+      .or_else(|| places.first().map(|p| p.path.clone()))
+      .unwrap_or_else(|| PathBuf::from("/"));
+    let helpers = Helpers::default();
+    helpers.warm();
+    let mut new = Self {
+      m,
+      ptr: Pointer::default(),
+      anchors: Anchors::default(),
+      bars: Scrollbars::default(),
+      theme,
+      focus,
+      search,
+      address: None,
+      query: String::new(),
+      path: PathBuf::new(),
+      back: Vec::new(),
+      forward: Vec::new(),
+      visit: 0,
+      state: State::Ready,
+      entries: Arc::default(),
+      shown: Vec::new(),
+      sort: Sort {
+        column: Column::Name,
+        descending: false,
+      },
+      hidden: false,
+      picked: Selection::default(),
+      paths: Arc::default(),
+      expected: None,
+      typed: (String::new(), began),
+      places,
+      drives: Vec::new(),
+      pictures,
+      helpers,
+      jobs: Vec::new(),
+      next_job: 0,
+      notice: None,
+      aim: None,
+      menu: None,
+      menu_was: MenuOf::Folder,
+      menu_at: Point::default(),
+      renaming: None,
+      wish: None,
+      titled: PathBuf::new(),
+      list: ScrollHandle::new(),
+      side: ScrollHandle::new(),
+      born: began,
+      began: Some(began),
+      trace: std::env::var("FILES_TRACE").is_ok_and(|v| !v.is_empty()),
+      reader: Task::ready(()),
+      sorter: Task::ready(()),
+      _subs: subs,
+    };
+    Self::follow_drives(cx);
+    new.enter(start, cx);
+    new
+  }
+
+  fn set_theme(&mut self, theme: &Theme, cx: &mut Context<Self>) {
+    self.theme = *theme;
+    self
+      .search
+      .update(cx, |s, cx| s.set_style(theme.search(), cx));
+    cx.notify();
+  }
+
+  /// Notices disks that come and go. Each is asked for its name and space
+  /// once, on a thread of its own: one that sleeps holds up nobody.
+  fn follow_drives(cx: &mut Context<Self>) {
+    cx.spawn(async move |this, cx| {
+      loop {
+        let now = cx.background_spawn(async { sys::drives() }).await;
+        let updated = this.update(cx, |this, cx| {
+          let before = std::mem::take(&mut this.drives);
+          let changed = before.len() != now.len();
+          for drive in now {
+            if let Some(known) = before.iter().find(|d| d.root == drive.root) {
+              this.drives.push(known.clone());
+            } else {
+              this.drives.push(drive.clone());
+              Self::ask_drive(drive, cx);
+            }
+          }
+          if changed {
+            cx.notify();
+          }
+        });
+        if updated.is_err() {
+          return;
+        }
+        cx.background_executor().timer(Duration::from_secs(4)).await;
+      }
+    })
+    .detach();
+  }
+
+  fn ask_drive(drive: Drive, cx: &mut Context<Self>) {
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+      let _ = tx.send_blocking(sys::ask(drive));
+    });
+    cx.spawn(async move |this, cx| {
+      let Ok(answer) = rx.recv().await else { return };
+      let _ = this.update(cx, |this, cx| {
+        if let Some(d) = this.drives.iter_mut().find(|d| d.root == answer.root) {
+          *d = answer;
+        }
+        cx.notify();
+      });
+    })
+    .detach();
+  }
+
+  /// Opens a folder and remembers the one we leave.
+  pub fn go(&mut self, to: PathBuf, cx: &mut Context<Self>) {
+    if to == self.path {
+      self.reload(cx);
+      return;
+    }
+    let from = self.path.clone();
+    // Going up, the folder we come from is selected.
+    let up = from.parent() == Some(&to);
+    self.expected = from.file_name().filter(|_| up).map(|n| (n.into(), false));
+    self.back.push(from);
+    self.forward.clear();
+    self.enter(to, cx);
+  }
+
+  pub fn go_back(&mut self, cx: &mut Context<Self>) {
+    if let Some(to) = self.back.pop() {
+      self.forward.push(self.path.clone());
+      self.expected = None;
+      self.enter(to, cx);
+    }
+  }
+
+  pub fn go_forward(&mut self, cx: &mut Context<Self>) {
+    if let Some(to) = self.forward.pop() {
+      self.back.push(self.path.clone());
+      self.expected = None;
+      self.enter(to, cx);
+    }
+  }
+
+  pub fn go_up(&mut self, cx: &mut Context<Self>) {
+    if let Some(up) = self.path.parent() {
+      self.go(up.to_path_buf(), cx);
+    }
+  }
+
+  fn enter(&mut self, to: PathBuf, cx: &mut Context<Self>) {
+    if let Some(drive) = self.drives.iter().find(|d| to.starts_with(&d.root)) {
+      Self::ask_drive(drive.clone(), cx);
+    }
+    self.path = to;
+    self.visit += 1;
+    // At once: what is listed must never belong to another folder.
+    self.entries = Arc::default();
+    self.shown.clear();
+    self.picked.clear();
+    self.paths = Arc::default();
+    self.menu = None;
+    self.renaming = None;
+    self.address = None;
+    self.sorter = Task::ready(());
+    if !self.query.is_empty() {
+      self.query.clear();
+      self.search.update(cx, |s, cx| s.set_text("", cx));
+    }
+    self.list.set_offset(Point::default());
+    self.read(cx);
+  }
+
+  pub fn reload(&mut self, cx: &mut Context<Self>) {
+    self.read(cx);
+  }
+
+  fn read(&mut self, cx: &mut Context<Self>) {
+    self.state = State::Reading(Instant::now());
+    let news = folder::open(self.path.clone());
+    // Replacing the task drops the one before, and with it its thread's ear.
+    self.reader = cx.spawn(async move |this, cx| {
+      while let Ok(news) = news.recv().await {
+        let taken = this.update(cx, |this, cx| match news {
+          News::Read(entries) => this.arrange(entries, cx),
+          News::Failed(why) => {
+            this.entries = Arc::default();
+            this.state = State::Failed(why.into());
+            this.refilter();
+            cx.notify();
+          }
+        });
+        if taken.is_err() {
+          return;
+        }
+      }
+    });
+    let visit = self.visit;
+    cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(PATIENCE).await;
+      let _ = this.update(cx, |this, cx| {
+        if this.visit == visit && matches!(this.state, State::Reading(_)) {
+          cx.notify();
+        }
+      });
+    })
+    .detach();
+    cx.notify();
+  }
+
+  /// Orders entries elsewhere: a folder can hold a hundred thousand.
+  fn arrange(&mut self, mut entries: Vec<Entry>, cx: &mut Context<Self>) {
+    let sort = self.sort;
+    self.sorter = cx.spawn(async move |this, cx| {
+      let entries = cx
+        .background_spawn(async move {
+          order::arrange(&mut entries, sort);
+          entries
+        })
+        .await;
+      let _ = this.update(cx, |this, cx| {
+        this.entries = Arc::new(entries);
+        this.state = State::Ready;
+        this.refilter();
+        this.meet_expected(cx);
+        cx.notify();
+      });
+    });
+  }
+
+  pub fn sort_by(&mut self, column: Column, cx: &mut Context<Self>) {
+    self.sort = Sort {
+      column,
+      descending: if self.sort.column == column {
+        !self.sort.descending
+      } else {
+        // The latest and the largest are what one looks for.
+        matches!(column, Column::Modified | Column::Size)
+      },
+    };
+    self.arrange(self.entries.to_vec(), cx);
+    cx.notify();
+  }
+
+  fn searched(&mut self, cx: &mut Context<Self>) {
+    self.query = self.search.read(cx).text().to_string();
+    self.refilter();
+    self.list.set_offset(Point::default());
+    cx.notify();
+  }
+
+  pub fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
+    self.hidden = !self.hidden;
+    self.refilter();
+    cx.notify();
+  }
+
+  fn refilter(&mut self) {
+    self.shown = order::shown(&self.entries, &self.query, self.hidden);
+    let entries = self.entries.clone();
+    self.picked.keep(&names(&entries, &self.shown));
+    self.refresh_paths();
+  }
+
+  /// Keeps the paths in step with the selection.
+  pub fn refresh_paths(&mut self) {
+    self.paths = Arc::new(
+      self
+        .shown
+        .iter()
+        .map(|i| &self.entries[*i].name)
+        .filter(|n| self.picked.has(n))
+        .map(|n| self.path.join(n))
+        .collect(),
+    );
+  }
+
+  fn meet_expected(&mut self, cx: &mut Context<Self>) {
+    let Some((name, rename)) = self.expected.take() else {
+      return;
+    };
+    let at = self
+      .shown
+      .iter()
+      .position(|i| self.entries[*i].name == name);
+    let Some(at) = at else {
+      // Not there yet: the next reading may bring it.
+      self.expected = Some((name, rename));
+      return;
+    };
+    self.pick(&name, Reach::Only, cx);
+    self.show_row(at);
+    if rename {
+      self.wish = Some(Wish::Rename);
+    }
+  }
+
+  pub fn pick(&mut self, name: &OsStr, reach: Reach, cx: &mut Context<Self>) {
+    let entries = self.entries.clone();
+    self.picked.pick(&names(&entries, &self.shown), name, reach);
+    self.refresh_paths();
+    cx.notify();
+  }
+
+  fn step(&mut self, by: isize, reach: Reach, cx: &mut Context<Self>) {
+    let entries = self.entries.clone();
+    if let Some(at) = self.picked.step(&names(&entries, &self.shown), by, reach) {
+      self.show_row(at);
+    }
+    self.refresh_paths();
+    cx.notify();
+  }
+
+  fn view_height(&self) -> f32 {
+    f32::from(self.list.bounds().size.height)
+  }
+
+  fn show_row(&mut self, row: usize) {
+    let (top, view) = (row as f32 * ROW, self.view_height());
+    let at = -f32::from(self.list.offset().y);
+    if top < at {
+      self.bars.scroll_to("files", top);
+    } else if view > 0.0 && top + ROW > at + view {
+      self.bars.scroll_to("files", top + ROW - view);
+    }
+  }
+
+  /// Opens what is selected: the one folder here, files in their programs.
+  pub fn open_selected(&mut self, cx: &mut Context<Self>) {
+    /// More at once is rather a slip than a wish.
+    const MOST: usize = 15;
+    let chosen: Vec<(PathBuf, bool)> = self
+      .shown
+      .iter()
+      .map(|i| &self.entries[*i])
+      .filter(|e| self.picked.has(&e.name))
+      .map(|e| (self.path.join(&e.name), e.folder))
+      .collect();
+    if let [(path, true)] = chosen.as_slice() {
+      self.go(path.clone(), cx);
+      return;
+    }
+    if chosen.len() > MOST {
+      self.tell(
+        format!("Select up to {MOST} files to open them together"),
+        cx,
+      );
+      return;
+    }
+    for (path, folder) in chosen {
+      if !folder {
+        self.start(Job::Open(path), cx);
+      }
+    }
+  }
+
+  pub fn tell(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+    const FOR: Duration = Duration::from_secs(8);
+    self.notice = Some(Notice {
+      text: text.into(),
+      until: Instant::now() + FOR,
+    });
+    cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(FOR).await;
+      let _ = this.update(cx, |this, cx| {
+        if this
+          .notice
+          .as_ref()
+          .is_some_and(|n| n.until <= Instant::now())
+        {
+          this.notice = None;
+          cx.notify();
+        }
+      });
+    })
+    .detach();
+    cx.notify();
+  }
+
+  pub fn drags_out(&self) -> bool {
+    self.jobs.iter().any(|j| matches!(j.job, Job::Drag(_)))
+  }
+
+  /// Hands a job to a helper process and listens for its answer.
+  pub fn start(&mut self, job: Job, cx: &mut Context<Self>) {
+    let (running, words) = self.helpers.start(job.clone());
+    let id = self.next_job;
+    self.next_job += 1;
+    self.jobs.push(Under {
+      id,
+      job,
+      waiting: None,
+      running,
+    });
+    cx.spawn(async move |this, cx| {
+      while let Ok(word) = words.recv().await {
+        let _ = this.update(cx, |this, cx| this.heard(id, word, cx));
+      }
+    })
+    .detach();
+    cx.notify();
+  }
+
+  fn heard(&mut self, id: u64, word: Word, cx: &mut Context<Self>) {
+    let Some(at) = self.jobs.iter().position(|j| j.id == id) else {
+      return;
+    };
+    match word {
+      Word::Waiting(who) => self.jobs[at].waiting = Some(who),
+      Word::Done => {
+        let Under { job, .. } = self.jobs.remove(at);
+        // Where Windows can't tell us of changes, as on some shares.
+        if !matches!(
+          job,
+          Job::Drag(_) | Job::Open(_) | Job::Reveal(_) | Job::Keep { .. }
+        ) {
+          self.reload(cx);
+        }
+      }
+      Word::Failed(why) => {
+        let Under { job, .. } = self.jobs.remove(at);
+        self.expected = None;
+        self.tell(format!("{}: {why}", about(&job)), cx);
+      }
+    }
+    cx.notify();
+  }
+
+  pub fn recycle(&mut self, cx: &mut Context<Self>) {
+    if !self.paths.is_empty() {
+      self.start(Job::Recycle(self.paths.to_vec()), cx);
+    }
+  }
+
+  pub fn keep(&mut self, cut: bool, cx: &mut Context<Self>) {
+    if self.paths.is_empty() {
+      return;
+    }
+    let what = describe(&self.paths);
+    let paths = self.paths.to_vec();
+    self.start(Job::Keep { paths, cut }, cx);
+    self.tell(
+      if cut {
+        format!("{what} will move where you paste")
+      } else {
+        format!("{what} copied")
+      },
+      cx,
+    );
+  }
+
+  pub fn paste(&mut self, cx: &mut Context<Self>) {
+    self.start(Job::Paste(self.path.clone()), cx);
+  }
+
+  pub fn new_folder(&mut self, cx: &mut Context<Self>) {
+    if !matches!(self.state, State::Ready) {
+      return;
+    }
+    let taken = |n: &str| self.entries.iter().any(|e| e.label.eq_ignore_ascii_case(n));
+    let mut name = "New folder".to_string();
+    let mut n = 2;
+    while taken(&name) {
+      name = format!("New folder ({n})");
+      n += 1;
+    }
+    self.expected = Some((name.clone().into(), true));
+    self.start(
+      Job::NewFolder {
+        within: self.path.clone(),
+        name: name.into(),
+      },
+      cx,
+    );
+  }
+
+  pub fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(entry) = self
+      .picked
+      .lead()
+      .filter(|l| self.picked.has(l))
+      .and_then(|l| self.entries.iter().find(|e| e.name == l))
+    else {
+      return;
+    };
+    let (name, label) = (entry.name.clone(), entry.label.clone());
+    // The extension stays unless it is chosen on purpose.
+    let stem = if entry.folder {
+      label.len()
+    } else {
+      Path::new(&label)
+        .file_stem()
+        .map_or(label.len(), |s| s.to_string_lossy().len())
+    };
+    let style = self.theme.search();
+    let field = cx.new(|cx| TextField::new(style, window, cx));
+    field.update(cx, |f, cx| {
+      f.set_text(&label, cx);
+      f.select_range(0..stem, cx);
+    });
+    let handle = field.read(cx).focus_handle(cx);
+    window.focus(&handle, cx);
+    let sub = cx.subscribe_in(&field, window, |this, _, e: &TextFieldEvent, window, cx| {
+      if matches!(e, TextFieldEvent::Submitted) {
+        this.finish_rename(true, window, cx);
+      }
+    });
+    self.renaming = Some(Renaming {
+      name,
+      field,
+      _sub: sub,
+    });
+    cx.notify();
+  }
+
+  pub fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+    let Some(r) = self.renaming.take() else {
+      return;
+    };
+    window.focus(&self.focus, cx);
+    let text = r.field.read(cx).text().trim().to_string();
+    cx.notify();
+    if !keep || text == r.name.to_string_lossy() {
+      return;
+    }
+    if let Some(why) = bad_name(&text) {
+      self.tell(why, cx);
+      return;
+    }
+    self.expected = Some((text.clone().into(), false));
+    self.start(
+      Job::Rename {
+        path: self.path.join(&r.name),
+        name: text.into(),
+      },
+      cx,
+    );
+  }
+
+  pub fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    let style = self.theme.search();
+    let field = cx.new(|cx| TextField::new(style, window, cx));
+    let text = self.path.display().to_string();
+    field.update(cx, |f, cx| {
+      f.set_text(&text, cx);
+      f.select_everything(cx);
+    });
+    let handle = field.read(cx).focus_handle(cx);
+    window.focus(&handle, cx);
+    let sub = cx.subscribe_in(
+      &field,
+      window,
+      |this, field, e: &TextFieldEvent, window, cx| {
+        if matches!(e, TextFieldEvent::Submitted) {
+          let to = typed(field.read(cx).text());
+          this.address = None;
+          window.focus(&this.focus, cx);
+          match to {
+            Some(to) => this.go(to, cx),
+            None => this.tell(r"Type a full path, such as C:\Users", cx),
+          }
+          cx.notify();
+        }
+      },
+    );
+    self.address = Some(Address { field, _sub: sub });
+    cx.notify();
+  }
+
+  /// Another window, at the same folder.
+  fn new_window(&mut self, cx: &mut Context<Self>) {
+    let opened = std::env::current_exe()
+      .and_then(|exe| std::process::Command::new(exe).arg(&self.path).spawn());
+    if let Err(e) = opened {
+      self.tell(format!("No new window: {e}"), cx);
+    }
+  }
+
+  fn control_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    let shift = e.keystroke.modifiers.shift;
+    match e.keystroke.key.as_str() {
+      "a" => {
+        let entries = self.entries.clone();
+        self.picked.all(&names(&entries, &self.shown));
+        self.refresh_paths();
+        cx.notify();
+      }
+      "c" => self.keep(false, cx),
+      "x" => self.keep(true, cx),
+      "v" => self.paste(cx),
+      "n" if shift => self.new_folder(cx),
+      "n" => self.new_window(cx),
+      "h" => self.toggle_hidden(cx),
+      "r" => self.reload(cx),
+      "l" => self.edit_address(window, cx),
+      "f" | "e" => {
+        let field = self.search.read(cx).focus_handle(cx);
+        window.focus(&field, cx);
+        self.search.update(cx, TextField::select_everything);
+      }
+      _ => {}
+    }
+  }
+
+  fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    let k = &e.keystroke;
+    if k.key == "escape" {
+      self.escape(window, cx);
+      return;
+    }
+    let searching = self.search.read(cx).focus_handle(cx).is_focused(window);
+    if self.renaming.is_some() || self.address.is_some() {
+      return;
+    }
+    if k.modifiers.alt {
+      match k.key.as_str() {
+        "left" => self.go_back(cx),
+        "right" => self.go_forward(cx),
+        "up" => self.go_up(cx),
+        _ => {}
+      }
+      return;
+    }
+    if k.modifiers.control {
+      // In the search field these are about its text.
+      if !searching || !matches!(k.key.as_str(), "a" | "c" | "x" | "v") {
+        self.control_key(e, window, cx);
+      }
+      return;
+    }
+    let reach = if k.modifiers.shift {
+      Reach::Range
+    } else {
+      Reach::Only
+    };
+    let page = ((self.view_height() / ROW) as isize - 1).max(1);
+    match k.key.as_str() {
+      "up" => self.step(-1, reach, cx),
+      "down" => self.step(1, reach, cx),
+      "pageup" => self.step(-page, reach, cx),
+      "pagedown" => self.step(page, reach, cx),
+      "enter" => self.open_selected(cx),
+      "f5" => self.reload(cx),
+      "f4" => self.edit_address(window, cx),
+      "f2" => self.rename(window, cx),
+      _ if searching => {}
+      "home" => self.step(isize::MIN, reach, cx),
+      "end" => self.step(isize::MAX, reach, cx),
+      "delete" => self.recycle(cx),
+      "backspace" => self.go_back(cx),
+      _ => {
+        if let Some(c) = &k.key_char {
+          self.jump(&c.clone(), cx);
+        }
+      }
+    }
+  }
+
+  fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if self.renaming.is_some() {
+      self.finish_rename(false, window, cx);
+    } else if self.address.take().is_some() {
+      window.focus(&self.focus, cx);
+    } else if self.menu.take().is_none() {
+      if self.query.is_empty() {
+        self.picked.clear();
+        self.refresh_paths();
+      } else {
+        self.search.update(cx, |s, cx| s.set_text("", cx));
+        self.searched(cx);
+      }
+      window.focus(&self.focus, cx);
+    }
+    cx.notify();
+  }
+
+  /// Typing goes to the next name that starts like that.
+  fn jump(&mut self, c: &str, cx: &mut Context<Self>) {
+    let now = Instant::now();
+    if now - self.typed.1 > Duration::from_secs(1) {
+      self.typed.0.clear();
+    }
+    self.typed.0.push_str(&c.to_lowercase());
+    self.typed.1 = now;
+    let start = self.typed.0.clone();
+    let found = self.shown.iter().position(|i| {
+      self.entries[*i]
+        .label
+        .to_lowercase()
+        .starts_with(start.as_str())
+    });
+    if let Some(at) = found {
+      let name = self.entries[self.shown[at]].name.clone();
+      self.pick(&name, Reach::Only, cx);
+      self.show_row(at);
+    }
+  }
+
+  pub fn open_menu(&mut self, of: MenuOf, at: Point<Pixels>, cx: &mut Context<Self>) {
+    self.menu = Some(of);
+    self.menu_was = of;
+    self.menu_at = at;
+    cx.notify();
+  }
+
+  /// Scripted steps (`FILES_DEMO`), to check the app without a mouse.
+  pub fn demo(&mut self, action: &str, cx: &mut Context<Self>) {
+    let (name, arg) = action.split_once('=').unwrap_or((action, ""));
+    match name {
+      "go" => self.go(PathBuf::from(arg), cx),
+      "back" => self.go_back(cx),
+      "up" => self.go_up(cx),
+      "down" => self.step(1, Reach::Only, cx),
+      "more" => self.step(1, Reach::Range, cx),
+      "pick" => self.pick(OsStr::new(arg), Reach::Only, cx),
+      "open" => self.open_selected(cx),
+      "menu" => self.open_menu(MenuOf::Selection, point(px(520.), px(300.)), cx),
+      "shut" => {
+        self.menu = None;
+        cx.notify();
+      }
+      "sort" => self.sort_by(
+        match arg {
+          "modified" => Column::Modified,
+          "type" => Column::Type,
+          "size" => Column::Size,
+          _ => Column::Name,
+        },
+        cx,
+      ),
+      "search" => {
+        self.search.update(cx, |s, cx| s.set_text(arg, cx));
+        self.searched(cx);
+      }
+      "rename" => self.wish = Some(Wish::Rename),
+      "address" => self.wish = Some(Wish::Address),
+      "scroll" => self.bars.fling("files", arg.parse().unwrap_or(400.0)),
+      // With `FILES_REHEARSE_DRAG` set, the helper needs no mouse for this.
+      "dragout" => self.drag_out(self.paths.to_vec(), cx),
+      "giveup" => {
+        for j in &self.jobs {
+          j.running.give_up();
+        }
+      }
+      "copy" => self.keep(false, cx),
+      "cut" => self.keep(true, cx),
+      "paste" => self.paste(cx),
+      "newfolder" => self.new_folder(cx),
+      "recycle" => self.recycle(cx),
+      // What is being renamed gets this name.
+      "name" => {
+        if let Some(r) = &self.renaming {
+          r.field.clone().update(cx, |f, cx| f.set_text(arg, cx));
+          self.wish = Some(Wish::Settle);
+        }
+      }
+      "moveto" | "copyto" => {
+        let (paths, to) = (self.paths.to_vec(), self.path.join(arg));
+        let job = if name == "moveto" {
+          Job::Move { paths, to }
+        } else {
+          Job::Copy { paths, to }
+        };
+        self.start(job, cx);
+      }
+      "light" => self.set_theme(&Theme::of(gpui::WindowAppearance::Light), cx),
+      _ => eprintln!("unknown step: {action}"),
+    }
+    cx.notify();
+  }
+
+  fn pressed(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    if self.menu.is_some() && !self.anchors.contains("menu", at) {
+      self.menu = None;
+      cx.notify();
+    }
+    if (self.renaming.is_some() && !self.anchors.contains("rename", at))
+      || (self.address.is_some() && !self.anchors.contains("address", at))
+    {
+      self.wish = Some(Wish::Settle);
+      cx.notify();
+    }
+  }
+}
+
+/// The names listed, from the top.
+pub fn names<'a>(entries: &'a [Entry], shown: &[usize]) -> Vec<&'a OsStr> {
+  shown.iter().map(|i| entries[*i].name.as_os_str()).collect()
+}
+
+/// What a job was about, for when it failed.
+fn about(job: &Job) -> String {
+  match job {
+    Job::Drag(p) => format!("{} not dragged", describe(p)),
+    Job::Copy { paths, to } => format!("{} not copied to {}", describe(paths), title(to)),
+    Job::Move { paths, to } => format!("{} not moved to {}", describe(paths), title(to)),
+    Job::Recycle(p) => format!("{} not deleted", describe(p)),
+    Job::Rename { path, .. } => format!("{} not renamed", title(path)),
+    Job::NewFolder { .. } => "No new folder".into(),
+    Job::Open(p) | Job::Reveal(p) => format!("{} not opened", title(p)),
+    Job::Keep { paths, .. } => format!("{} not on the clipboard", describe(paths)),
+    Job::Paste(_) => "Not pasted".into(),
+  }
+}
+
+impl Render for Explorer {
+  fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    let drawing = Instant::now();
+    match self.wish.take() {
+      Some(Wish::Rename) => self.rename(window, cx),
+      Some(Wish::Address) => self.edit_address(window, cx),
+      Some(Wish::Settle) => {
+        self.finish_rename(true, window, cx);
+        if self.address.take().is_some() {
+          window.focus(&self.focus, cx);
+        }
+      }
+      None => {}
+    }
+    if !cx.has_active_drag() {
+      self.aim = None;
+    }
+    if self.titled != self.path {
+      window.set_window_title(&format!("{} - {}", title(&self.path), crate::TITLE));
+      self.titled.clone_from(&self.path);
+    }
+    self.m.begin_frame();
+    let t = self.theme;
+    let title_bar = self.title_bar(window, cx);
+    let sidebar = self.sidebar(cx);
+    let page = self.page(cx);
+    let footer = self.footer(cx);
+    let menu = self.context_menu(window, cx);
+    let root = div()
+      .id("root")
+      .relative()
+      .size_full()
+      .flex()
+      .flex_col()
+      .bg(t.base)
+      .text_color(t.text)
+      .font_family(FONT)
+      .text_size(px(13.))
+      .on_key_down(cx.listener(Self::key))
+      .on_mouse_down(
+        MouseButton::Navigate(NavigationDirection::Back),
+        cx.listener(|this, _, _, cx| this.go_back(cx)),
+      )
+      .on_mouse_down(
+        MouseButton::Navigate(NavigationDirection::Forward),
+        cx.listener(|this, _, _, cx| this.go_forward(cx)),
+      )
+      .on_drag_move(cx.listener(Self::drag_moved))
+      .on_drag_move(cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, _| this.aim = None))
+      .child(lithe::any_press(cx, |this, e, cx| {
+        this.pressed(e.position, cx);
+      }))
+      .child(lithe::press_guard(cx))
+      .child(div().size_0().track_focus(&self.focus))
+      .child(title_bar)
+      .child(
+        div().flex_1().min_h_0().flex().child(sidebar).child(
+          div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .rounded_tl(px(10.))
+            .overflow_hidden()
+            .bg(t.page)
+            .child(div().relative().flex_1().min_h_0().child(page))
+            .child(footer),
+        ),
+      )
+      .children(menu);
+    self.m.end_frame(window);
+    if self.trace {
+      eprintln!(
+        "frame {:.2} ms at {} ms",
+        drawing.elapsed().as_secs_f32() * 1e3,
+        self.born.elapsed().as_millis()
+      );
+    }
+    if matches!(self.state, State::Ready)
+      && let Some(began) = self.began.take()
+    {
+      eprintln!("first full frame after {} ms", began.elapsed().as_millis());
+    }
+    root
+  }
+}
+
+/// A listener that runs `act` on the view.
+pub fn on_press(
+  cx: &Context<Explorer>,
+  act: impl Fn(&mut Explorer, &mut Context<Explorer>) + 'static,
+) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+  cx.listener(move |this, _, _, cx| act(this, cx))
+}

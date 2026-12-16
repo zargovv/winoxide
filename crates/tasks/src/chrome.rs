@@ -7,6 +7,7 @@ use gpui::{
 };
 use lithe::widgets::{CaptionStyle, caption_buttons, caption_width, icon};
 use lithe::{SpringCfg, hp, interactive, layer, mix, press_scale};
+use look::{Face, Tone};
 use tasks_core::format;
 use tasks_core::history::History;
 use tasks_core::tree;
@@ -17,74 +18,7 @@ pub const SIDEBAR: f32 = 200.0;
 const TITLE_BAR: f32 = 44.0;
 const NAV: f32 = 36.0;
 
-/// How a button looks.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Tone {
-  Quiet,
-  Danger,
-}
-
-/// What a button shows.
-#[derive(Clone, Copy)]
-pub struct Face {
-  pub glyph: Option<&'static str>,
-  pub label: &'static str,
-  pub tone: Tone,
-  pub enabled: bool,
-}
-
 impl Tasks {
-  /// A button that sinks under the press.
-  pub fn button(
-    &mut self,
-    key: &str,
-    face: Face,
-    cx: &Context<Self>,
-    act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-  ) -> AnyElement {
-    let t = self.theme;
-    let Face {
-      glyph,
-      label,
-      tone,
-      enabled,
-    } = face;
-    let (hover, press) = if enabled { hp(self, key) } else { (0.0, 0.0) };
-    let danger = self.m.spring(
-      lithe::Key::new("danger:").join(key),
-      f32::from(u8::from(tone == Tone::Danger)),
-      SpringCfg::SNAPPY,
-    );
-    let rest = mix(t.field, t.field.opacity(0.16), hover);
-    let body = mix(rest, mix(t.danger, t.text, hover * 0.12), danger);
-    let ink = if enabled {
-      mix(t.text, t.on_danger, danger)
-    } else {
-      t.faint
-    };
-    let button = div()
-      .id(SharedString::from(key.to_string()))
-      .flex_none()
-      .h(px(30.))
-      .px(px(12.))
-      .flex()
-      .items_center()
-      .gap(px(7.))
-      .rounded(px(7.))
-      .bg(body)
-      .text_color(ink)
-      .children(glyph.map(|g| icon(g, 16.0, ink)))
-      .child(label);
-    let button = if enabled {
-      interactive(key, button, cx).on_click(on_press(cx, act))
-    } else {
-      button
-    };
-    layer(button)
-      .scale(press_scale(press, 0.035))
-      .into_any_element()
-  }
-
   /// The four loads as four warm cells: the app's icon, live.
   fn mark(&mut self) -> impl IntoElement + use<> {
     let t = self.theme;
@@ -295,7 +229,9 @@ impl Tasks {
       .map(|n| (n.text.clone(), n.retry.clone(), n.bad));
     let line = if let Some((text, retry, bad)) = notice {
       let retry = retry.map(|action| {
-        self.button(
+        look::button(
+          self,
+          &t,
           "retry",
           Face {
             glyph: None,

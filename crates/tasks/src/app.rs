@@ -12,14 +12,14 @@ use gpui::{
   RenderImage, ScrollHandle, SharedString, Styled as _, Subscription, Window, div, point, px,
 };
 use lithe::{Anchors, Host, Motion, Pointer, Scrollbars, TextField, TextFieldEvent, layer};
+use look::{FONT, Theme, picture};
 use tasks_core::action::{Action, Failure};
 use tasks_core::history::History;
 use tasks_core::startup::StartupItem;
 use tasks_core::tree::{self, Column, Group, Kind, Order, Row, Sort};
-use tasks_core::{Counters, Icon, Machine, ProcId, Service, Snapshot, Update, sys};
+use tasks_core::{Counters, Machine, ProcId, Service, Snapshot, Update, sys};
 
 use crate::processes::ROW;
-use crate::theme::{FONT, Theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -754,15 +754,6 @@ impl Tasks {
       })
       .collect()
   }
-}
-
-/// An icon as gpui draws it.
-fn picture(icon: Icon) -> Option<Arc<RenderImage>> {
-  // gpui takes BGRA in an RGBA buffer.
-  let buffer = image::RgbaImage::from_raw(icon.side, icon.side, icon.bgra)?;
-  Some(Arc::new(RenderImage::new(smallvec::smallvec![
-    image::Frame::new(buffer)
-  ])))
 }
 
 impl Render for Tasks {

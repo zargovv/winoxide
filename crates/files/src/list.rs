@@ -1,0 +1,421 @@
+//! The folder: its heading, columns and rows.
+
+use files_core::format;
+use files_core::order::Column;
+use files_core::selection::Reach;
+use files_core::{Entry, sys};
+use gpui::{
+  AnyElement, AppContext as _, ClickEvent, Context, InteractiveElement as _, IntoElement,
+  MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+  Styled as _, div, img, prelude::FluentBuilder as _, px,
+};
+use lithe::widgets::icon;
+use lithe::{Key, SpringCfg, hp, interactive, layer, scroll_area};
+use look::{Face, Tone};
+
+use crate::app::{Explorer, MenuOf, PATIENCE, State, on_press};
+use crate::drag::{Dragged, Ghost, describe, title};
+
+pub const ROW: f32 = 32.0;
+const HEAD: f32 = 34.0;
+const COLUMNS: [(&str, Column, f32); 3] = [
+  ("Date modified", Column::Modified, 160.0),
+  ("Type", Column::Type, 170.0),
+  ("Size", Column::Size, 90.0),
+];
+
+impl Explorer {
+  pub fn page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    let heading = self.heading(cx);
+    let heads = self.column_heads(cx);
+    let list = self.rows(cx);
+    // A new folder settles in; a refresh of the same one doesn't.
+    let p = self.m.spring_from(
+      Key::from(("visit", self.visit as usize)),
+      0.0,
+      1.0,
+      SpringCfg::DEFAULT,
+    );
+    let aimed = self.aim.as_ref().is_some_and(|a| a.to == self.path);
+    let t = self.theme;
+    let body = Self::takes(
+      div()
+        .id("page")
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .child(self.anchors.track("list")),
+      &self.path,
+      None,
+      cx,
+    )
+    .on_mouse_down(
+      MouseButton::Left,
+      cx.listener(|this, _, _, cx| {
+        // Rows stop this: only the empty part gets here.
+        this.picked.clear();
+        this.refresh_paths();
+        cx.notify();
+      }),
+    )
+    .on_mouse_down(
+      MouseButton::Right,
+      cx.listener(|this, e: &MouseDownEvent, _, cx| {
+        this.picked.clear();
+        this.refresh_paths();
+        this.open_menu(MenuOf::Folder, e.position, cx);
+      }),
+    )
+    .child(
+      layer(div().absolute().inset_0().child(list))
+        .opacity(p)
+        .offset(0.0, (1.0 - p) * 6.0),
+    )
+    .when(aimed, |d| {
+      d.child(
+        div()
+          .absolute()
+          .inset(px(4.))
+          .rounded(px(8.))
+          .border_2()
+          .border_color(t.accent),
+      )
+    });
+    div()
+      .size_full()
+      .flex()
+      .flex_col()
+      .child(heading)
+      .child(heads)
+      .child(body)
+      .into_any_element()
+  }
+
+  fn heading(&mut self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let t = self.theme;
+    let ready = matches!(self.state, State::Ready);
+    let button = look::button(
+      self,
+      &t,
+      "new",
+      Face {
+        glyph: Some("newfolder"),
+        label: "New folder",
+        tone: Tone::Quiet,
+        enabled: ready,
+      },
+      cx,
+      Self::new_folder,
+    );
+    div()
+      .flex_none()
+      .h(px(58.))
+      .px(px(20.))
+      .flex()
+      .items_center()
+      .justify_between()
+      .gap(px(16.))
+      .child(
+        div()
+          .min_w_0()
+          .truncate()
+          .text_size(px(20.))
+          .font_weight(gpui::FontWeight::SEMIBOLD)
+          .child(title(&self.path)),
+      )
+      .child(button)
+  }
+
+  fn column_heads(&mut self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let t = self.theme;
+    let mut head = div()
+      .flex_none()
+      .h(px(HEAD))
+      .px(px(8.))
+      .flex()
+      .border_b_1()
+      .border_color(t.line)
+      .child(self.head("Name", Column::Name, None, cx));
+    for (name, column, width) in COLUMNS {
+      head = head.child(self.head(name, column, Some(width), cx));
+    }
+    head
+  }
+
+  fn head(
+    &mut self,
+    name: &'static str,
+    column: Column,
+    width: Option<f32>,
+    cx: &Context<Self>,
+  ) -> AnyElement {
+    let t = self.theme;
+    let key = format!("head:{name}");
+    let (hover, _) = hp(self, &key);
+    let sorted = self.sort.column == column;
+    let shown = self.m.spring(
+      Key::new("sorted:").join(name),
+      f32::from(u8::from(sorted)),
+      SpringCfg::SNAPPY,
+    );
+    let turn = self.m.spring(
+      Key::new("turn:").join(name),
+      if sorted && self.sort.descending {
+        0.5
+      } else {
+        0.0
+      },
+      SpringCfg::DEFAULT,
+    );
+    let arrow = icon("arrow", 12.0, t.accent.opacity(shown.clamp(0.0, 1.0))).with_transformation(
+      gpui::Transformation::rotate(gpui::percentage(turn.clamp(0.0, 1.0))),
+    );
+    interactive(
+      &key,
+      div()
+        .id(SharedString::from(key.clone()))
+        .h_full()
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .text_size(px(12.))
+        .text_color(lithe::mix(t.dim, t.text, hover)),
+      cx,
+    )
+    .map(|d| match width {
+      Some(w) => d.flex_none().w(px(w)),
+      None => d.flex_1().min_w_0(),
+    })
+    // Sizes are compared by their right edge.
+    .when(column == Column::Size, gpui::Styled::flex_row_reverse)
+    .on_click(on_press(cx, move |this, cx| this.sort_by(column, cx)))
+    .child(name)
+    .child(arrow)
+    .into_any_element()
+  }
+
+  /// What to say instead of a list.
+  fn instead(&self) -> Option<SharedString> {
+    match &self.state {
+      State::Failed(why) => Some(why.clone()),
+      _ if !self.shown.is_empty() => None,
+      State::Reading(since) if since.elapsed() < PATIENCE => Some("".into()),
+      State::Reading(_) => {
+        let disk = title(self.path.ancestors().last().unwrap_or(&self.path));
+        Some(format!("Waiting for {disk} to answer. You can go elsewhere meanwhile.").into())
+      }
+      State::Ready if !self.query.trim().is_empty() => {
+        Some(format!("Nothing here matches “{}”", self.query.trim()).into())
+      }
+      State::Ready if !self.entries.is_empty() => Some("Only hidden files here".into()),
+      State::Ready => Some("This folder is empty".into()),
+    }
+  }
+
+  fn rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    let t = self.theme;
+    if let Some(text) = self.instead() {
+      return div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(t.dim)
+        .child(text)
+        .into_any_element();
+    }
+    let view = f32::from(self.list.bounds().size.height).max(720.0);
+    let scrolled = (-f32::from(self.list.offset().y)).max(0.0);
+    let first = ((scrolled / ROW) as usize).saturating_sub(4);
+    let last = (((scrolled + view) / ROW) as usize + 5).min(self.shown.len());
+    let mut content = div()
+      .relative()
+      .w_full()
+      // Room below to press on nothing.
+      .h(px(self.shown.len() as f32 * ROW + 40.0));
+    let entries = self.entries.clone();
+    for i in first.min(last)..last {
+      let Some(entry) = self.shown.get(i).and_then(|e| entries.get(*e)) else {
+        break;
+      };
+      content = content.child(
+        div()
+          .absolute()
+          .top(px(i as f32 * ROW + 4.0))
+          .left(px(8.))
+          .right(px(8.))
+          .h(px(ROW))
+          .child(self.row(entry, cx)),
+      );
+    }
+    let (handle, bars, style) = (self.list.clone(), self.bars.clone(), t.bars());
+    scroll_area(self, "files", &handle, &bars, &style, cx, content)
+  }
+
+  fn row(&mut self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
+    let t = self.theme;
+    let path = self.path.join(&entry.name);
+    let key = format!("file:{}", entry.label);
+    let (hover, _) = hp(self, &key);
+    let picked = self.picked.has(&entry.name);
+    let aimed = self.aim.as_ref().is_some_and(|a| a.to == path);
+    let (picture, kind) = self.pictures.of(entry, &path);
+    let picture = picture.map_or_else(
+      || {
+        let glyph = if entry.folder { "folder" } else { "file" };
+        icon(glyph, 18.0, t.faint).into_any_element()
+      },
+      |i| img(i).size(px(18.)).into_any_element(),
+    );
+    let name = self.name(entry);
+    let quiet = |width: f32, text: SharedString| {
+      div()
+        .flex_none()
+        .w(px(width))
+        .px(px(12.))
+        .truncate()
+        .text_size(px(12.))
+        .text_color(t.dim)
+        .child(text)
+    };
+    let modified = entry.modified.map(sys::when).unwrap_or_default();
+    let size = if entry.folder {
+      String::new()
+    } else {
+      format::size(entry.size)
+    };
+    let mut row = interactive(
+      &key,
+      div()
+        .id(SharedString::from(key.clone()))
+        .size_full()
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(t.accent.opacity(f32::from(u8::from(aimed))))
+        .bg(if picked || aimed {
+          t.selected
+        } else {
+          t.hover.opacity(t.hover.a * hover)
+        }),
+      cx,
+    )
+    .child(
+      div()
+        .flex_1()
+        .min_w_0()
+        .pl(px(11.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .when(entry.hidden, |d| d.opacity(0.6))
+        .child(div().flex_none().child(picture))
+        .child(name),
+    )
+    .child(quiet(COLUMNS[0].2, modified.into()))
+    .child(quiet(COLUMNS[1].2, kind))
+    .child(quiet(COLUMNS[2].2, size.into()).text_right());
+    let renaming = self.renaming.as_ref().is_some_and(|r| r.name == entry.name);
+    if renaming {
+      return row.into_any_element();
+    }
+    if entry.folder {
+      row = Self::takes(row, &path, Some("list"), cx);
+    }
+    self.pressable_row(row, entry, path, picked, cx)
+  }
+
+  /// Selecting, opening, the menu, and dragging.
+  fn pressable_row(
+    &self,
+    row: gpui::Stateful<gpui::Div>,
+    entry: &Entry,
+    path: std::path::PathBuf,
+    picked: bool,
+    cx: &Context<Self>,
+  ) -> AnyElement {
+    let [down, up, menu] = [(); 3].map(|()| entry.name.clone());
+    let carried = if picked {
+      self.paths.clone()
+    } else {
+      std::sync::Arc::new(vec![path])
+    };
+    let theme = self.theme;
+    row
+      .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+          cx.stop_propagation();
+          let reach = if e.modifiers.shift {
+            Reach::Range
+          } else if e.modifiers.control {
+            Reach::Toggle
+          } else if this.picked.has(&down) {
+            // Maybe the start of dragging all of them: decided on release.
+            return;
+          } else {
+            Reach::Only
+          };
+          this.pick(&down, reach, cx);
+        }),
+      )
+      .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+        let m = e.modifiers();
+        if m.control || m.shift {
+          return;
+        }
+        if e.click_count() == 2 {
+          this.open_selected(cx);
+        } else if e.click_count() == 1 {
+          this.pick(&up, Reach::Only, cx);
+        }
+      }))
+      .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+          cx.stop_propagation();
+          if !this.picked.has(&menu) {
+            this.pick(&menu, Reach::Only, cx);
+          }
+          this.open_menu(MenuOf::Selection, e.position, cx);
+        }),
+      )
+      .on_drag(Dragged(carried), move |d, offset, _, cx| {
+        let text = describe(&d.0);
+        cx.new(|_| Ghost {
+          text,
+          theme,
+          offset,
+        })
+      })
+      .into_any_element()
+  }
+
+  fn name(&self, entry: &Entry) -> AnyElement {
+    let t = self.theme;
+    if let Some(r) = self.renaming.as_ref().filter(|r| r.name == entry.name) {
+      return div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h(px(26.))
+        .px(px(6.))
+        .flex()
+        .items_center()
+        .rounded(px(5.))
+        .bg(t.page)
+        .border_1()
+        .border_color(t.accent)
+        .child(self.anchors.track("rename"))
+        .child(div().flex_1().min_w_0().child(r.field.clone()))
+        .into_any_element();
+    }
+    div()
+      .min_w_0()
+      .truncate()
+      .child(entry.label.clone())
+      .into_any_element()
+  }
+}

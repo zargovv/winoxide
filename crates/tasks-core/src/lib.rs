@@ -154,18 +154,11 @@ pub struct Service {
   pub pid: u32,
 }
 
-/// A 32-bit picture, BGRA, straight alpha.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Icon {
-  pub side: u32,
-  pub bgra: Vec<u8>,
-}
-
 /// What an executable says about itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileMeta {
   pub description: Option<String>,
-  pub icon: Option<Icon>,
+  pub icon: Option<icons::Icon>,
 }
 
 /// Facts that don't change while the machine runs.

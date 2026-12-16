@@ -7,11 +7,11 @@ use gpui::{
 };
 use lithe::widgets::icon;
 use lithe::{Key, SpringCfg, hp, interactive, layer, scroll_area};
+use look::{Face, Tone};
 use tasks_core::format;
 use tasks_core::tree::{Column, Kind, Row, Usage};
 
 use crate::app::{Tasks, on_press};
-use crate::chrome::{Face, Tone};
 
 pub const ROW: f32 = 32.0;
 const CELL: f32 = 92.0;
@@ -68,7 +68,9 @@ impl Tasks {
       "End task"
     };
     let tone = if armed { Tone::Danger } else { Tone::Quiet };
-    let end = self.button(
+    let end = look::button(
+      self,
+      &self.theme.clone(),
       "end",
       Face {
         glyph: Some("end"),

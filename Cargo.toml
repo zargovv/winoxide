@@ -11,6 +11,9 @@ rust-version = "1.88"
 
 [workspace.dependencies]
 tasks-core = { path = "crates/tasks-core" }
+files-core = { path = "crates/files-core" }
+icons = { path = "crates/icons" }
+look = { path = "crates/look" }
 
 # Motion and graphics toolkit, a sibling repo; it also carries gpui.
 lithe = { path = "../lithe" }
@@ -33,6 +36,18 @@ codegen-backend = "llvm"
 codegen-backend = "llvm"
 
 [profile.dev.package.tasks-core]
+codegen-backend = "llvm"
+
+[profile.dev.package.files]
+codegen-backend = "llvm"
+
+[profile.dev.package.files-core]
+codegen-backend = "llvm"
+
+[profile.dev.package.icons]
+codegen-backend = "llvm"
+
+[profile.dev.package.look]
 codegen-backend = "llvm"
 
 [profile.dev.package.lithe]

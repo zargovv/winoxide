@@ -14,24 +14,39 @@ Winoxide: responsive companions to Windows' own tools, built on lithe.
 4. **No hidden data gaps.** What a normal user can't see is left out or
    named, never shown as zero.
 
-## Explorer (next): dragging must not freeze either side
+## Explorer: nothing that can hang runs in the window
 
 The stock failure: dragging files onto an app that is slow to answer freezes
 that app *and* Explorer. `DoDragDrop` is a modal loop on the thread that
 calls it, and each `IDropTarget` call into the other process is synchronous,
 so a stuck target holds the source's UI thread.
 
-Required of our Explorer:
+5. **A helper process per job.** Drags out, the clipboard, copying, moving,
+   recycling, renaming and opening files run in a short-lived copy of our own
+   program (`files --work`), told what to do over a pipe. One is kept warm so
+   that a drag starts at once. A blocked COM call can't reliably be canceled
+   from outside; a process can always be ended, and ours is never waited for.
+6. **We can't fix the other app.** A target that hangs stays hung until it
+   recovers. What we promise is that our window doesn't join it: it says which
+   app it is waiting for and offers to give up.
+7. **Files are handled by Windows' own engine** (`IFileOperation`): its
+   conflict and progress dialogs, its Recycle Bin, its admin prompt. We never
+   delete or overwrite files with code of our own. Its dialogs get no owner
+   window: an owner in another process ties both input queues together.
+8. **Drags never delete.** If a target claims it moved the files but left
+   them, they stay: a duplicate is better than a loss.
+   Letting go is final: if the target only recovers once the pointer is over
+   another window, the drop is canceled rather than landing there.
+9. **A thread per folder read.** A disk that sleeps or a share that is gone
+   blocks only its own thread; the answer is dropped if the user moved on.
+10. **No shell extensions in our processes' window.** Icons come from the
+    file type or the program's own resources.
+11. **Drops in are accepted at once**: the list of paths is taken and the
+    work starts afterwards.
 
-- `DoDragDrop` never runs on the window's thread. It gets its own STA, most
-  likely in a helper process that can be abandoned, as a blocked COM call
-  can't reliably be canceled from outside.
-- Data the target asks for is served from that side too, so a target that
-  reads slowly can't stall the window.
-- Drops *into* our window are accepted at once (`Drop` copies the list of
-  paths and returns); the file work starts afterwards.
-- Acceptance test: a drop target that sleeps 30 s in `DragOver` and in
-  `Drop`. Our window must keep drawing, scrolling and opening folders.
+Acceptance test (`examples/stuck.rs`): a drop target that sleeps in
+`DragOver` or `Drop`. Our window must keep drawing and opening folders.
 
-lithe's Windows backend has no outgoing file drags yet; that is the first
-piece of work for Explorer.
+Known gap: taking the list of paths when files are dragged *in* is done by
+gpui on the window's thread, so a source that hangs at that moment could
+still hold us.

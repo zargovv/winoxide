@@ -12,7 +12,6 @@ mod lists;
 mod menu;
 mod performance;
 mod processes;
-mod theme;
 
 use std::process::ExitCode;
 

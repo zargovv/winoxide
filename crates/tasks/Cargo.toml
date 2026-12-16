@@ -9,12 +9,11 @@ publish.workspace = true
 
 [dependencies]
 tasks-core.workspace = true
+look.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 lithe.workspace = true
 async-channel.workspace = true
-image.workspace = true
-smallvec.workspace = true
 
 [build-dependencies]
 lithe-build.workspace = true

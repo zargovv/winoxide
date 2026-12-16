@@ -1,21 +1,35 @@
 # Winoxide
 
 Responsive companions to Windows' own tools, built on lithe. They run beside
-the stock ones and disable nothing. First: a Task Manager. Next: Explorer.
+the stock ones and disable nothing: a Task Manager and an Explorer.
 
 | Path | What |
 | --- | --- |
-| `crates/tasks-core` | The model: snapshots, grouping, rates, startup entries, services, actions. `sys/win` talks to Windows |
-| `crates/tasks` | The app |
-| `docs/decisions.md` | How it stays responsive and safe; what Explorer must do about dragging |
+| `crates/tasks-core` | Task Manager's model: snapshots, grouping, rates, startup entries, services, actions |
+| `crates/tasks` | The Task Manager |
+| `crates/files-core` | Explorer's model: folders, order, selection, and the helper process that drags, copies and opens |
+| `crates/files` | The Explorer |
+| `crates/look` | What both share on screen: colors, buttons, menus |
+| `crates/icons` | Icons of programs and file types |
+| `docs/decisions.md` | How they stay responsive and safe |
 | `docs/design-guidelines.md` | Identity and rules |
 
+`sys/win` in each model talks to Windows.
+
 ```bash
-./run-windows.sh     # build and start on the Windows desktop
-./check.sh           # formatting, lints for Linux and Windows, tests
+./run-windows.sh tasks   # build and start on the Windows desktop
+./run-windows.sh files
+./check.sh               # formatting, lints for Linux and Windows, tests
 ```
 
-Keys: arrows choose and unfold, `Delete` ends, `Ctrl+F` searches, `Ctrl+1`…`4`
-change the page, `Esc` backs out.
-`TASKS_TRACE=1` prints frame times; `TASKS_DEMO` runs scripted steps.
-`probe` (an example of `tasks-core`) prints what the sampler sees.
+**Task Manager keys:** arrows choose and unfold, `Delete` ends, `Ctrl+F`
+searches, `Ctrl+1`…`4` change the page, `Esc` backs out.
+
+**Explorer keys:** as in Windows: `Enter`, `F2`, `Delete`, `F5`, `Ctrl+C/X/V`,
+`Ctrl+A`, `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+L`, `Alt+←/→/↑`. Typing jumps to a
+name; `Ctrl+H` shows hidden files.
+
+For checks: `TASKS_DEMO` / `FILES_DEMO` run scripted steps and `TASKS_TRACE` /
+`FILES_TRACE` print frame times. `tasks-core`'s example `probe` prints what the
+sampler sees. `files-core`'s example `stuck` is a drop target that hangs;
+`FILES_REHEARSE_DRAG` drags onto it without a mouse.

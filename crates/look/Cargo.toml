@@ -1,0 +1,15 @@
+[package]
+name = "look"
+description = "What Winoxide's apps share on screen: colors, buttons, menus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+icons.workspace = true
+gpui.workspace = true
+lithe.workspace = true
+image.workspace = true
+smallvec.workspace = true
