@@ -71,17 +71,25 @@ Known gap: taking the list of paths when files are dragged *in* is done by
 gpui on the window's thread, so a source that hangs at that moment could
 still hold us.
 
-## Launcher
+## One program, a window thread per app
 
-14. **The apps are found beside it**, by name, in the folder
-    `install-windows.sh` fills. Nothing is registered or searched for.
-15. **A window only while the menu is open**, as large as the menu can need and
-    not the whole monitor. Closed, the launcher is an icon and a thread that
-    waits: no timers, no drawing, about 60 MB.
-16. **An open app is told by its window's title and its program**, as any web
-    page can have the title. It is brought forward with calls that don't wait
-    for it, off the window's thread.
-17. **One run.** A second start signals the first, which opens its menu.
-18. **Start with Windows is the user's to turn on**: one value in their own
+14. **Apps are built in, and each has a thread and a gpui application of its
+    own** (`crates/plugin`). One that hangs holds up no other. Its
+    application ends with its last window; the thread stays and waits.
+    Nothing may be detached that runs as long as a window does: it is kept by
+    the window's view, or it and its workers outlive it.
+15. **Nobody waits for an app.** It is asked for a window over a channel. If
+    its thread died, the next request starts it again.
+16. **A guard restarts Winoxide after a crash** (`winoxide --guard`), as one
+    app's crash ends them all. Only after a crash: not when it was quit or
+    ended by the user, and not twice in a row within a minute.
+17. **A window only while the menu is open**, as large as the menu can need and
+    not the whole monitor. Closed, Winoxide is an icon and threads that wait:
+    no timers, about 60 MB.
+18. **One run.** A second start hands over what it was started for and ends.
+19. **Start with Windows is the user's to turn on**: one value in their own
     `Run` key, `Winoxide`, gone when it is turned off. Turned off in Windows'
-    Settings instead, the menu shows it as off.
+    Settings instead, the menu shows it as off. An entry that started the old
+    launcher from this same folder is changed to start `winoxide.exe`.
+20. **Each app has its own icon and taskbar button**, though they share a
+    program. One that is pinned starts `winoxide.exe --open <app>`.

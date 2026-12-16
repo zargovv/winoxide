@@ -1,8 +1,8 @@
 # Winoxide
 
 Responsive companions to Windows' own tools, built on lithe. They run beside
-the stock ones and disable nothing: a Task Manager, an Explorer, and a launcher
-in the tray that starts them.
+the stock ones and disable nothing: a Task Manager and an Explorer in one
+program, `winoxide.exe`, which sits in the tray.
 
 | Path | What |
 | --- | --- |
@@ -10,19 +10,21 @@ in the tray that starts them.
 | `crates/tasks` | The Task Manager |
 | `crates/files-core` | Explorer's model: folders, order, selection, and the helper process that drags, copies and opens |
 | `crates/files` | The Explorer |
-| `crates/launcher` | The tray icon and its menu |
+| `crates/winoxide` | The program: the tray icon, its menu, and the guard that restarts it after a crash |
+| `crates/plugin` | How it runs an app: on a window thread of its own |
 | `crates/look` | What they share on screen: colors, buttons, menus |
 | `crates/icons` | Icons of programs and file types |
 | `docs/decisions.md` | How they stay responsive and safe |
+| `docs/plugins.md`, `docs/taskbar.md` | Where this is going |
 | `docs/design-guidelines.md` | Identity and rules |
 
 `sys/win` in each model talks to Windows.
 
 ```bash
-./run-windows.sh tasks   # build and start on the Windows desktop
-./run-windows.sh files
-./install-windows.sh     # all of it in %LOCALAPPDATA%\Programs\Winoxide, and start the launcher
-./check.sh               # formatting, lints for Linux and Windows, tests
+./run-windows.sh explorer  # build and start on the Windows desktop, apart from a copy in use
+./run-windows.sh tasks
+./install-windows.sh       # into %LOCALAPPDATA%\Programs\Winoxide, and start it
+./check.sh                 # formatting, lints for Linux and Windows, tests
 ```
 
 **Task Manager keys:** arrows choose and unfold, `Delete` ends, `Ctrl+F`
@@ -34,12 +36,17 @@ menu, `Esc` backs out.
 name; `Ctrl+H` shows hidden files. Tabs: `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`,
 `Ctrl+1`…`9`, and `Ctrl+Shift+T` brings back the last one closed.
 
-**Launcher:** either click on its icon opens the menu. An app that is open comes
-forward instead of starting twice. Starting the launcher again opens its menu at
-the pointer. "Start with Windows" is off until it is chosen.
+**Tray:** either click on the icon opens the menu. An app that is open comes
+forward instead of starting twice. Quitting closes the apps' windows too. "Start
+with Windows" is off until it is chosen.
+
+**Command line:** `winoxide.exe` opens the menu at the pointer if it runs
+already; `--open explorer [folder]` and `--open tasks` open an app, and a folder
+alone opens the Explorer there.
 
 For checks: `TASKS_DEMO` / `FILES_DEMO` run scripted steps and `TASKS_TRACE` /
 `FILES_TRACE` print frame times. `tasks-core`'s example `probe` prints what the
 sampler sees. `files-core`'s example `stuck` is a drop target that hangs;
 `FILES_REHEARSE_DRAG` drags onto it without a mouse. `FILES_STATE` names another
-folder for the pins.
+folder for the pins. `WINOXIDE_APART=<name>` makes a run of its own beside the
+one in use.

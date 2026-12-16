@@ -5,12 +5,12 @@ use std::fmt::Write as _;
 #[cfg(target_os = "windows")]
 mod win;
 #[cfg(target_os = "windows")]
-pub use win::{claim_single_run, open, perform, perform_elevated, reveal, start};
+pub use win::{open, perform, perform_elevated, reveal, start, urgent};
 
 #[cfg(not(target_os = "windows"))]
 mod other;
 #[cfg(not(target_os = "windows"))]
-pub use other::{claim_single_run, open, perform, perform_elevated, reveal, start};
+pub use other::{open, perform, perform_elevated, reveal, start, urgent};
 
 /// Something of Windows' own, or a search for what something is.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -204,7 +204,7 @@ pub struct Tasks {
   pub list: ScrollHandle,
   pub lists: [ScrollHandle; 2],
   pub cards: ScrollHandle,
-  /// When the program began, until the first full frame was reported.
+  /// When it was asked for, until the first full frame was reported.
   began: Option<Instant>,
   /// Where lines were last drawn.
   pub drawn: HashMap<Key, f32>,
@@ -212,7 +212,25 @@ pub struct Tasks {
   /// new sample moves them, they don't.
   pub before: Option<HashMap<Key, f32>>,
   trace: bool,
+  _urgent: Urgent,
+  _reader: Task<()>,
   _subs: Vec<Subscription>,
+}
+
+/// The program goes first while the Task Manager is open.
+struct Urgent;
+
+impl Urgent {
+  fn new() -> Self {
+    sys::urgent(true);
+    Self
+  }
+}
+
+impl Drop for Urgent {
+  fn drop(&mut self) {
+    sys::urgent(false);
+  }
 }
 
 impl Host for Tasks {
@@ -251,7 +269,8 @@ impl Tasks {
     ];
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
-    cx.spawn(async move |this, cx| {
+    // Kept by the window: detached, it and the workers would outlive it.
+    let reader = cx.spawn(async move |this, cx| {
       while let Ok(first) = updates.recv().await {
         // What has piled up is taken in one go, and drawn once.
         let applied = this.update(cx, |this, cx| {
@@ -265,8 +284,7 @@ impl Tasks {
           return;
         }
       }
-    })
-    .detach();
+    });
     Self {
       m,
       ptr: Pointer::default(),
@@ -318,6 +336,8 @@ impl Tasks {
       drawn: HashMap::new(),
       before: None,
       trace: std::env::var("TASKS_TRACE").is_ok_and(|v| !v.is_empty()),
+      _urgent: Urgent::new(),
+      _reader: reader,
       _subs: subs,
     }
   }

@@ -499,7 +499,7 @@ impl MenuHost for Explorer {
       }
       Do::Go(path) => self.go(path, cx),
       Do::Tab(path) => self.open_tab(path, true, cx),
-      Do::Window(path) => self.new_window(&path, cx),
+      Do::Window(path) => self.new_window(&path),
       Do::Cut => self.keep(true, cx),
       Do::Copy => self.keep(false, cx),
       Do::Paste => self.paste(cx),

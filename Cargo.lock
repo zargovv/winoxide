@@ -1138,11 +1138,10 @@ dependencies = [
  "async-channel",
  "files-core",
  "gpui",
- "gpui_platform",
  "icons",
  "lithe",
- "lithe-build",
  "look",
+ "plugin",
 ]
 
 [[package]]
@@ -2376,20 +2375,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "launcher"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "gpui",
- "gpui_platform",
- "icons",
- "lithe",
- "lithe-build",
- "look",
- "windows 0.61.3",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3356,6 +3341,16 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "plugin"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "gpui",
+ "gpui_platform",
+ "lithe",
+]
 
 [[package]]
 name = "png"
@@ -4426,10 +4421,9 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "gpui",
- "gpui_platform",
  "lithe",
- "lithe-build",
  "look",
+ "plugin",
  "tasks-core",
 ]
 
@@ -5625,6 +5619,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winoxide"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "files",
+ "files-core",
+ "gpui",
+ "gpui_platform",
+ "icons",
+ "lithe",
+ "lithe-build",
+ "look",
+ "plugin",
+ "tasks",
+ "tasks-core",
+ "windows 0.61.3",
 ]
 
 [[package]]

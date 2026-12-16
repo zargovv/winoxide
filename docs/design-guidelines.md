@@ -128,7 +128,7 @@ Shared by all three.
 - What is often done several times in a row (move) leaves the menu open.
 - A tick is drawn by a pen, and taken back the same way.
 
-## Launcher
+## Tray menu
 
 **What it is for:** open the Explorer or the Task Manager from anywhere.
 

@@ -8,7 +8,8 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::System::Performance::{
   PDH_FMT, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
-  PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+  PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+  PdhOpenQueryW,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -41,10 +42,19 @@ const GPU_MEMORY: &str = r"\GPU Adapter Memory(*)\Dedicated Usage";
 const CPU_SPEED: &str = r"\Processor Information(_Total)\% Processor Performance";
 const CPU_BASE: &str = r"\Processor Information(_Total)\Processor Frequency";
 
+impl Drop for Counter {
+  fn drop(&mut self) {
+    if let Some(query) = self.query {
+      // SAFETY: opened by us, closed once, and its counters with it.
+      unsafe { PdhCloseQuery(query) };
+    }
+  }
+}
+
 impl Counter {
   pub fn new() -> Self {
     let mut query = PDH_HQUERY::default();
-    // SAFETY: `query` receives the handle, kept for the thread's life.
+    // SAFETY: `query` receives the handle, closed with this.
     let opened = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &raw mut query) };
     let mut counters = HashMap::new();
     if opened == 0 {

@@ -13,17 +13,13 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::{
-  CreateMutexW, GetCurrentProcess, HIGH_PRIORITY_CLASS, SetPriorityClass,
+  GetCurrentProcess, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass,
 };
 use windows::Win32::UI::Shell::IsUserAnAdmin;
-use windows::Win32::UI::WindowsAndMessaging::{
-  FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
-};
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{PCWSTR, w};
 
 pub use act::{open, perform, perform_elevated, reveal};
 
@@ -93,14 +89,22 @@ fn every(period: Duration, mut sample: impl FnMut() -> bool) {
   }
 }
 
+/// As Windows' own does: while it is open it must stay usable when everything
+/// else isn't. The priority is the whole program's, so it is given back.
+pub fn urgent(on: bool) {
+  let class = if on {
+    HIGH_PRIORITY_CLASS
+  } else {
+    NORMAL_PRIORITY_CLASS
+  };
+  // SAFETY: a pseudo handle to this process.
+  if let Err(e) = unsafe { SetPriorityClass(GetCurrentProcess(), class) } {
+    eprintln!("could not change the priority: {e}");
+  }
+}
+
 /// Starts the workers; they stop when the receiver is dropped.
 pub fn start(updates: Sender<Update>) {
-  // As Windows' own does: it must stay usable when everything else isn't.
-  // SAFETY: a pseudo handle to this process.
-  let raised = unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
-  if let Err(e) = raised {
-    eprintln!("could not raise the priority: {e}");
-  }
   let (files, wanted) = mpsc::channel::<String>();
   let also_files = files.clone();
   let tx = updates.clone();
@@ -147,26 +151,4 @@ pub fn start(updates: Sender<Update>) {
         .is_ok()
     });
   });
-}
-
-/// Whether this is the only run. If not, the other one's window (by `title`)
-/// is brought forward.
-#[must_use]
-pub fn claim_single_run(title: &str) -> bool {
-  // SAFETY: the handle is deliberately kept for the life of the process; the
-  // rest are plain window calls.
-  unsafe {
-    let claimed = CreateMutexW(None, false, w!(r"Local\winoxide-tasks"));
-    if claimed.is_err() || GetLastError() != ERROR_ALREADY_EXISTS {
-      return true;
-    }
-    let Ok(window) = FindWindowW(PCWSTR::null(), &HSTRING::from(title)) else {
-      return true;
-    };
-    if IsIconic(window).as_bool() {
-      let _ = ShowWindow(window, SW_RESTORE);
-    }
-    let _ = SetForegroundWindow(window);
-    false
-  }
 }

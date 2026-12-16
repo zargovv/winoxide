@@ -1,6 +1,7 @@
 //! What is there without a window: the tray icon, and the popup while it is
 //! open.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -10,9 +11,10 @@ use gpui::{
 use lithe::platform::desktop::{self, Monitor};
 use lithe::platform::tray::{Tray, TrayEvent};
 
-use crate::apps::App;
+use crate::apps::{self, App, Doors, Found};
 use crate::popup::{Popup, SHADOW};
 use crate::sys;
+use crate::wish::Wish;
 
 /// Room around the pointer, whichever way the menu opens.
 const REACH: (f32, f32) = (300.0 + SHADOW, 240.0 + SHADOW);
@@ -24,12 +26,13 @@ const FAREWELL: Duration = Duration::from_millis(350);
 
 pub enum Event {
   Tray(TrayEvent),
-  /// The launcher was started again.
-  Again,
+  /// Winoxide was started again, for this.
+  Wish(Wish),
 }
 
 pub struct Shell {
   tray: Tray,
+  doors: Doors,
   popup: Option<WindowHandle<Popup>>,
   /// Its window is being made.
   opening: bool,
@@ -40,6 +43,7 @@ impl Shell {
   pub fn new(tray: Tray) -> Self {
     Self {
       tray,
+      doors: Doors::new(),
       popup: None,
       opening: false,
       dismissed: None,
@@ -50,10 +54,11 @@ impl Shell {
     self.tray.notify(title, body);
   }
 
-  pub fn heard(&mut self, event: &Event, cx: &mut Context<Self>) {
+  pub fn heard(&mut self, event: Event, cx: &mut Context<Self>) {
     let at = match event {
-      Event::Tray(TrayEvent::Open { at } | TrayEvent::Menu { at }) => Some(*at),
-      Event::Again => desktop::cursor(),
+      Event::Tray(TrayEvent::Open { at } | TrayEvent::Menu { at }) => Some(at),
+      Event::Wish(Wish::Open(app, at)) => return self.launch(app, at, false),
+      Event::Wish(_) => desktop::cursor(),
     };
     if self
       .dismissed
@@ -80,10 +85,10 @@ impl Shell {
     let asked = Instant::now();
     let looked = cx.background_spawn(async move {
       let monitor = desktop::monitor_at(&desktop::monitors(), at);
-      (monitor, sys::look(), sys::startup())
+      (monitor, apps::pictures(), sys::startup())
     });
     cx.spawn(async move |this, cx| {
-      let (monitor, found, startup) = looked.await;
+      let (monitor, pictures, startup) = looked.await;
       let made = match monitor {
         Some(monitor) => {
           let area = around(&monitor, at);
@@ -101,13 +106,12 @@ impl Shell {
         }
         None => None,
       };
-      this
-        .update(cx, |this, _| {
-          this.opening = false;
-          this.popup = made.as_ref().map(|(w, ..)| *w);
-        })
-        .ok();
-      let Some((popup, monitor, area)) = made else {
+      let found = this.update(cx, |this, _| {
+        this.opening = false;
+        this.popup = made.as_ref().map(|(w, ..)| *w);
+        this.found(pictures)
+      });
+      let (Some((popup, monitor, area)), Ok(found)) = (made, found) else {
         return;
       };
       // Placed outside any update (`desktop::place_popup`).
@@ -119,7 +123,7 @@ impl Shell {
           desktop::activate(window);
           window.focus(&p.focus, cx);
           p.show(monitor.local(at) - area.origin, found, startup, cx);
-          if lithe::platform::env_flag("LAUNCHER_TRACE") {
+          if lithe::platform::env_flag("WINOXIDE_TRACE") {
             eprintln!("open after {} ms", asked.elapsed().as_millis());
           }
         })
@@ -135,18 +139,20 @@ impl Shell {
     }
   }
 
-  pub fn launch(app: App, new: bool, cx: &mut Context<Self>) {
-    let started = cx.background_spawn(async move { sys::launch(app, new) });
-    cx.spawn(async move |this, cx| {
-      if let Err(why) = started.await {
-        this
-          .update(cx, |this, _| {
-            this.say(&format!("{} did not start", app.label()), &why);
-          })
-          .ok();
-      }
-    })
-    .detach();
+  fn found(&self, pictures: [Option<icons::Icon>; 2]) -> Vec<Found> {
+    let each = App::ALL.into_iter().zip(pictures);
+    let found = each.map(|(app, icon)| Found {
+      app,
+      open: self.doors.is_open(app),
+      icon,
+    });
+    found.collect()
+  }
+
+  pub fn launch(&self, app: App, at: Option<PathBuf>, another: bool) {
+    if let Err(why) = self.doors.ask(app, at, another) {
+      self.say(&format!("{} did not start", app.label()), &why);
+    }
   }
 
   pub fn quit(&mut self, cx: &mut Context<Self>) {
@@ -158,7 +164,8 @@ impl Shell {
     .detach();
   }
 
-  /// `open=x,y` (physical pixels), `key=down`, `shut`.
+  /// `open=x,y` (physical pixels), `key=down`, `shut`; `app=explorer` opens an
+  /// app, `quit` ends it all.
   pub fn demo(&mut self, step: &str, cx: &mut Context<Self>) {
     let (name, arg) = step.split_once('=').unwrap_or((step, ""));
     let popup = self.popup;
@@ -170,6 +177,12 @@ impl Shell {
           self.open(point(x, y), cx);
         }
       }
+      "app" => {
+        if let Some(app) = App::of_id(arg) {
+          self.launch(app, None, false);
+        }
+      }
+      "quit" => self.quit(cx),
       "key" => {
         let key = arg.to_string();
         if let Some(popup) = popup {
@@ -219,7 +232,7 @@ fn options(monitor: &Monitor, area: Bounds<Pixels>, cx: &Gpui) -> WindowOptions 
     is_minimizable: false,
     display_id: cx.displays().get(monitor.index).map(|d| d.id()),
     window_background: WindowBackgroundAppearance::Transparent,
-    app_id: Some("winoxide.launcher".into()),
+    app_id: Some("Winoxide.Menu".into()),
     // It folds away without the focus, at the full rate.
     inactive_frame_interval: None,
     ..WindowOptions::default()

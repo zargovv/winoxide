@@ -1,0 +1,87 @@
+//! Winoxide Task Manager: see what is using the machine, and stop it.
+
+mod app;
+mod chrome;
+mod graph;
+mod lists;
+mod menu;
+mod performance;
+mod processes;
+mod split;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use async_channel::Sender;
+use gpui::AppContext as _;
+use plugin::{About, App, Ask, Opening};
+use tasks_core::action::Action;
+use tasks_core::sys;
+
+const ICONS: lithe::assets::Files = lithe::embed!(
+  "../../../assets/icons/",
+  "arrow.svg",
+  "chevron.svg",
+  "close.svg",
+  "copy.svg",
+  "end.svg",
+  "folder.svg",
+  "open.svg",
+  "performance.svg",
+  "play.svg",
+  "processes.svg",
+  "program.svg",
+  "restart.svg",
+  "search.svg",
+  "services.svg",
+  "sort.svg",
+  "startup.svg",
+  "stop.svg",
+);
+
+pub struct TaskManager;
+
+impl App for TaskManager {
+  fn about(&self) -> About {
+    About {
+      id: "tasks",
+      name: "Task Manager",
+      title: "Winoxide Task Manager",
+      taskbar: "Winoxide.TaskManager",
+      icon: 3,
+      glyphs: ICONS,
+      smallest: (820., 480.),
+    }
+  }
+
+  fn window(&self, _: Option<PathBuf>, _: &Sender<Ask>, cx: &mut gpui::App) -> Opening {
+    let began = Instant::now();
+    // The first snapshot is taken while the window is still being made.
+    let (tx, updates) = async_channel::bounded(256);
+    sys::start(tx);
+    plugin::open(&self.about(), cx, move |window, cx| {
+      let view = cx.new(|cx| app::Tasks::new(updates, began, window, cx));
+      if let Ok(script) = std::env::var("TASKS_DEMO") {
+        lithe::script::run(view.downgrade(), &script, cx, app::Tasks::demo);
+      }
+      view
+    })
+  }
+}
+
+/// Performs the one action the arguments describe, in a process of its own:
+/// that is how a single action gets admin rights (see `tasks_core::action`).
+pub fn perform(args: &[String]) -> ExitCode {
+  match Action::from_args(args).map(|a| sys::perform(&a)) {
+    Some(Ok(())) => ExitCode::SUCCESS,
+    Some(Err(e)) => {
+      eprintln!("{}", e.message);
+      ExitCode::FAILURE
+    }
+    None => {
+      eprintln!("not an action: {args:?}");
+      ExitCode::from(2)
+    }
+  }
+}

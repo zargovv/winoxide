@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use async_channel::Receiver;
+use async_channel::{Receiver, Sender};
 use files_core::folder::{self, News};
 use files_core::helper::{Helpers, Running};
 use files_core::job::{Job, Word};
@@ -24,6 +24,7 @@ use gpui::{
 };
 use lithe::{Anchors, Host, Motion, Pointer, Scrollbars, TextField, TextFieldEvent};
 use look::{FONT, Menus, Pressed, Theme, Wave};
+use plugin::Ask;
 
 use crate::drag::{Aim, describe, title};
 use crate::list::ROW;
@@ -137,6 +138,8 @@ pub struct Explorer {
   pub drives: Vec<Drive>,
   pub pictures: Pictures,
 
+  /// Asks for another window.
+  more: Sender<Ask>,
   helpers: Helpers,
   pub jobs: Vec<Under>,
   next_job: u64,
@@ -168,6 +171,8 @@ pub struct Explorer {
   trace: bool,
   pub reader: Task<()>,
   pub sorter: Task<()>,
+  /// What runs as long as the window: detached, it would outlive it.
+  _follows: Vec<Task<()>>,
   _subs: Vec<Subscription>,
 }
 
@@ -184,6 +189,7 @@ impl Host for Explorer {
 impl Explorer {
   pub fn new(
     start: Option<PathBuf>,
+    more: Sender<Ask>,
     began: Instant,
     window: &mut Window,
     cx: &mut Context<Self>,
@@ -211,7 +217,7 @@ impl Explorer {
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
     let (pictures, fetched) = Pictures::new();
-    Self::show_pictures(fetched, cx);
+    let follows = vec![Self::show_pictures(fetched, cx), Self::follow_drives(cx)];
     let usual = sys::places();
     let places = pins::load(&usual);
     let start = start
@@ -250,6 +256,7 @@ impl Explorer {
       leaving: Vec::new(),
       drives: Vec::new(),
       pictures,
+      more,
       helpers,
       jobs: Vec::new(),
       next_job: 0,
@@ -274,9 +281,9 @@ impl Explorer {
       trace: std::env::var("FILES_TRACE").is_ok_and(|v| !v.is_empty()),
       reader: Task::ready(()),
       sorter: Task::ready(()),
+      _follows: follows,
       _subs: subs,
     };
-    Self::follow_drives(cx);
     new.enter(start, cx);
     new
   }
@@ -291,7 +298,7 @@ impl Explorer {
 
   /// Notices disks that come and go. Each is asked for its name and space
   /// once, on a thread of its own: one that sleeps holds up nobody.
-  fn follow_drives(cx: &mut Context<Self>) {
+  fn follow_drives(cx: &mut Context<Self>) -> Task<()> {
     cx.spawn(async move |this, cx| {
       loop {
         let now = cx.background_spawn(async { sys::drives() }).await;
@@ -316,7 +323,6 @@ impl Explorer {
         cx.background_executor().timer(Duration::from_secs(4)).await;
       }
     })
-    .detach();
   }
 
   fn ask_drive(drive: Drive, cx: &mut Context<Self>) {
@@ -507,7 +513,7 @@ impl Explorer {
   }
 
   /// Draws icons as they are found.
-  fn show_pictures(fetched: Receiver<Fetched>, cx: &mut Context<Self>) {
+  fn show_pictures(fetched: Receiver<Fetched>, cx: &mut Context<Self>) -> Task<()> {
     cx.spawn(async move |this, cx| {
       while let Ok(first) = fetched.recv().await {
         let taken = this.update(cx, |this, cx| {
@@ -522,7 +528,6 @@ impl Explorer {
         }
       }
     })
-    .detach();
   }
 
   /// Another window may have shown or hidden them meanwhile.
@@ -870,12 +875,12 @@ impl Explorer {
   }
 
   /// Another window, at this folder.
-  pub fn new_window(&mut self, at: &Path, cx: &mut Context<Self>) {
-    let opened =
-      std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(at).spawn());
-    if let Err(e) = opened {
-      self.tell(format!("No new window: {e}"), cx);
-    }
+  pub fn new_window(&self, at: &Path) {
+    // Heard by the thread we are on: it is there.
+    let _ = self.more.try_send(Ask {
+      at: Some(at.to_path_buf()),
+      another: true,
+    });
   }
 
   fn control_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -892,7 +897,7 @@ impl Explorer {
       "x" => self.keep(true, cx),
       "v" => self.paste(cx),
       "n" if shift => self.new_folder(cx),
-      "n" => self.new_window(&self.path.clone(), cx),
+      "n" => self.new_window(&self.path),
       "t" if shift => self.reopen_tab(cx),
       "t" => self.open_tab(self.path.clone(), true, cx),
       "w" => self.close_tab(self.tabs.at, window, cx),

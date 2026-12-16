@@ -61,6 +61,18 @@ pub fn of_kind(extension: Option<&str>) -> Kind {
 /// The icon inside a program, read straight from its resources.
 #[must_use]
 pub fn of_program(path: &str) -> Option<Icon> {
+  inside(path, 0)
+}
+
+/// One of our own program's icons, by its number.
+#[must_use]
+pub fn ours(number: u16) -> Option<Icon> {
+  let program = std::env::current_exe().ok()?;
+  inside(&program.to_string_lossy(), -i32::from(number))
+}
+
+/// The icon at an index, or the one with a number if that is negative.
+fn inside(path: &str, which: i32) -> Option<Icon> {
   let mut name = [0u16; 260];
   let units: Vec<u16> = path.encode_utf16().collect();
   // One place is left for the terminating zero.
@@ -71,7 +83,7 @@ pub fn of_program(path: &str) -> Option<Icon> {
   let mut icons = [HICON::default()];
   // SAFETY: room for the one icon asked for, which is destroyed below.
   unsafe {
-    let n = PrivateExtractIconsW(&name, 0, SIDE, SIDE, Some(&mut icons), None, 0);
+    let n = PrivateExtractIconsW(&name, which, SIDE, SIDE, Some(&mut icons), None, 0);
     if n == 0 || n == u32::MAX || icons[0].is_invalid() {
       return None;
     }

@@ -56,8 +56,8 @@ impl MenuHost for Popup {
 
   fn chose(&mut self, act: Do, _: &mut Window, cx: &mut Context<Self>) -> bool {
     match act {
-      Do::Open(app) => self.tell(cx, move |_, cx| Shell::launch(app, false, cx)),
-      Do::Another(app) => self.tell(cx, move |_, cx| Shell::launch(app, true, cx)),
+      Do::Open(app) => self.tell(cx, move |s, _| s.launch(app, None, false)),
+      Do::Another(app) => self.tell(cx, move |s, _| s.launch(app, None, true)),
       Do::Quit => self.tell(cx, Shell::quit),
       Do::Startup(on) => {
         self.switch_startup(on, cx);
@@ -76,7 +76,7 @@ impl Popup {
       }
     });
     let mut m = Motion::new();
-    m.set_reduced(lithe::platform::reduced_motion("LAUNCHER_REDUCED_MOTION"));
+    m.set_reduced(lithe::platform::reduced_motion("WINOXIDE_REDUCED_MOTION"));
     Self {
       m,
       ptr: Pointer::default(),
@@ -133,7 +133,7 @@ impl Popup {
     self.mark_startup(on);
     cx.notify();
     // A scripted run leaves the user's own choice alone.
-    if std::env::var_os("LAUNCHER_DEMO").is_some() {
+    if std::env::var_os("WINOXIDE_DEMO").is_some() {
       return;
     }
     let set = cx.background_spawn(async move { (sys::set_startup(on), sys::startup()) });
@@ -175,21 +175,19 @@ fn startup_row(on: bool) -> MenuItem<Do> {
 
 fn contents(found: Vec<Found>, startup: bool) -> Contents<Do> {
   let mut rows = Vec::new();
+  // They are ours: they go with us.
+  let closes = found.iter().any(|f| f.open);
   for f in found {
-    let there = f.program.is_some();
-    let hint = match (there, f.open) {
-      (false, _) => "Not found",
-      (true, true) => "Running",
-      (true, false) => "",
-    };
     rows.push(MenuItem {
       mark: f
         .icon
         .and_then(picture)
         .map_or(Mark::Glyph("program"), Mark::Picture),
-      ..MenuItem::new("program", f.app.label(), Do::Open(f.app))
-        .hint(hint)
-        .enabled(there)
+      ..MenuItem::new("program", f.app.label(), Do::Open(f.app)).hint(if f.open {
+        "Running"
+      } else {
+        ""
+      })
     });
     // The Task Manager has one window only.
     if f.open && f.app == App::Explorer {
@@ -197,7 +195,8 @@ fn contents(found: Vec<Found>, startup: bool) -> Contents<Do> {
     }
   }
   rows.push(startup_row(startup));
-  rows.push(MenuItem::new("close", "Quit", Do::Quit).apart());
+  let quit = MenuItem::new("close", "Quit", Do::Quit).apart();
+  rows.push(quit.hint(if closes { "Closes the apps" } else { "" }));
   Contents {
     strip: Vec::new(),
     rows,
@@ -241,10 +240,9 @@ impl Render for Popup {
 mod tests {
   use super::*;
 
-  fn found(app: App, there: bool, open: bool) -> Found {
+  fn found(app: App, open: bool) -> Found {
     Found {
       app,
-      program: there.then(|| "app".into()),
       open,
       icon: None,
     }
@@ -260,7 +258,7 @@ mod tests {
 
   #[test]
   fn a_new_window_is_offered_only_beside_an_open_explorer() {
-    let both = |open| App::ALL.map(|a| found(a, true, open)).into();
+    let both = |open| App::ALL.map(|a| found(a, open)).into();
     let (open, another) = (Do::Open, Do::Another(App::Explorer));
     let [explorer, tasks] = App::ALL.map(open);
     let rest = [Do::Startup(true), Do::Quit];
@@ -275,9 +273,12 @@ mod tests {
   }
 
   #[test]
-  fn what_is_missing_can_not_be_started() {
-    let c = contents(vec![found(App::Tasks, false, false)], true);
-    assert_eq!(acts(&c), [Do::Startup(false), Do::Quit]);
-    assert_eq!(c.rows[0].hint, "Not found");
+  fn quitting_says_when_it_closes_windows() {
+    let hint = |open| {
+      let c = contents(vec![found(App::Tasks, open)], true);
+      c.rows.last().map(|r| r.hint)
+    };
+    assert_eq!(hint(false), Some(""));
+    assert_eq!(hint(true), Some("Closes the apps"));
   }
 }

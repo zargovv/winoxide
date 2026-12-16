@@ -92,11 +92,8 @@ pub fn start(updates: Sender<Update>) {
   });
 }
 
-/// Always the only one here.
-#[must_use]
-pub fn claim_single_run(_title: &str) -> bool {
-  true
-}
+/// Nothing to raise here.
+pub fn urgent(_on: bool) {}
 
 fn unsupported() -> Failure {
   Failure {

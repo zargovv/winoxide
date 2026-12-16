@@ -11,10 +11,7 @@ publish.workspace = true
 files-core.workspace = true
 icons.workspace = true
 look.workspace = true
+plugin.workspace = true
 gpui.workspace = true
-gpui_platform.workspace = true
 lithe.workspace = true
 async-channel.workspace = true
-
-[build-dependencies]
-lithe-build.workspace = true

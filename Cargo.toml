@@ -14,6 +14,9 @@ tasks-core = { path = "crates/tasks-core" }
 files-core = { path = "crates/files-core" }
 icons = { path = "crates/icons" }
 look = { path = "crates/look" }
+plugin = { path = "crates/plugin" }
+files = { path = "crates/files" }
+tasks = { path = "crates/tasks" }
 
 # Motion and graphics toolkit, a sibling repo; it also carries gpui.
 lithe = { path = "../lithe" }
@@ -50,7 +53,10 @@ codegen-backend = "llvm"
 [profile.dev.package.look]
 codegen-backend = "llvm"
 
-[profile.dev.package.launcher]
+[profile.dev.package.plugin]
+codegen-backend = "llvm"
+
+[profile.dev.package.winoxide]
 codegen-backend = "llvm"
 
 [profile.dev.package.lithe]
