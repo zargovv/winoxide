@@ -30,6 +30,8 @@ const RULE: f32 = 9.0;
 const PAD: f32 = 4.0;
 /// Kept between a menu and the window's edge.
 const EDGE: f32 = 8.0;
+/// Between a control and the menu that comes out of it.
+const BELOW: f32 = 4.0;
 /// How far a row's words go along with it when it is drawn out.
 const DRAWN: f32 = 7.0;
 /// How much of the other rows stays while one is drawn out.
@@ -192,6 +194,8 @@ struct Panel {
 struct Shown<A> {
   open: bool,
   at: Point<Pixels>,
+  /// The control it belongs to, if it isn't the pointer's.
+  under: Option<Bounds<Pixels>>,
   contents: Contents<A>,
   /// Rows expected to be added, to choose a side that has room for them.
   expected: usize,
@@ -257,6 +261,7 @@ impl<A: Clone> Menus<A> {
     self.shown.push(Shown {
       open: true,
       at,
+      under: None,
       contents,
       expected,
       late: Vec::new(),
@@ -276,6 +281,14 @@ impl<A: Clone> Menus<A> {
       way: None,
       left: None,
     });
+  }
+
+  /// Opens a menu out of a control.
+  pub fn open_under(&mut self, control: Bounds<Pixels>, contents: Contents<A>) {
+    self.open(control.origin, contents, 0);
+    if let Some(s) = self.shown.last_mut() {
+      s.under = Some(control);
+    }
   }
 
   /// Folds the open menu away. Whether there was one.
@@ -572,7 +585,7 @@ fn row_bounds<A>(
 /// `h` is how tall it is now, `tall` how tall it will be.
 fn place(
   p: &mut Panel,
-  at: Point<Pixels>,
+  (at, under): (Point<Pixels>, Option<Bounds<Pixels>>),
   (h, tall): (f32, f32),
   reserve: f32,
   screen: Size<Pixels>,
@@ -580,7 +593,16 @@ fn place(
   let (sw, sh) = (f32::from(screen.width), f32::from(screen.height));
   let area = Bounds::new(Point::default(), screen);
   let [h, tall] = [h, tall].map(|h| h.min(sh - EDGE * 2.0));
-  let (x, y) = if p.path.is_empty() {
+  let (x, y) = if let Some(control) = under.filter(|_| p.path.is_empty()) {
+    // Wherever the control is now: it may have moved.
+    p.seed = control;
+    let bottom = f32::from(control.bottom()) + BELOW;
+    let (_, up) = *p
+      .turned
+      .get_or_insert((false, bottom + tall > sh - EDGE && bottom > sh / 2.0));
+    let top = f32::from(control.top()) - BELOW - h;
+    (f32::from(control.left()), if up { top } else { bottom })
+  } else if p.path.is_empty() {
     let (left, up) = *p.turned.get_or_insert_with(|| {
       let placed = lithe::at_pointer(at, size(px(WIDTH), px(tall + reserve)), area, EDGE);
       p.seed = placed.seed(12.0);
@@ -759,7 +781,8 @@ fn panel<V: MenuHost>(
   } else {
     0.0
   };
-  place(&mut shown.panels[i], shown.at, (h, tall), reserve, screen);
+  let from = (shown.at, shown.under);
+  place(&mut shown.panels[i], from, (h, tall), reserve, screen);
   let this = &shown.panels[i];
   let (full, laid, seed) = (this.full, this.laid, this.seed);
   let ex = Expansion::at(grown);
@@ -1505,13 +1528,39 @@ mod tests {
   }
 
   #[test]
+  fn a_control_s_menu_hangs_under_it() {
+    let screen = size(px(1000.), px(800.));
+    for (y, up) in [(40., false), (760., true)] {
+      let control = Bounds::new(point(px(200.), px(y)), size(px(26.), px(24.)));
+      let mut m = menu();
+      let contents = m.shown[0].contents.clone();
+      m.open_under(control, contents);
+      let s = m.shown.last_mut().expect("just opened");
+      place(
+        &mut s.panels[0],
+        (s.at, s.under),
+        (120.0, 120.0),
+        0.0,
+        screen,
+      );
+      let full = s.panels[0].full;
+      assert_eq!(full.left(), control.left());
+      if up {
+        assert!(full.bottom() < control.top());
+      } else {
+        assert!(full.top() > control.bottom());
+      }
+    }
+  }
+
+  #[test]
   fn late_rows_go_to_the_far_end() {
     let screen = size(px(1000.), px(800.));
     for (y, up) in [(100., false), (790., true)] {
       let mut m = menu();
       m.shown[0].at = point(px(500.), px(y));
       let (at, h) = (m.shown[0].at, height(2, &m.shown[0].contents.rows));
-      place(&mut m.shown[0].panels[0], at, (h, h), 0.0, screen);
+      place(&mut m.shown[0].panels[0], (at, None), (h, h), 0.0, screen);
       assert_eq!(m.shown[0].panels[0].turned, Some((false, up)));
       m.add(vec![MenuItem::new("a", "late", 9)]);
       let rows = &m.shown[0].contents.rows;

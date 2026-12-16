@@ -98,6 +98,9 @@ targets: every part of it opens and takes files.
 The sidebar holds the places the user pinned, then the drives. A pin is dragged
 into its place: it lifts off, the others glide out of its way, and it lands with
 the speed it was let go at. Escape puts it back.
+The path shows as many folders as fit, from where we are up. Those above them
+are behind a "…", which opens into a list of them, the nearest first; it never
+leads somewhere by itself.
 
 **Rules**
 

@@ -33,6 +33,9 @@ so a stuck target holds the source's UI thread.
    conflict and progress dialogs, its Recycle Bin, its admin prompt. We never
    delete or overwrite files with code of our own. Its dialogs get no owner
    window: an owner in another process ties both input queues together.
+   They are dark when the user's apps are: the helper asks for it with
+   `SetPreferredAppMode`. It has no public name, but is the only way, and
+   concerns our own process only. Without it just their title bar is dark.
 8. **Drags never delete.** If a target claims it moved the files but left
    them, they stay: a duplicate is better than a loss.
    Letting go is final: if the target only recovers once the pointer is over

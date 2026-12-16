@@ -6,18 +6,27 @@ use files_core::format;
 use files_core::path::crumbs;
 use gpui::{
   AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-  StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+  StatefulInteractiveElement as _, Styled as _, TextRun, Window, div, font,
+  prelude::FluentBuilder as _, px,
 };
 use lithe::widgets::icon;
 use lithe::{hp, interactive, layer, mix, press_scale};
-use look::{Face, Tone};
+use look::{FONT, Face, Tone};
 
 use crate::app::{Explorer, on_press};
 
 pub const SIDEBAR: f32 = 200.0;
 const TOOLBAR: f32 = 42.0;
-/// Deeper paths start with a "…" that leads to the rest.
-const CRUMBS: usize = 5;
+const SEARCH: f32 = 230.0;
+/// What a part of the path adds to its name, the widest it gets, and what is
+/// between two.
+const CRUMB: f32 = 14.0;
+const CRUMB_MAX: f32 = 180.0;
+/// The "…" for those that don't fit.
+const ABOVE: f32 = 28.0;
+const BETWEEN: f32 = 12.0;
+/// Of the path's field, always left to click on to type.
+const TYPING: f32 = 40.0;
 
 type Act = fn(&mut Explorer, &mut Context<Explorer>);
 
@@ -55,7 +64,7 @@ impl Explorer {
       .into_any_element()
   }
 
-  pub fn toolbar(&mut self, cx: &Context<Self>) -> impl IntoElement + use<> {
+  pub fn toolbar(&mut self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
     let t = self.theme;
     let (back, forward) = (!self.back.is_empty(), !self.forward.is_empty());
     let up = self.path.parent().is_some();
@@ -65,7 +74,7 @@ impl Explorer {
       .child(self.icon_button("back", back, Self::go_back, cx))
       .child(self.icon_button("forward", forward, Self::go_forward, cx))
       .child(self.icon_button("up", up, Self::go_up, cx));
-    let address = self.address(cx);
+    let address = self.address(window, cx);
     div()
       .flex_none()
       .h(px(TOOLBAR))
@@ -79,7 +88,7 @@ impl Explorer {
         div()
           .flex_none()
           .ml(px(10.))
-          .w(px(230.))
+          .w(px(SEARCH))
           .h(px(30.))
           .px(px(10.))
           .flex()
@@ -94,7 +103,7 @@ impl Explorer {
 
   /// The path: every part opens and takes files; the rest of the field is
   /// for typing one.
-  fn address(&mut self, cx: &Context<Self>) -> AnyElement {
+  fn address(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
     let t = self.theme;
     let field = div()
       .id("address")
@@ -116,14 +125,18 @@ impl Explorer {
         .into_any_element();
     }
     let mut parts = crumbs(&self.path);
-    if parts.len() > CRUMBS {
-      let hidden: Vec<_> = parts.drain(..parts.len() - CRUMBS).collect();
-      if let Some((_, nearest)) = hidden.into_iter().next_back() {
-        parts.insert(0, ("…".into(), nearest));
-      }
-    }
+    let widths: Vec<f32> = parts.iter().map(|(name, _)| wide(name, window)).collect();
+    let around = SIDEBAR + 16.0 + 10.0 + SEARCH + 8.0 + TYPING;
+    let room = f32::from(window.viewport_size().width) - around;
+    self.folded = folded(&widths, room);
+    parts.drain(..self.folded);
     let last = parts.len().saturating_sub(1);
     let mut row = div().flex().items_center().min_w_0().overflow_hidden();
+    if self.folded > 0 {
+      row = row
+        .child(self.above(cx))
+        .child(icon("chevron", 12.0, t.faint).flex_none());
+    }
     for (i, (name, path)) in parts.into_iter().enumerate() {
       row = row
         .when(i > 0, |d| {
@@ -135,6 +148,40 @@ impl Explorer {
       .on_click(cx.listener(|this, _, window, cx| this.edit_address(window, cx)))
       .child(row)
       .into_any_element()
+  }
+
+  /// What stands for the folders the path has no room for, and shows them.
+  fn above(&mut self, cx: &Context<Self>) -> impl IntoElement {
+    let t = self.theme;
+    let (hover, press) = hp(self, "above");
+    let open = f32::from(u8::from(self.above_open()));
+    let open = self
+      .m
+      .spring("above:open", open, lithe::SpringCfg::SNAPPY)
+      .clamp(0.0, 1.0);
+    let lit = hover.max(open);
+    interactive(
+      "above",
+      div()
+        .id("above")
+        .relative()
+        .flex_none()
+        .w(px(ABOVE))
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .bg(t.row.opacity(lit))
+        .text_color(mix(t.dim, t.text, lit)),
+      cx,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+      cx.stop_propagation();
+      this.toggle_above(cx);
+    }))
+    .child(self.anchors.track("above"))
+    .child(layer(div().child("…")).scale(press_scale(press, 0.1)))
   }
 
   fn crumb(&mut self, name: String, path: &Path, here: bool, cx: &Context<Self>) -> AnyElement {
@@ -149,8 +196,8 @@ impl Explorer {
         div()
           .id(SharedString::from(key.clone()))
           .h(px(24.))
-          .px(px(7.))
-          .max_w(px(180.))
+          .px(px(CRUMB / 2.))
+          .max_w(px(CRUMB_MAX))
           .flex()
           .items_center()
           .rounded(px(5.))
@@ -253,5 +300,52 @@ impl Explorer {
     } else {
       format!("{picked}  ·  {}", format::size(size))
     }
+  }
+}
+
+/// How wide a part of the path is.
+fn wide(name: &str, window: &Window) -> f32 {
+  let run = TextRun {
+    len: name.len(),
+    font: font(FONT),
+    ..TextRun::default()
+  };
+  let line = window
+    .text_system()
+    .shape_line(name.to_string().into(), px(13.), &[run], None);
+  (f32::from(line.width()).ceil() + CRUMB).min(CRUMB_MAX)
+}
+
+/// How many parts of a path from the disk down have to go, so that the rest
+/// fits. Where we are always stays.
+fn folded(widths: &[f32], room: f32) -> usize {
+  let all = widths.iter().sum::<f32>() + BETWEEN * widths.len().saturating_sub(1) as f32;
+  if all <= room {
+    return 0;
+  }
+  let mut left = room - ABOVE;
+  let stay = widths
+    .iter()
+    .rev()
+    .take_while(|w| {
+      left -= **w + BETWEEN;
+      left >= 0.0
+    })
+    .count();
+  widths.len() - stay.max(1).min(widths.len())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_path_folds_to_what_fits() {
+    let widths = [40.0, 60.0, 80.0, 100.0];
+    assert_eq!(folded(&widths, 316.0), 0, "all of it");
+    assert_eq!(folded(&widths, 305.0), 1);
+    assert_eq!(folded(&widths, 232.0), 2);
+    assert_eq!(folded(&widths, 10.0), 3, "where we are stays");
+    assert_eq!(folded(&[], 10.0), 0);
   }
 }

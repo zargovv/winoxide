@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use files_core::job::{Job, Offer};
 use files_core::order::Column;
+use files_core::path::crumbs;
 use files_core::pins::Edit;
 use gpui::{ClipboardItem, Context, Pixels, Point, Window, point, px};
 use icons::Icon;
@@ -21,6 +22,8 @@ pub enum MenuOf {
   Place(PathBuf),
   /// The sidebar itself.
   Side,
+  /// The folders above that the path has no room for.
+  Above,
 }
 
 #[derive(Clone)]
@@ -107,6 +110,7 @@ impl Explorer {
   pub fn open_menu(&mut self, of: MenuOf, at: Point<Pixels>, cx: &mut Context<Self>) {
     self.close_menu();
     let contents = match &of {
+      MenuOf::Above => return,
       MenuOf::Selection => self.selection_menu(),
       MenuOf::Folder => self.folder_menu(),
       MenuOf::Place(path) => self.place_menu(path),
@@ -128,6 +132,37 @@ impl Explorer {
       self.ask_offers(false, cx);
     }
     cx.notify();
+  }
+
+  /// The folders the path has no room for, out of the "…" they are behind.
+  /// The nearest first: the further from it, the further up.
+  pub fn toggle_above(&mut self, cx: &mut Context<Self>) {
+    let was = self.above_open();
+    self.close_menu();
+    cx.notify();
+    let Some(from) = self.anchors.get("above").filter(|_| !was) else {
+      return;
+    };
+    let mut hidden = crumbs(&self.path);
+    hidden.truncate(self.folded);
+    let rows = hidden.into_iter().rev().map(|(name, path)| {
+      let glyph = match path.parent() {
+        Some(_) => "folder",
+        None if name.starts_with('\\') => "network",
+        None => "disk",
+      };
+      MenuItem::new(glyph, name, Do::Go(path))
+    });
+    let contents = Contents {
+      strip: Vec::new(),
+      rows: rows.collect(),
+    };
+    self.about = MenuOf::Above;
+    self.menus.open_under(from, contents);
+  }
+
+  pub fn above_open(&self) -> bool {
+    self.about == MenuOf::Above && self.menus.is_open()
   }
 
   /// Folds the menu away and lets go of who was asked for it.

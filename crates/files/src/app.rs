@@ -143,6 +143,8 @@ pub struct Explorer {
   pub tabs: Tabs,
   pub menus: Menus<Do>,
   pub about: MenuOf,
+  /// How many parts of the path there is no room for.
+  pub folded: usize,
   pub menu_at: Point<Pixels>,
   pub offered: Offered,
   pub wave: Wave,
@@ -263,6 +265,7 @@ impl Explorer {
       tabs: Tabs::default(),
       menus: Menus::default(),
       about: MenuOf::Folder,
+      folded: 0,
       menu_at: Point::default(),
       offered: Offered::default(),
       wave: Wave::default(),
@@ -1091,6 +1094,9 @@ impl Explorer {
         self.searched(cx);
       }
       "rename" => self.wish = Some(Wish::Rename),
+      "above" => {
+        self.toggle_above(cx);
+      }
       "address" => self.wish = Some(Wish::Address),
       "scroll" => self.bars.fling("files", arg.parse().unwrap_or(400.0)),
       // With `FILES_REHEARSE_DRAG` set, the helper needs no mouse for this.
@@ -1129,7 +1135,9 @@ impl Explorer {
 
   fn pressed(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
     self.press = Press::Plain;
-    if self.menus.is_open() && !self.menus.contains(at) {
+    // The click on what a menu came out of closes it by itself.
+    let own = self.above_open() && self.anchors.contains("above", at);
+    if self.menus.is_open() && !self.menus.contains(at) && !own {
       self.close_menu();
       cx.notify();
     }
@@ -1193,7 +1201,7 @@ impl Render for Explorer {
     let t = self.theme;
     let (base, on_page) = t.over_mica();
     let tab_bar = self.tab_bar(window, cx);
-    let toolbar = self.toolbar(cx);
+    let toolbar = self.toolbar(window, cx);
     let sidebar = self.sidebar(cx);
     let page = self.page(cx);
     let footer = self.footer(cx);

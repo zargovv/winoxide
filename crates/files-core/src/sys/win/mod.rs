@@ -20,6 +20,9 @@ use windows::Win32::Globalization::{
 use windows::Win32::Storage::FileSystem::{
   FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM,
 };
+use windows::Win32::System::LibraryLoader::{
+  GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
@@ -27,7 +30,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
   GetAsyncKeyState, ReleaseCapture, VIRTUAL_KEY, VK_CONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
-use windows::core::{Error, HSTRING, PCWSTR};
+use windows::core::{Error, HSTRING, PCSTR, PCWSTR, w};
 
 use crate::job::Job;
 use crate::path::Held;
@@ -52,8 +55,28 @@ pub fn let_go_of_pointer() {
   let _ = unsafe { ReleaseCapture() };
 }
 
+/// Asks Windows to draw its dialogs dark in this process when the user's apps
+/// are. Otherwise only parts of them are.
+fn follow_dark_mode() {
+  /// `SetPreferredAppMode`, which has no name to be found by. Other programs
+  /// rely on it too; where it isn't there, the dialogs stay light.
+  const SET_MODE: PCSTR = PCSTR(135 as *const u8);
+  const FOLLOW: i32 = 1;
+  // SAFETY: Windows' own library, from its own folder. The function has had
+  // this number and shape since 1809, where it took the same 1 as "allow".
+  unsafe {
+    if let Ok(theme) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+      && let Some(set) = GetProcAddress(theme, SET_MODE)
+    {
+      let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set);
+      set(FOLLOW);
+    }
+  }
+}
+
 /// Done while a helper is still idle, so that its job starts at once.
 pub fn prepare_helper() {
+  follow_dark_mode();
   // SAFETY: first COM call of the process, on its main thread.
   let _ = unsafe { OleInitialize(None) };
 }
