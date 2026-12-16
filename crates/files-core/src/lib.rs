@@ -10,6 +10,7 @@ pub mod order;
 pub mod path;
 pub mod pins;
 pub mod selection;
+pub mod state;
 pub mod sys;
 
 use std::ffi::OsString;

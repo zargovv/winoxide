@@ -60,6 +60,9 @@ so a stuck target holds the source's UI thread.
 13. **Pins are ours.** The sidebar's places are a text file of our own
     (`%LOCALAPPDATA%\winoxide\places.txt`); Windows' Quick access is
     neither read nor changed.
+    Whether hidden files are shown is remembered the same way
+    (`explorer.txt`), for all windows: an open one takes it over when it is
+    turned to. Windows' own setting for it stays as it is.
 
 Acceptance test (`examples/stuck.rs`): a drop target that sleeps in
 `DragOver` or `Drop`. Our window must keep drawing and opening folders.

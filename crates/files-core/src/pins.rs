@@ -5,16 +5,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::path::crumbs;
-use crate::{Place, sys};
+use crate::{Place, state};
 
-/// Where they are kept. `FILES_STATE` names another folder, for checks.
-fn file() -> Option<PathBuf> {
-  let folder = match std::env::var_os("FILES_STATE") {
-    Some(f) => PathBuf::from(f),
-    None => sys::state_folder()?.join("winoxide"),
-  };
-  Some(folder.join("places.txt"))
-}
+const FILE: &str = "places.txt";
 
 /// A place by its path: the user's own folders by the names they go by.
 #[must_use]
@@ -42,7 +35,7 @@ fn parse(text: &str, usual: &[Place]) -> Vec<Place> {
 /// What is pinned. None of the folders is asked whether it is there.
 #[must_use]
 pub fn load(usual: &[Place]) -> Vec<Place> {
-  match file().map(std::fs::read_to_string) {
+  match state::file(FILE).map(std::fs::read_to_string) {
     Some(Ok(text)) => parse(&text, usual),
     _ => usual.to_vec(),
   }
@@ -63,17 +56,12 @@ pub fn change(usual: &[Place], edits: &[Edit]) -> (Vec<Place>, io::Result<()>) {
 }
 
 fn write(places: &[Place]) -> io::Result<()> {
-  let file = file().ok_or(io::ErrorKind::NotFound)?;
-  std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")))?;
   let mut text = String::new();
   for path in places.iter().filter_map(|p| p.path.to_str()) {
     text.push_str(path);
     text.push('\n');
   }
-  // Whole or not at all.
-  let new = file.with_extension("new");
-  std::fs::write(&new, text)?;
-  std::fs::rename(new, file)
+  state::write(FILE, &text)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

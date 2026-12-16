@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use async_channel::Receiver;
 use files_core::folder::{self, News};
 use files_core::helper::{Helpers, Running};
 use files_core::job::{Job, Word};
@@ -13,6 +14,7 @@ use files_core::order::{self, Column, Sort};
 use files_core::path::{bad_name, typed};
 use files_core::pins::{self, Edit};
 use files_core::selection::{Reach, Selection};
+use files_core::state;
 use files_core::{Drive, Entry, Place, sys};
 use gpui::{
   App, AppContext as _, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable as _,
@@ -26,7 +28,7 @@ use look::{FONT, Menus, Pressed, Theme, Wave};
 use crate::drag::{Aim, describe, title};
 use crate::list::ROW;
 use crate::menu::{Do, MenuOf, Offered};
-use crate::pictures::Pictures;
+use crate::pictures::{Fetched, Pictures};
 use crate::places::Pins;
 use crate::sweep::Sweep;
 use crate::tabs::Tabs;
@@ -197,6 +199,11 @@ impl Explorer {
           this.searched(cx);
         }
       }),
+      cx.observe_window_activation(window, |_, window, cx| {
+        if window.is_window_active() {
+          Self::take_hidden(cx);
+        }
+      }),
       cx.observe_window_appearance(window, |this, window, cx| {
         this.set_theme(&Theme::of(window.appearance()), cx);
       }),
@@ -204,21 +211,7 @@ impl Explorer {
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
     let (pictures, fetched) = Pictures::new();
-    cx.spawn(async move |this, cx| {
-      while let Ok(first) = fetched.recv().await {
-        let taken = this.update(cx, |this, cx| {
-          this.pictures.take(first);
-          while let Ok(more) = fetched.try_recv() {
-            this.pictures.take(more);
-          }
-          cx.notify();
-        });
-        if taken.is_err() {
-          return;
-        }
-      }
-    })
-    .detach();
+    Self::show_pictures(fetched, cx);
     let usual = sys::places();
     let places = pins::load(&usual);
     let start = start
@@ -244,7 +237,7 @@ impl Explorer {
       entries: Arc::default(),
       shown: Vec::new(),
       sort: SORT,
-      hidden: false,
+      hidden: state::hidden_shown(),
       picked: Selection::default(),
       sweep: None,
       press: Press::Plain,
@@ -500,7 +493,52 @@ impl Explorer {
   pub fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
     self.hidden = !self.hidden;
     self.refilter();
+    state::show_hidden(self.hidden);
+    let saved = cx.background_spawn(async { state::save_hidden() });
+    cx.spawn(async move |this, cx| {
+      if let Err(e) = saved.await {
+        let _ = this.update(cx, |this, cx| {
+          this.tell(format!("Not remembered for next time: {e}"), cx);
+        });
+      }
+    })
+    .detach();
     cx.notify();
+  }
+
+  /// Draws icons as they are found.
+  fn show_pictures(fetched: Receiver<Fetched>, cx: &mut Context<Self>) {
+    cx.spawn(async move |this, cx| {
+      while let Ok(first) = fetched.recv().await {
+        let taken = this.update(cx, |this, cx| {
+          this.pictures.take(first);
+          while let Ok(more) = fetched.try_recv() {
+            this.pictures.take(more);
+          }
+          cx.notify();
+        });
+        if taken.is_err() {
+          return;
+        }
+      }
+    })
+    .detach();
+  }
+
+  /// Another window may have shown or hidden them meanwhile.
+  fn take_hidden(cx: &mut Context<Self>) {
+    let now = cx.background_spawn(async { state::hidden_shown() });
+    cx.spawn(async move |this, cx| {
+      let now = now.await;
+      let _ = this.update(cx, |this, cx| {
+        if this.hidden != now {
+          this.hidden = now;
+          this.refilter();
+          cx.notify();
+        }
+      });
+    })
+    .detach();
   }
 
   pub fn refilter(&mut self) {
