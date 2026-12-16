@@ -11,6 +11,7 @@ mod drag;
 mod list;
 mod menu;
 mod pictures;
+mod sweep;
 mod tabs;
 
 use std::path::PathBuf;

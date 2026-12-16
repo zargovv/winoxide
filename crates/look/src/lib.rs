@@ -12,7 +12,7 @@ use gpui::RenderImage;
 pub use button::{Face, Tone, button};
 pub use menu::{Contents, Mark, MenuHost, MenuItem, Menus, Pressed, choose, menus};
 pub use rows::{Wave, marker, row_fill, uncover};
-pub use theme::{FONT, MICA, Theme};
+pub use theme::{FONT, Theme};
 
 /// An icon as gpui draws it.
 #[must_use]

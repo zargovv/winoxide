@@ -8,13 +8,22 @@ Follows the house design language; this file adds what is Winoxide's own.
   groups, shortcuts on the right. They open right and down from the pointer
   and turn only at the window's edge. Every opening is a menu of its own: a
   second one grows where it was asked for while the first folds where it was.
+  Their rows arrive in a cascade, every time; rows that answer late have one
+  of their own.
+- **A sub-menu is its row, drawn out** (lithe's `DrawnOut`, guide §4). Menu
+  and panel are one piece with one outline and one shadow, joined at the row;
+  nothing is put between them. The row's words go along 7 px, its light fades
+  toward the join, and the other rows step back to 60 %. It
+  opens from its row and folds into it, also where the window's edge moved it
+  up; when the whole menu closes it folds while it goes along.
 - **Rows cascade** when a page or folder arrives: 18 ms apart, the visible
   ones only, at most 14 steps. New data never replays it.
 - **The chosen row** has a tint and an accent mark that slides to the next.
 - **Folding uncovers.** The rows below slide away and the ones inside are
   revealed by them, at the same speed; nothing appears or goes at once.
-- **Mica** behind the title bar and the sidebar, lighter under the page. It
-  fades out when the window loses focus. Menus are solid: blurring what is
+- **Mica** behind the title bar and the sidebar, lighter under the page. Windows
+  itself fades it to a gray when the window loses focus; our colors over it
+  never change, as two fades at once show as rough frames. Menus are solid: blurring what is
   behind them would redraw that area for every frame they are open.
 - `Hsla::opacity` multiplies the alpha a color has already. Pass the share
   (`t.row.opacity(hover)`), not `alpha * hover`, or the tint vanishes.
@@ -46,13 +55,21 @@ field, in the title bar, searching the current page.
 - Rows are keyed by process identity (id + start time), never position.
 - A sentence beats a chart: the sidebar names what is busiest right now.
 - Red is for ending things only.
+- Everything has a menu: processes, the list and its heads, services, startup
+  apps, resources. Copy and Look up are in every line's strip, at its end.
 - Ending a Windows process asks once more, in the same button.
 - Units are always shown. Disk traffic per process includes network and
   pipes as Windows counts it, so the column is called I/O, not Disk.
 
-**Deliberate exception:** graphs and figures step once per sample instead of
-gliding. A tool that measures load must not draw 60 times a second to show
-one new number. The same goes for lines that a new sample reorders: they glide
+**Graphs run on evenly**, a second behind, instead of jumping with every
+sample. A sample is a few pixels wide, so about 22 frames a second are enough;
+that costs some 5 % of one core, and only while the page is shown. This is the
+passing of time, not a reaction, so it is linear and not a spring. With
+reduced motion they step.
+
+**Deliberate exception:** figures step once per sample. A tool that measures
+load must not draw at the screen's rate to show one new number. The same goes
+for lines that a new sample reorders: they glide
 only when the user moved them (sorting, unfolding), and lines whose figures
 read the same never trade places. Gliding on every sample cost 22 % of a core.
 
@@ -80,5 +97,10 @@ The sidebar holds the places the user pinned, then the drives.
   works meanwhile.
 - A drag always says in words what letting go will do ("Move to Music").
 - Rows are keyed by name, never position. The selection survives a refresh.
+- A drag from a name carries files. From anywhere else, beside a name too, it
+  draws a box that selects; Ctrl flips what it covers, Shift adds it, Esc
+  takes it back. A selected row carries from everywhere.
+- Tabs share the bar down to 116 px, then it scrolls (wheel); the one shown
+  is always in view, and `+` never leaves.
 - Delete means the Recycle Bin. There is no permanent delete.
 - What we don't do yet is one click away in Windows Explorer.

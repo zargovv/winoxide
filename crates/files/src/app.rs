@@ -21,12 +21,13 @@ use gpui::{
   Task, Window, div, point, px,
 };
 use lithe::{Anchors, Host, Motion, Pointer, Scrollbars, TextField, TextFieldEvent};
-use look::{FONT, MICA, Menus, Pressed, Theme, Wave};
+use look::{FONT, Menus, Pressed, Theme, Wave};
 
 use crate::drag::{Aim, describe, title};
 use crate::list::ROW;
 use crate::menu::{Do, MenuOf, Offered};
 use crate::pictures::Pictures;
+use crate::sweep::Sweep;
 use crate::tabs::Tabs;
 
 /// How far the folder has answered.
@@ -81,6 +82,16 @@ pub const SORT: Sort = Sort {
 /// How soon a folder that doesn't answer is mentioned.
 pub const PATIENCE: Duration = Duration::from_millis(400);
 
+/// What the latest press in the window turned out to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+  Plain,
+  /// On a row's name, which files are dragged by.
+  Name,
+  /// It drew a box, so that letting go isn't a click.
+  Boxed,
+}
+
 pub struct Explorer {
   pub m: Motion,
   pub ptr: Pointer,
@@ -104,6 +115,9 @@ pub struct Explorer {
   pub sort: Sort,
   pub hidden: bool,
   pub picked: Selection,
+  /// The box being drawn over the rows.
+  pub sweep: Option<Sweep>,
+  pub press: Press,
   /// The paths of what is selected, ready for a drag.
   pub paths: Arc<Vec<PathBuf>>,
   /// To be selected once it turns up, and whether to rename it then.
@@ -135,8 +149,6 @@ pub struct Explorer {
   pub marked: (u64, Sort, usize),
   /// The rows of the folder just opened haven't been shown yet.
   fresh: bool,
-  /// How much of the window's material shows.
-  pub mica: f32,
   pub renaming: Option<Renaming>,
   wish: Option<Wish>,
   /// The folder the window's title names.
@@ -184,7 +196,6 @@ impl Explorer {
       cx.observe_window_appearance(window, |this, window, cx| {
         this.set_theme(&Theme::of(window.appearance()), cx);
       }),
-      cx.observe_window_activation(window, |_, _, cx| cx.notify()),
     ];
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
@@ -231,6 +242,8 @@ impl Explorer {
       sort: SORT,
       hidden: false,
       picked: Selection::default(),
+      sweep: None,
+      press: Press::Plain,
       paths: Arc::default(),
       expected: None,
       typed: (String::new(), began),
@@ -252,7 +265,6 @@ impl Explorer {
       wave: Wave::default(),
       marked: (0, SORT, 0),
       fresh: true,
-      mica: 0.0,
       renaming: None,
       wish: None,
       titled: PathBuf::new(),
@@ -394,6 +406,7 @@ impl Explorer {
   }
 
   pub fn enter(&mut self, to: PathBuf, cx: &mut Context<Self>) {
+    self.sweep = None;
     if let Some(drive) = self.drives.iter().find(|d| to.starts_with(&d.root)) {
       Self::ask_drive(drive.clone(), cx);
     }
@@ -953,7 +966,7 @@ impl Explorer {
       self.finish_rename(false, window, cx);
     } else if self.address.take().is_some() {
       window.focus(&self.focus, cx);
-    } else {
+    } else if !self.undo_sweep() {
       if self.query.is_empty() {
         self.picked.clear();
         self.refresh_paths();
@@ -1047,6 +1060,28 @@ impl Explorer {
       "up" => self.go_up(cx),
       "down" => self.step(1, Reach::Only, cx),
       "more" => self.step(1, Reach::Range, cx),
+      // A box from one place in the window to another, then let go of.
+      "sweep" | "sweepto" => {
+        let n: Vec<f32> = arg.split(',').filter_map(|n| n.parse().ok()).collect();
+        if let [x, y, rest @ ..] = n.as_slice() {
+          if name == "sweep" {
+            self.begin_sweep(
+              point(px(*x), px(*y)),
+              Selection::default(),
+              gpui::Modifiers::default(),
+            );
+          }
+          let to = if let [x, y] = rest {
+            (*x, *y)
+          } else {
+            (*x, *y)
+          };
+          self.sweep_to(point(px(to.0), px(to.1)), cx);
+        }
+      }
+      "letgo" => {
+        self.end_sweep(cx);
+      }
       "pick" => self.pick(OsStr::new(arg), Reach::Only, cx),
       "open" => self.open_selected(cx),
       "sort" => self.sort_by(
@@ -1100,6 +1135,7 @@ impl Explorer {
   }
 
   fn pressed(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    self.press = Press::Plain;
     if self.menus.is_open() && !self.menus.contains(at) {
       self.close_menu();
       cx.notify();
@@ -1161,11 +1197,8 @@ impl Render for Explorer {
       self.titled.clone_from(&self.path);
     }
     self.m.begin_frame();
-    self.mica = self
-      .m
-      .spring("mica", lithe::platform::mica_shown(window), MICA);
     let t = self.theme;
-    let (base, on_page) = t.over_mica(self.mica);
+    let (base, on_page) = t.over_mica();
     let tab_bar = self.tab_bar(window, cx);
     let toolbar = self.toolbar(cx);
     let sidebar = self.sidebar(cx);
@@ -1197,6 +1230,7 @@ impl Render for Explorer {
         this.pressed(e.position, cx);
       }))
       .child(lithe::press_guard(cx))
+      .child(self.sweep_input(cx))
       .child(div().size_0().track_focus(&self.focus))
       .child(tab_bar)
       .child(toolbar)

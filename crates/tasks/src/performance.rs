@@ -1,8 +1,12 @@
 //! Each resource as a card with its last minute, the chosen one large.
 
+use std::fmt::Write as _;
+use std::time::Duration;
+
 use gpui::{
-  AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-  StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+  AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+  ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
+  prelude::FluentBuilder as _, px,
 };
 use lithe::{SegmentedStyle, hp, interactive, layer, press_scale, scroll_area, segmented};
 use tasks_core::format;
@@ -23,6 +27,21 @@ struct Sheet {
   full: f32,
   top: String,
   facts: Vec<(&'static str, String)>,
+}
+
+/// Between frames of the running graphs. A sample is a few pixels wide and
+/// takes a second to pass: more frames than this can't be told from these.
+const FRAME: Duration = Duration::from_millis(45);
+
+impl Sheet {
+  /// All it says, to be copied.
+  fn text(&self) -> String {
+    let mut out = format!("{} {}\n{}", self.title, self.now, self.model);
+    for (name, value) in &self.facts {
+      let _ = write!(out, "\n{name}: {value}");
+    }
+    out
+  }
 }
 
 fn percent_sheet(
@@ -156,7 +175,47 @@ impl Tasks {
     out
   }
 
+  /// How far behind the latest sample a resource's graph is now.
+  fn behind(&self, r: &Resource) -> f32 {
+    if self.m.reduced() {
+      return 0.0;
+    }
+    let counters = !matches!(r, Resource::Cpu | Resource::Memory);
+    self.past.behind(counters)
+  }
+
+  /// Draws the next frame of the graphs while they run, and only then: they
+  /// are only drawn while this page is.
+  fn run_on(&mut self, cx: &mut Context<Self>) {
+    let runs = self
+      .behind(&Resource::Cpu)
+      .max(self.behind(&Resource::Gpu(String::new())))
+      > 0.0;
+    if !runs || self.running.is_some() {
+      return;
+    }
+    self.running = Some(cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(FRAME).await;
+      let _ = this.update(cx, |this, cx| {
+        this.running = None;
+        cx.notify();
+      });
+    }));
+  }
+
+  /// A graph of a sheet as it is now. Its top glides when it changes, as
+  /// that of a network does.
+  fn curve(&mut self, s: &Sheet) -> Vec<(f32, f32)> {
+    let key = lithe::Key::new("top:").join(&format!("{:?}", s.resource));
+    // By ratio: rates run from thousands to billions.
+    let top = self
+      .m
+      .spring(key, s.full.max(1.0).log2(), lithe::SpringCfg::DEFAULT);
+    s.history.points(top.exp2(), self.behind(&s.resource))
+  }
+
   pub fn performance(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    self.run_on(cx);
     let t = self.theme;
     let sheets = self.sheets();
     let mut cards = div().px(px(10.)).pb(px(12.)).flex().flex_col().gap(px(4.));
@@ -208,7 +267,10 @@ impl Tasks {
       f32::from(u8::from(chosen)),
       lithe::SpringCfg::SNAPPY,
     );
-    let body = look::row_fill(&t, lit, hover);
+    let asked = self.asked_about(&key);
+    let body = look::row_fill(&t, lit, hover.max(asked));
+    let points = self.curve(s);
+    let (ask, about, text) = (key.clone(), s.resource.clone(), s.text());
     let card = interactive(
       &key,
       div()
@@ -226,6 +288,12 @@ impl Tasks {
       this.resource = resource.clone();
       cx.notify();
     }))
+    .on_mouse_down(
+      MouseButton::Right,
+      cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+        this.ask_resource(ask.clone(), &about, text.clone(), e.position, cx);
+      }),
+    )
     .child(
       div()
         .flex_none()
@@ -234,7 +302,7 @@ impl Tasks {
         .rounded(px(5.))
         .overflow_hidden()
         .bg(t.field)
-        .child(graph(s.history.points(s.full), self.style(true))),
+        .child(graph(points, self.style(true))),
     )
     .child(
       div()
@@ -300,18 +368,7 @@ impl Tasks {
         },
       )
     });
-    let graphs = if cpu && self.each_core {
-      self.core_graphs()
-    } else {
-      div()
-        .size_full()
-        .rounded(px(8.))
-        .overflow_hidden()
-        .border_1()
-        .border_color(t.line)
-        .child(graph(s.history.points(s.full), self.style(false)))
-        .into_any_element()
-    };
+    let graphs = self.large(s, cx);
     let facts = s.facts.iter().map(|(name, value)| {
       div()
         .min_w(px(112.))
@@ -357,7 +414,7 @@ impl Tasks {
           .child(caption("Last 60 seconds".into()))
           .child(caption(s.top.clone())),
       )
-      .child(div().flex_1().min_h(px(120.)).child(graphs))
+      .child(graphs)
       .child(
         div()
           .flex_none()
@@ -371,9 +428,38 @@ impl Tasks {
       .into_any_element()
   }
 
+  /// The graph of the chosen resource, or one of each processor.
+  fn large(&mut self, s: &Sheet, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let points = self.curve(s);
+    let graphs = if s.resource == Resource::Cpu && self.each_core {
+      self.core_graphs()
+    } else {
+      div()
+        .size_full()
+        .rounded(px(8.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(self.theme.line)
+        .child(graph(points, self.style(false)))
+        .into_any_element()
+    };
+    let (about, text) = (s.resource.clone(), s.text());
+    div()
+      .flex_1()
+      .min_h(px(120.))
+      .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+          this.ask_resource(String::new(), &about, text.clone(), e.position, cx);
+        }),
+      )
+      .child(graphs)
+  }
+
   fn core_graphs(&self) -> AnyElement {
     let t = self.theme;
     let cores = &self.past.cores;
+    let behind = self.behind(&Resource::Cpu);
     let columns = columns(cores.len());
     let rows = cores.chunks(columns).map(|row| {
       let missing = columns - row.len();
@@ -388,10 +474,10 @@ impl Tasks {
             .min_w_0()
             .rounded(px(5.))
             .overflow_hidden()
-            .bg(t.heat(h.latest() / 100.0 * 0.6))
+            .bg(t.heat(h.passing(behind) / 100.0 * 0.6))
             .border_1()
             .border_color(t.line)
-            .child(graph(h.points(100.0), self.style(true)))
+            .child(graph(h.points(100.0, behind), self.style(true)))
         }))
         // A last row that isn't full keeps its cells the same size.
         .children((0..missing).map(|_| div().flex_1()))

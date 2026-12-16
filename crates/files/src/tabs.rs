@@ -11,11 +11,11 @@ use files_core::order::Sort;
 use files_core::selection::Selection;
 use gpui::{
   AnyElement, Context, DragMoveEvent, ExternalPaths, InteractiveElement as _, IntoElement,
-  MouseButton, ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _,
-  Styled as _, Task, Window, WindowControlArea, div, px,
+  MouseButton, ParentElement as _, Pixels, Point, ScrollEvent, SharedString,
+  StatefulInteractiveElement as _, Styled as _, Task, Window, WindowControlArea, div, px,
 };
 use lithe::widgets::{CaptionStyle, caption_buttons, caption_width, icon};
-use lithe::{Key, SpringCfg, hp, interactive, layer, mix, press_scale};
+use lithe::{Key, SpringCfg, hp, interactive, interactive_in, layer, mix, press_scale};
 
 use crate::app::{Explorer, SORT, on_press};
 use crate::drag::{Dragged, title};
@@ -23,10 +23,16 @@ use crate::drag::{Dragged, title};
 const BAR: f32 = 42.0;
 const TALL: f32 = 32.0;
 const WIDEST: f32 = 220.0;
-const NARROWEST: f32 = 64.0;
+/// Still a name and its close button. With more tabs than fit, the bar
+/// scrolls.
+const NARROWEST: f32 = 116.0;
 const GAP: f32 = 4.0;
 const LEFT: f32 = 10.0;
 const PLUS: f32 = 30.0;
+/// What stays free to move the window by.
+const FREE: f32 = 40.0;
+/// How much of a neighbor shows beside the tab that is scrolled to.
+const PEEK: f32 = 28.0;
 /// How long files are held over a tab before it opens under them.
 const HOLD: Duration = Duration::from_millis(600);
 /// Closed tabs that can be brought back.
@@ -60,6 +66,37 @@ impl Tab {
   }
 }
 
+/// How the tabs share the room there is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Share {
+  /// Of each tab.
+  width: f32,
+  /// Of the part of the bar they are seen in.
+  view: f32,
+  /// How far they scroll.
+  most: f32,
+}
+
+fn share(count: usize, room: f32) -> Share {
+  let room = room.max(NARROWEST + GAP);
+  let each = (room / count.max(1) as f32 - GAP).floor();
+  let width = each.clamp(NARROWEST, WIDEST);
+  let all = count as f32 * (width + GAP);
+  Share {
+    width,
+    view: all.min(room),
+    most: (all - room).max(0.0),
+  }
+}
+
+/// The least scrolling that shows the tab at `at` and a bit of its neighbors.
+fn scrolled_to(s: Share, at: usize, now: f32) -> f32 {
+  let start = at as f32 * (s.width + GAP);
+  let peek = PEEK.min((s.view - s.width - GAP).max(0.0) / 2.0);
+  let (least, most) = (start + s.width + GAP + peek - s.view, start - peek);
+  now.max(least).min(most).clamp(0.0, s.most)
+}
+
 /// A closed tab on its way out.
 struct Gone {
   id: u64,
@@ -78,6 +115,10 @@ pub struct Tabs {
   gone: Vec<Gone>,
   /// The tab files are held over, until it opens.
   held: Option<(u64, Task<()>)>,
+  /// Where the bar is scrolled to, and for which tab and share it last made
+  /// sure that the one shown is in view.
+  scroll: f32,
+  seen: Option<(u64, Share)>,
 }
 
 impl Default for Tabs {
@@ -89,6 +130,8 @@ impl Default for Tabs {
       closed: Vec::new(),
       gone: Vec::new(),
       held: None,
+      scroll: 0.0,
+      seen: None,
     }
   }
 }
@@ -242,17 +285,80 @@ impl Explorer {
     if !cx.has_active_drag() {
       self.tabs.held = None;
     }
-    let count = self.tabs.all.len() as f32;
-    let room = f32::from(window.viewport_size().width) - LEFT - caption_width() - PLUS - 24.0;
-    let width = (room / count - GAP).clamp(NARROWEST, WIDEST).floor();
+    let room = f32::from(window.viewport_size().width) - LEFT - caption_width() - PLUS - GAP - FREE;
+    let share = share(self.tabs.all.len(), room);
+    let width = share.width;
+    let shown = self.tabs.at;
+    let seen = Some((self.tabs.all[shown].id, share));
+    if self.tabs.seen != seen {
+      self.tabs.seen = seen;
+      self.tabs.scroll = scrolled_to(share, shown, self.tabs.scroll);
+    }
+    let scroll = self
+      .m
+      .px("tab-scroll", self.tabs.scroll, SpringCfg::DEFAULT);
+    let strip = self.strip(width, scroll, cx);
+    let view = self.m.px("tab-view", share.view, SpringCfg::DEFAULT);
+    let plus_at = LEFT + view;
+    // A line where tabs go on beyond the part that is seen.
+    let end = |x: f32, beyond: f32| {
+      div()
+        .absolute()
+        .left(px(x))
+        .top(px((BAR - 18.0) / 2.0))
+        .w(px(1.))
+        .h(px(18.))
+        .bg(t.faint.opacity((beyond / 24.0).clamp(0.0, 0.6)))
+    };
+    let ends = [
+      end(LEFT - 3.0, scroll),
+      end(LEFT + view.round() - 1.0, share.most - scroll),
+    ];
+    let plus = self.plus(cx);
+    div()
+      .relative()
+      .flex_none()
+      .h(px(BAR))
+      .child(
+        div()
+          .absolute()
+          .inset_0()
+          .window_control_area(WindowControlArea::Drag),
+      )
+      .child(
+        div()
+          .absolute()
+          .left(px(LEFT))
+          .top_0()
+          .bottom_0()
+          .w(px(view.ceil()))
+          .overflow_hidden()
+          .child(strip),
+      )
+      .children(ends)
+      .child(
+        layer(
+          div()
+            .absolute()
+            .left(px(plus_at.round()))
+            .top(px((BAR - PLUS) / 2.0))
+            .child(plus),
+        )
+        .offset(plus_at - plus_at.round(), 0.0),
+      )
+      .children(captions)
+  }
+
+  /// The tabs, those on their way out, and the pill under the one shown.
+  fn strip(&mut self, width: f32, scroll: f32, cx: &Context<Self>) -> gpui::Div {
+    let t = self.theme;
+    let shown = self.tabs.at;
     let mut strip = div().absolute().inset_0();
 
-    let shown = self.tabs.at;
-    let x = self.m.px(
-      "tab-pill",
-      LEFT + shown as f32 * (width + GAP),
-      SpringCfg::DEFAULT,
-    );
+    let x = self
+      .m
+      .px("tab-pill", shown as f32 * (width + GAP), SpringCfg::DEFAULT)
+      - scroll;
     let wide = self.m.px("tab-pill:w", width, SpringCfg::DEFAULT);
     strip = strip.child(
       layer(
@@ -289,7 +395,7 @@ impl Explorer {
         layer(
           div()
             .absolute()
-            .left(px(gone.x.round()))
+            .left(px((gone.x - scroll).round()))
             .top(px((BAR - TALL) / 2.0))
             .w(px(gone.width.round()))
             .h(px(TALL))
@@ -301,34 +407,20 @@ impl Explorer {
       self.tabs.gone.push(gone);
     }
     for at in 0..self.tabs.all.len() {
-      strip = strip.child(self.tab(at, width, cx));
+      strip = strip.child(self.tab(at, width, scroll, cx));
     }
-    let plus_at = self
-      .m
-      .px("tab-plus", LEFT + count * (width + GAP), SpringCfg::DEFAULT);
-    let plus = self.plus(cx);
-    div()
-      .relative()
-      .flex_none()
-      .h(px(BAR))
-      .child(
-        div()
-          .absolute()
-          .inset_0()
-          .window_control_area(WindowControlArea::Drag),
-      )
-      .child(strip)
-      .child(
-        layer(
-          div()
-            .absolute()
-            .left(px(plus_at.round()))
-            .top(px((BAR - PLUS) / 2.0))
-            .child(plus),
-        )
-        .offset(plus_at - plus_at.round(), 0.0),
-      )
-      .children(captions)
+    strip
+  }
+
+  /// The wheel over the tabs moves them, whichever way it turns.
+  fn scroll_tabs(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
+    let Some((_, share)) = self.tabs.seen else {
+      return;
+    };
+    let by = e.delta.pixel_delta(px(40.));
+    let by = if by.x.abs() > by.y.abs() { by.x } else { by.y };
+    self.tabs.scroll = (self.tabs.scroll - f32::from(by)).clamp(0.0, share.most);
+    cx.notify();
   }
 
   fn plus(&mut self, cx: &Context<Self>) -> AnyElement {
@@ -376,7 +468,8 @@ impl Explorer {
     let t = self.theme;
     let close_name = format!("close:{id}");
     let (close_hover, _) = hp(self, &close_name);
-    interactive(
+    interactive_in(
+      &format!("tab:{id}"),
       &close_name,
       div()
         .id(SharedString::from(close_name.clone()))
@@ -400,7 +493,7 @@ impl Explorer {
     .into_any_element()
   }
 
-  fn tab(&mut self, at: usize, width: f32, cx: &Context<Self>) -> AnyElement {
+  fn tab(&mut self, at: usize, width: f32, scroll: f32, cx: &Context<Self>) -> AnyElement {
     let t = self.theme;
     let shown = at == self.tabs.at;
     let id = self.tabs.all[at].id;
@@ -412,9 +505,7 @@ impl Explorer {
     let name = format!("tab:{id}");
     let (hover, press) = hp(self, &name);
     let k = key(id);
-    let x = self
-      .m
-      .px(k, LEFT + at as f32 * (width + GAP), SpringCfg::DEFAULT);
+    let x = self.m.px(k, at as f32 * (width + GAP), SpringCfg::DEFAULT) - scroll;
     let wide = self.m.px(k.join(":w"), width, SpringCfg::DEFAULT);
     // The first one is there with the window.
     let from = f32::from(u8::from(id == 0));
@@ -426,7 +517,7 @@ impl Explorer {
       f32::from(u8::from(shown)),
       SpringCfg::SNAPPY,
     );
-    let close = (shown || width > 110.0).then(|| self.close_button(id, here.max(hover), cx));
+    let close = Some(self.close_button(id, here.max(hover), cx));
     let face = self.tab_face(&title(&path), here.max(hover * 0.6), close);
     let aimed = self.aim.as_ref().is_some_and(|a| a.to == path) && !shown;
     let body = interactive(
@@ -461,6 +552,7 @@ impl Explorer {
           this.show_tab(at, cx);
         }
       }))
+      .on_scroll(cx.listener(|this, e, _, cx| this.scroll_tabs(e, cx)))
       .on_mouse_down(
         MouseButton::Middle,
         cx.listener(move |this, _, window, cx| {
@@ -483,5 +575,37 @@ impl Explorer {
     .scale((0.9 + 0.1 * p) * press_scale(press, 0.03))
     .opacity(p.clamp(0.0, 1.0))
     .into_any_element()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn tabs_shrink_to_a_point_and_scroll_then() {
+    let few = share(2, 900.0);
+    assert!((few.width - WIDEST).abs() < 0.1 && few.most < 0.1);
+    let some = share(6, 900.0);
+    assert!(some.width < WIDEST && some.most < 0.1 && some.view <= 900.0);
+    let many = share(30, 900.0);
+    assert!((many.width - NARROWEST).abs() < 0.1);
+    assert!((many.view - 900.0).abs() < 0.1 && many.most > 2000.0);
+    // Not even room for one.
+    assert!(share(3, 10.0).view >= NARROWEST);
+  }
+
+  #[test]
+  fn the_shown_tab_is_scrolled_into_view() {
+    let s = share(30, 900.0);
+    let step = s.width + GAP;
+    for (at, now) in [(0, 500.0), (12, 0.0), (29, 0.0), (3, s.most)] {
+      let to = scrolled_to(s, at, now);
+      let x = at as f32 * step - to;
+      assert!(x >= 0.0 && x + s.width <= s.view, "{at}: {x}");
+      assert!((0.0..=s.most).contains(&to));
+    }
+    let there = scrolled_to(s, 5, 300.0);
+    assert!((scrolled_to(s, 5, there) - there).abs() < 0.1, "at rest");
   }
 }

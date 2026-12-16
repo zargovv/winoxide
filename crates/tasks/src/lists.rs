@@ -1,11 +1,11 @@
 //! What starts with Windows, and Windows services.
 
 use gpui::{
-  AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-  StatefulInteractiveElement as _, Styled as _, div, img, px,
+  AnyElement, Context, InteractiveElement as _, IntoElement as _, MouseButton, MouseDownEvent,
+  ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, img, px,
 };
 use lithe::widgets::{ToggleStyle, icon, toggle};
-use lithe::{hp, interactive, layer, press_scale, scroll_area};
+use lithe::{hp, interactive, interactive_in, layer, press_scale, scroll_area};
 use tasks_core::action::{Action, Verb};
 use tasks_core::startup::StartupItem;
 use tasks_core::{Service, ServiceState};
@@ -102,6 +102,8 @@ impl Tasks {
     let t = self.theme;
     let key = format!("startup:{}:{}", item.scope.code(), item.name);
     let (hover, _) = hp(self, &key);
+    let hover = hover.max(self.asked_about(&key));
+    let (ask, about) = (key.clone(), item.clone());
     let switch = toggle(
       self,
       &key,
@@ -146,6 +148,12 @@ impl Tasks {
     .on_click(on_press(cx, move |this, cx| {
       this.act(action.clone(), false, cx);
     }))
+    .on_mouse_down(
+      MouseButton::Right,
+      cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+        this.ask_startup(ask.clone(), &about, e.position, cx);
+      }),
+    )
     .child(picture)
     .child(self.words(
       item.name.trim_end_matches(".lnk").to_string(),
@@ -183,6 +191,8 @@ impl Tasks {
     let t = self.theme;
     let key = format!("service:{}", s.name);
     let (hover, _) = hp(self, &key);
+    let hover = hover.max(self.asked_about(&key));
+    let (ask, about) = (key.clone(), s.clone());
     let (color, word) = match s.state {
       _ if self.working.contains(&s.name) => (t.accent, "Working…"),
       ServiceState::Running => (t.good, "Running"),
@@ -221,6 +231,12 @@ impl Tasks {
         .bg(t.row.opacity(hover)),
       cx,
     )
+    .on_mouse_down(
+      MouseButton::Right,
+      cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+        this.ask_service(ask.clone(), &about, e.position, cx);
+      }),
+    )
     .child(div().flex_none().size(px(8.)).rounded_full().bg(color))
     .child(self.words(s.title.clone(), under))
     .child(
@@ -249,7 +265,8 @@ impl Tasks {
       name: name.to_string(),
       verb,
     };
-    let button = interactive(
+    let button = interactive_in(
+      &format!("service:{name}"),
       &key,
       div()
         .id(SharedString::from(key.clone()))

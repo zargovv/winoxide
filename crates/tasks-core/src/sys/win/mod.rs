@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-pub use act::{perform, perform_elevated, reveal};
+pub use act::{open, perform, perform_elevated, reveal};
 
 use crate::{Machine, Update};
 

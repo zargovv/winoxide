@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use gpui::{
-  AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
+  AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
   InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Point, Render,
-  RenderImage, ScrollHandle, SharedString, Styled as _, Subscription, Window, div, point, px,
+  RenderImage, ScrollHandle, SharedString, Styled as _, Subscription, Task, Window, div, point, px,
 };
 use lithe::{Host, Key, Motion, Pointer, Scrollbars, TextField, TextFieldEvent, layer};
-use look::{FONT, MICA, Menus, Pressed, Theme, Wave, picture};
+use look::{FONT, Menus, Pressed, Theme, Wave, picture};
 use tasks_core::action::{Action, Failure};
 use tasks_core::history::History;
 use tasks_core::startup::StartupItem;
@@ -108,6 +108,21 @@ pub struct Past {
   pub disks: BTreeMap<String, History>,
   pub nets: BTreeMap<String, History>,
   pub gpus: BTreeMap<String, History>,
+  /// When the latest samples came: of processor and memory, and of the rest.
+  pub sampled: [Option<Instant>; 2],
+}
+
+/// Between samples.
+const SECOND: f32 = 1.0;
+
+impl Past {
+  /// How far the graphs still are from showing the latest samples at the
+  /// edge, in samples: they run on evenly instead of jumping once a second.
+  pub fn behind(&self, counters: bool) -> f32 {
+    self.sampled[usize::from(counters)].map_or(0.0, |at| {
+      (1.0 - at.elapsed().as_secs_f32() / SECOND).clamp(0.0, 1.0)
+    })
+  }
 }
 
 /// What a fold's spring goes to: far enough that its precision is below a
@@ -152,20 +167,20 @@ pub struct Tasks {
   armed: Option<(Chosen, Instant)>,
   pub notice: Option<Notice>,
   pub menus: Menus<Do>,
-  /// What the menu is about.
-  pub about: Option<Chosen>,
+  /// The line the menu is about, where none is chosen.
+  pub asked: String,
   /// What is folding open or shut now; its lines stay until it has.
   pub folding: HashSet<Fold>,
   pub wave: Wave,
   /// The page being drawn, which may be one on its way out.
   drawing: Page,
-  /// How much of the window's material shows.
-  pub mica: f32,
   /// Until when the mark of the chosen line slides to it.
   slide: Instant,
 
   pub resource: Resource,
   pub each_core: bool,
+  /// A frame of the running graphs is on its way.
+  pub running: Option<Task<()>>,
   /// Services being started or stopped.
   pub working: HashSet<String>,
 
@@ -216,7 +231,6 @@ impl Tasks {
         this.search.update(cx, |s, cx| s.set_style(style, cx));
         cx.notify();
       }),
-      cx.observe_window_activation(window, |_, _, cx| cx.notify()),
     ];
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
@@ -268,14 +282,14 @@ impl Tasks {
       armed: None,
       notice: None,
       menus: Menus::default(),
-      about: None,
+      asked: String::new(),
       folding: HashSet::new(),
       wave: Wave::default(),
       drawing: Page::Processes,
-      mica: 0.0,
       slide: began,
       resource: Resource::Cpu,
       each_core: false,
+      running: None,
       working: HashSet::new(),
       list: ScrollHandle::new(),
       lists: [ScrollHandle::new(), ScrollHandle::new()],
@@ -309,6 +323,7 @@ impl Tasks {
       Update::Startup(list) => self.startup = list,
       Update::Counters(c) => self.take_counters(c),
       Update::Snapshot(s) => {
+        self.past.sampled[0] = Some(Instant::now());
         self.past.cpu.push(s.cpu);
         self.past.memory.push(s.memory.percent());
         self.past.cores.resize_with(s.cores.len(), History::default);
@@ -331,6 +346,7 @@ impl Tasks {
   }
 
   fn take_counters(&mut self, c: Box<Counters>) {
+    self.past.sampled[1] = Some(Instant::now());
     for d in &c.disks {
       self
         .past
@@ -413,7 +429,7 @@ impl Tasks {
 
   pub fn go(&mut self, page: Page, cx: &mut Context<Self>) {
     if self.page != page {
-      self.wave.begin();
+      self.wave.begin_after(0.09);
     }
     self.page = page;
     self.menus.shut();
@@ -653,11 +669,14 @@ impl Tasks {
     });
   }
 
-  pub fn reveal(&mut self, c: Chosen, cx: &mut Context<Self>) {
-    let Some(path) = self.path_of(c) else { return };
+  /// Asks Windows to show something, from a thread that may wait for it.
+  pub fn ask_system(
+    cx: &mut Context<Self>,
+    ask: impl FnOnce() -> Result<(), Failure> + Send + 'static,
+  ) {
     let (tx, rx) = async_channel::bounded(1);
     std::thread::spawn(move || {
-      let _ = tx.send_blocking(sys::reveal(&path));
+      let _ = tx.send_blocking(ask());
     });
     cx.spawn(async move |this, cx| {
       if let Ok(Err(f)) = rx.recv().await {
@@ -673,16 +692,6 @@ impl Tasks {
       }
     })
     .detach();
-  }
-
-  pub fn copy(&mut self, c: Chosen, cx: &mut Context<Self>) {
-    let Some((name, _)) = self.describe(c) else {
-      return;
-    };
-    let path = self.path_of(c).unwrap_or_default();
-    let text = format!("{name}\nPID {}\n{path}", c.id.pid);
-    cx.write_to_clipboard(ClipboardItem::new_string(text.trim_end().to_string()));
-    self.say("Name, PID and path copied", cx);
   }
 
   /// Says in the footer that something went well.
@@ -826,9 +835,28 @@ impl Tasks {
         let at = |n: &str| px(n.parse().unwrap_or(300.0));
         if let Some(c) = self.chosen {
           self.ask(c, point(at(x), at(y)), cx);
+        } else {
+          self.ask_list(point(at(x), at(y)), cx);
         }
       }
+      // Of the first line of the page.
+      "linemenu" => match self.page {
+        Page::Services => {
+          if let Some(s) = self.services.first().cloned() {
+            let key = format!("service:{}", s.name);
+            self.ask_service(key, &s, point(px(520.), px(140.)), cx);
+          }
+        }
+        Page::Startup => {
+          if let Some(i) = self.startup.first().cloned() {
+            let key = format!("startup:{}:{}", i.scope.code(), i.name);
+            self.ask_startup(key, &i, point(px(520.), px(140.)), cx);
+          }
+        }
+        _ => {}
+      },
       "key" => {
+        // Nothing that is chosen is done.
         self.menus.key(arg);
         cx.notify();
       }
@@ -903,11 +931,8 @@ impl Render for Tasks {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let drawing = Instant::now();
     self.m.begin_frame();
-    self.mica = self
-      .m
-      .spring("mica", lithe::platform::mica_shown(window), MICA);
     let t = self.theme;
-    let (base, page) = t.over_mica(self.mica);
+    let (base, page) = t.over_mica();
     let pages = self.pages(cx);
     let sidebar = self.sidebar(cx);
     let title_bar = self.title_bar(window, cx);

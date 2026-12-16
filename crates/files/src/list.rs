@@ -2,7 +2,7 @@
 
 use files_core::format;
 use files_core::order::Column;
-use files_core::selection::Reach;
+use files_core::selection::{Reach, Selection};
 use files_core::{Entry, sys};
 use gpui::{
   AnyElement, AppContext as _, ClickEvent, Context, InteractiveElement as _, IntoElement,
@@ -13,11 +13,13 @@ use lithe::widgets::icon;
 use lithe::{Key, SpringCfg, hp, interactive, layer, scroll_area};
 use look::{Face, Tone};
 
-use crate::app::{Explorer, PATIENCE, State, on_press};
+use crate::app::{Explorer, PATIENCE, Press, State, on_press};
 use crate::drag::{Dragged, Ghost, describe, title};
 use crate::menu::MenuOf;
 
 pub const ROW: f32 = 32.0;
+/// Above the first row.
+pub const TOP: f32 = 4.0;
 const HEAD: f32 = 34.0;
 const COLUMNS: [(&str, Column, f32); 3] = [
   ("Date modified", Column::Modified, 160.0),
@@ -45,10 +47,13 @@ impl Explorer {
     )
     .on_mouse_down(
       MouseButton::Left,
-      cx.listener(|this, _, _, cx| {
+      cx.listener(|this, e: &MouseDownEvent, _, cx| {
         // Rows stop this: only the empty part gets here.
-        this.picked.clear();
-        this.refresh_paths();
+        if !e.modifiers.control && !e.modifiers.shift {
+          this.picked.clear();
+          this.refresh_paths();
+        }
+        this.begin_sweep(e.position, this.picked.clone(), e.modifiers);
         cx.notify();
       }),
     )
@@ -245,7 +250,7 @@ impl Explorer {
       content = content.child(
         div()
           .absolute()
-          .top(px(i as f32 * ROW + 4.0))
+          .top(px(i as f32 * ROW + TOP))
           .left(px(8.))
           .right(px(8.))
           .h(px(ROW))
@@ -261,7 +266,8 @@ impl Explorer {
     let glide = self.marked == (self.visit, self.sort, entries.len());
     self.marked = (self.visit, self.sort, entries.len());
     let mark = look::marker(self, &t, one.map(|i| i as f32 * ROW), ROW, glide);
-    content = content.child(div().absolute().top(px(4.)).left(px(8.)).children(mark));
+    content = content.child(div().absolute().top(px(TOP)).left(px(8.)).children(mark));
+    content = content.children(self.swept());
     let (handle, bars, style) = (self.list.clone(), self.bars.clone(), t.bars());
     scroll_area(self, "files", &handle, &bars, &style, cx, content)
   }
@@ -287,6 +293,7 @@ impl Explorer {
       |i| img(i).size(px(18.)).into_any_element(),
     );
     let name = self.name(entry);
+    let renaming = self.renaming.as_ref().is_some_and(|r| r.name == entry.name);
     let quiet = |width: f32, text: SharedString| {
       div()
         .flex_none()
@@ -322,16 +329,29 @@ impl Explorer {
         .min_w_0()
         .pl(px(11.))
         .flex()
+        .h_full()
         .items_center()
-        .gap(px(10.))
         .when(entry.hidden, |d| d.opacity(0.6))
-        .child(div().flex_none().child(picture))
-        .child(name),
+        .child(
+          // What files are dragged by.
+          div()
+            .when(renaming, gpui::Styled::flex_1)
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .on_mouse_down(
+              MouseButton::Left,
+              cx.listener(|this, _, _, _| this.press = Press::Name),
+            )
+            .child(div().flex_none().child(picture))
+            .child(name),
+        ),
     )
     .child(quiet(COLUMNS[0].2, modified.into()))
     .child(quiet(COLUMNS[1].2, kind))
     .child(quiet(COLUMNS[2].2, size.into()).text_right());
-    let renaming = self.renaming.as_ref().is_some_and(|r| r.name == entry.name);
     if renaming {
       return row.into_any_element();
     }
@@ -351,12 +371,7 @@ impl Explorer {
     cx: &Context<Self>,
   ) -> AnyElement {
     let [down, up, menu] = [(); 3].map(|()| entry.name.clone());
-    let tab = entry.folder.then(|| path.clone());
-    let carried = if picked {
-      self.paths.clone()
-    } else {
-      std::sync::Arc::new(vec![path])
-    };
+    let tab = entry.folder.then_some(path);
     let theme = self.theme;
     row
       .when_some(tab, |row, to| {
@@ -369,22 +384,33 @@ impl Explorer {
         MouseButton::Left,
         cx.listener(move |this, e: &MouseDownEvent, _, cx| {
           cx.stop_propagation();
+          let named = this.press == Press::Name;
+          let before = this.picked.clone();
+          let taken = before.has(&down);
           let reach = if e.modifiers.shift {
             Reach::Range
           } else if e.modifiers.control {
             Reach::Toggle
-          } else if this.picked.has(&down) {
+          } else if taken {
             // Maybe the start of dragging all of them: decided on release.
             return;
           } else {
             Reach::Only
           };
           this.pick(&down, reach, cx);
+          // Beside the name a row is as good as empty: a box begins there.
+          if !named && !taken {
+            let before = match reach {
+              Reach::Only => Selection::default(),
+              Reach::Toggle | Reach::Range => before,
+            };
+            this.begin_sweep(e.position, before, e.modifiers);
+          }
         }),
       )
       .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
         let m = e.modifiers();
-        if m.control || m.shift {
+        if this.press == Press::Boxed || m.control || m.shift {
           return;
         }
         if e.click_count() == 2 {
@@ -403,12 +429,14 @@ impl Explorer {
           this.open_menu(MenuOf::Selection, e.position, cx);
         }),
       )
-      .on_drag(Dragged(carried), move |d, offset, _, cx| {
-        let text = describe(&d.0);
-        cx.new(|_| Ghost {
-          text,
-          theme,
-          offset,
+      .when(picked && !self.sweeping(), |row| {
+        row.on_drag(Dragged(self.paths.clone()), move |d, offset, _, cx| {
+          let text = describe(&d.0);
+          cx.new(|_| Ghost {
+            text,
+            theme,
+            offset,
+          })
         })
       })
       .into_any_element()

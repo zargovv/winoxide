@@ -95,6 +95,30 @@ impl Selection {
     Some(next)
   }
 
+  /// What a box drawn over `lines` selects, beside what was selected `before`
+  /// it: those lines as well, or with `flip` the other way around. `down` is
+  /// which end of it the pointer is at.
+  pub fn sweep(
+    &mut self,
+    order: &[&OsStr],
+    before: &Self,
+    lines: std::ops::Range<usize>,
+    flip: bool,
+    down: bool,
+  ) {
+    self.names.clone_from(&before.names);
+    let lines = order.get(lines).unwrap_or_default();
+    for name in lines {
+      if !self.names.insert((*name).to_owned()) && flip {
+        self.names.remove(*name);
+      }
+    }
+    let ends = (lines.first(), lines.last());
+    let (anchor, lead) = if down { ends } else { (ends.1, ends.0) };
+    self.anchor = anchor.map(|n| (*n).to_owned());
+    self.lead = lead.map(|n| (*n).to_owned());
+  }
+
   pub fn all(&mut self, order: &[&OsStr]) {
     self.names = order.iter().map(|n| (*n).to_owned()).collect();
   }
@@ -158,5 +182,24 @@ mod tests {
     s.keep(&o[1..]);
     assert_eq!(picked(&s), "bcd");
     assert_eq!(s.lead(), None);
+  }
+
+  #[test]
+  fn a_box_adds_to_what_was_there_or_flips_it() {
+    let order = ["a", "b", "c", "d", "e"].map(OsStr::new);
+    let mut before = Selection::default();
+    before.pick(&order, OsStr::new("b"), Reach::Only);
+    let has = |s: &Selection| order.map(|n| s.has(n));
+    let mut s = before.clone();
+    s.sweep(&order, &before, 1..4, false, true);
+    assert_eq!(has(&s), [false, true, true, true, false]);
+    assert_eq!(s.lead(), Some(OsStr::new("d")));
+    // Drawn back, it lets go of what it isn't over anymore.
+    s.sweep(&order, &before, 2..3, false, false);
+    assert_eq!(has(&s), [false, true, true, false, false]);
+    s.sweep(&order, &before, 1..3, true, true);
+    assert_eq!(has(&s), [false, false, true, false, false]);
+    s.sweep(&order, &Selection::default(), 5..5, false, true);
+    assert!(s.is_empty() && s.lead().is_none());
   }
 }

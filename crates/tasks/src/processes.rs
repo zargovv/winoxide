@@ -1,8 +1,8 @@
 //! The process list: grouped, heat-tinted, still under the pointer.
 
 use gpui::{
-  AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-  SharedString, StatefulInteractiveElement as _, Styled as _, div, img,
+  AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+  ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, img,
   prelude::FluentBuilder as _, px,
 };
 use lithe::widgets::icon;
@@ -106,9 +106,14 @@ impl Tasks {
           .flex_1()
           .min_h_0()
           .on_hover(cx.listener(|this, over: &bool, _, cx| this.hover_list(*over, cx)))
+          .on_mouse_down(MouseButton::Right, cx.listener(Self::list_asked))
           .child(list),
       )
       .into_any_element()
+  }
+
+  fn list_asked(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    self.ask_list(e.position, cx);
   }
 
   fn column_heads(&mut self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -139,6 +144,7 @@ impl Tasks {
       .flex()
       .border_b_1()
       .border_color(t.line)
+      .on_mouse_down(MouseButton::Right, cx.listener(Self::list_asked))
       .child(self.head("Name", Column::Name, None, cx));
     for ((column, name), total) in COLUMNS.into_iter().zip(totals) {
       head = head.child(self.head(name, column, Some(total), cx));
@@ -508,6 +514,7 @@ impl Tasks {
     .on_mouse_down(
       MouseButton::Right,
       cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+        cx.stop_propagation();
         if let Some(c) = chosen {
           this.ask(c, e.position, cx);
         }

@@ -122,3 +122,9 @@ pub fn perform_elevated(_action: &Action) -> Result<(), Failure> {
 pub fn reveal(_path: &str) -> Result<(), Failure> {
   Err(unsupported())
 }
+
+/// # Errors
+/// Always: there is nothing real to open.
+pub fn open(_place: &super::Place) -> Result<(), Failure> {
+  Err(unsupported())
+}

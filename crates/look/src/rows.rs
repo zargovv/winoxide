@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Hsla, IntoElement as _, ParentElement as _, Styled as _, div, px};
-use lithe::{Host, Key, SpringCfg, layer, mix};
+use lithe::{Cascade, Host, Key, SpringCfg, layer, mix};
 
 use crate::Theme;
 
@@ -12,16 +12,21 @@ use crate::Theme;
 #[derive(Default)]
 pub struct Wave {
   count: usize,
+  after: f32,
   since: Option<Instant>,
 }
 
 impl Wave {
-  const LASTS: Duration = Duration::from_millis(900);
-  /// After these the rest come together, so that no one waits for them.
-  const STEPS: usize = 14;
+  const LASTS: Duration = Duration::from_millis(1400);
 
   pub fn begin(&mut self) {
+    self.begin_after(0.0);
+  }
+
+  /// For a page that fades in: its rows wait until they can be seen to come.
+  pub fn begin_after(&mut self, after: f32) {
     self.count += 1;
+    self.after = after;
     self.since = Some(Instant::now());
   }
 
@@ -30,17 +35,8 @@ impl Wave {
     if self.since.is_none_or(|s| s.elapsed() > Self::LASTS) {
       return el;
     }
-    let a = host.motion().delayed_from(
-      (Key::from(("wave", self.count)), i),
-      0.0,
-      1.0,
-      SpringCfg::DEFAULT,
-      0.018 * i.min(Self::STEPS) as f32,
-    );
-    layer(el)
-      .offset(0.0, (1.0 - a) * 10.0)
-      .opacity(a)
-      .into_any_element()
+    let rows = Cascade::LIST.after(self.after);
+    rows.carry(host.motion(), ("wave", self.count), i, el)
   }
 }
 

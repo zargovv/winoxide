@@ -4,8 +4,6 @@ use gpui::{Hsla, WindowAppearance, rgb, rgba};
 use lithe::{ScrollbarStyle, TextFieldStyle};
 
 pub const FONT: &str = "Segoe UI";
-/// Mica comes and goes with the window's focus, gently.
-pub const MICA: lithe::SpringCfg = lithe::SpringCfg::new(0.55, 1.0);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
@@ -118,16 +116,20 @@ impl Theme {
       .opacity(0.06 + (self.heat_top - 0.06) * load.sqrt())
   }
 
-  /// The window's and the page's color with this much of Mica showing. The
-  /// page keeps most of its own, for what is read on it.
+  /// The window's and the page's color, over Mica where there is any. They
+  /// never change: Windows itself fades Mica to a flat gray in a window that
+  /// loses the focus, and the page has to stand out from that too.
   #[must_use]
-  pub fn over_mica(&self, shown: f32) -> (Hsla, Hsla) {
-    let shown = shown.clamp(0.0, 1.0);
-    let page = if self.dark { 0.62 } else { 0.68 };
-    (
-      self.base.opacity(1.0 - shown),
-      self.page.opacity(lithe::lerp(1.0, page, shown)),
-    )
+  pub fn over_mica(&self) -> (Hsla, Hsla) {
+    if !lithe::platform::has_mica() {
+      return (self.base, self.page);
+    }
+    let page = if self.dark {
+      c(0x2E3138).opacity(0.5)
+    } else {
+      self.page.opacity(0.68)
+    };
+    (self.base.opacity(0.0), page)
   }
 
   #[must_use]

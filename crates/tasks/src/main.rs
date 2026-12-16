@@ -29,6 +29,7 @@ const ICONS: lithe::assets::Files = lithe::embed!(
   "copy.svg",
   "end.svg",
   "folder.svg",
+  "open.svg",
   "performance.svg",
   "play.svg",
   "processes.svg",
@@ -36,6 +37,7 @@ const ICONS: lithe::assets::Files = lithe::embed!(
   "restart.svg",
   "search.svg",
   "services.svg",
+  "sort.svg",
   "startup.svg",
   "stop.svg",
 );

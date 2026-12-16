@@ -10,7 +10,8 @@ pub struct History(VecDeque<f32>);
 
 impl History {
   pub fn push(&mut self, value: f32) {
-    if self.0.len() == LENGTH {
+    // One more, for the edge it leaves by while the graph runs on.
+    if self.0.len() > LENGTH {
       self.0.pop_front();
     }
     self
@@ -33,19 +34,27 @@ impl History {
     self.0.is_empty()
   }
 
-  /// Points as (x, y) shares of a graph whose top is `full`, the newest at
-  /// the right edge.
+  /// What it shows while it is still `behind` the latest sample.
   #[must_use]
-  pub fn points(&self, full: f32) -> Vec<(f32, f32)> {
+  pub fn passing(&self, behind: f32) -> f32 {
+    let latest = self.latest();
+    let before = self.0.iter().rev().nth(1).copied().unwrap_or(latest);
+    latest + (before - latest) * behind.clamp(0.0, 1.0)
+  }
+
+  /// Points as (x, y) shares of a graph whose top is `full`. The newest is at
+  /// the right edge, or `behind` samples beyond it.
+  #[must_use]
+  pub fn points(&self, full: f32, behind: f32) -> Vec<(f32, f32)> {
     let full = full.max(f32::MIN_POSITIVE);
-    let first = LENGTH - self.0.len();
+    let first = LENGTH as f32 - self.0.len() as f32 + behind;
     self
       .0
       .iter()
       .enumerate()
       .map(|(i, v)| {
         (
-          (first + i) as f32 / (LENGTH - 1) as f32,
+          (first + i as f32) / (LENGTH - 1) as f32,
           (v / full).clamp(0.0, 1.0),
         )
       })
@@ -81,9 +90,13 @@ mod tests {
     for i in 0..70 {
       h.push(i as f32);
     }
-    let points = h.points(100.0);
-    assert_eq!(points.len(), LENGTH);
-    assert!((points[LENGTH - 1].0 - 1.0).abs() < 1e-6);
+    for behind in [0.0, 0.4, 1.0] {
+      let points = h.points(100.0, behind);
+      let step = 1.0 / (LENGTH - 1) as f32;
+      assert!((points[points.len() - 1].0 - 1.0 - behind * step).abs() < 1e-5);
+      assert!(points[0].0 <= 1e-5, "no gap at the far edge: {behind}");
+    }
+    assert!((h.passing(1.0) - 68.0).abs() < 1e-5 && (h.passing(0.25) - 68.75).abs() < 1e-5);
     assert!((h.latest() - 69.0).abs() < 1e-6);
     assert!((h.peak() - 69.0).abs() < 1e-6);
   }

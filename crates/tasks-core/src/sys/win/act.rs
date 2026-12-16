@@ -10,10 +10,10 @@ use windows::Win32::System::Threading::{
   PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
-  ILCreateFromPathW, ILFree, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+  ILCreateFromPathW, ILFree, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
   SHOpenFolderAndSelectItems, ShellExecuteExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 use windows::core::{BOOL, Error, HSTRING, PCWSTR, w};
 
 use super::{services, startup};
@@ -185,5 +185,32 @@ pub fn reveal(path: &str) -> Result<(), Failure> {
       CoUninitialize();
     }
     shown
+  }
+}
+
+/// Opens one of Windows' own tools, or a search in the browser. May wait for
+/// them: never call this on the window's thread.
+///
+/// # Errors
+/// If Windows can't open it.
+pub fn open(place: &super::super::Place) -> Result<(), Failure> {
+  let target = HSTRING::from(place.target());
+  let mut info = SHELLEXECUTEINFOW {
+    cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+    // The thread ends right after this.
+    fMask: SEE_MASK_NOASYNC,
+    lpVerb: w!("open"),
+    lpFile: PCWSTR(target.as_ptr()),
+    nShow: SW_SHOWNORMAL.0,
+    ..Default::default()
+  };
+  // SAFETY: what `info` points to outlives the call.
+  unsafe {
+    let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+    let opened = ShellExecuteExW(&raw mut info).map_err(|e| failure(explain(&e)));
+    if initialized {
+      CoUninitialize();
+    }
+    opened
   }
 }
