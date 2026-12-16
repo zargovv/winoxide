@@ -53,9 +53,11 @@ pub fn load(usual: &[Place]) -> Vec<Place> {
 ///
 /// # Errors
 /// If it can't be written. The places are as asked for all the same.
-pub fn change(usual: &[Place], edit: &Edit) -> (Vec<Place>, io::Result<()>) {
+pub fn change(usual: &[Place], edits: &[Edit]) -> (Vec<Place>, io::Result<()>) {
   let mut places = load(usual);
-  edit.apply(&mut places, usual);
+  for edit in edits {
+    edit.apply(&mut places, usual);
+  }
   let written = write(&places);
   (places, written)
 }
@@ -80,12 +82,14 @@ pub enum Edit {
   Unpin(PathBuf),
   /// Up (negative) or down by this many.
   Shift(PathBuf, isize),
+  /// To before another, or to the end.
+  Put(PathBuf, Option<PathBuf>),
   /// Back to the usual ones.
   Reset,
 }
 
 impl Edit {
-  fn apply(&self, places: &mut Vec<Place>, usual: &[Place]) {
+  pub fn apply(&self, places: &mut Vec<Place>, usual: &[Place]) {
     let at = |places: &[Place], path: &Path| places.iter().position(|p| p.path == path);
     match self {
       Edit::Pin(path) => {
@@ -99,6 +103,13 @@ impl Edit {
           let to = from.saturating_add_signed(*by).min(places.len() - 1);
           let moved = places.remove(from);
           places.insert(to, moved);
+        }
+      }
+      Edit::Put(path, before) => {
+        if let Some(from) = at(places, path) {
+          let moved = places.remove(from);
+          let to = before.as_ref().and_then(|b| at(places, b));
+          places.insert(to.unwrap_or(places.len()), moved);
         }
       }
       Edit::Reset => *places = usual.to_vec(),
@@ -127,6 +138,10 @@ mod tests {
     assert_eq!(names(&places), ["Home", "a"], "pinned once");
     Edit::Shift(path("a"), -1).apply(&mut places, &usual);
     Edit::Shift(path("a"), -1).apply(&mut places, &usual);
+    assert_eq!(names(&places), ["a", "Home"]);
+    Edit::Put(path("a"), None).apply(&mut places, &usual);
+    assert_eq!(names(&places), ["Home", "a"]);
+    Edit::Put(path("a"), Some(path("h"))).apply(&mut places, &usual);
     assert_eq!(names(&places), ["a", "Home"]);
     Edit::Unpin(path("h")).apply(&mut places, &usual);
     assert_eq!(names(&places), ["a"], "the usual ones go too");

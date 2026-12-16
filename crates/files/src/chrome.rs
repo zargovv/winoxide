@@ -2,26 +2,20 @@
 
 use std::path::Path;
 
+use files_core::format;
 use files_core::path::crumbs;
-use files_core::{Place, format};
 use gpui::{
-  AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseButton,
-  MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-  div, prelude::FluentBuilder as _, px,
+  AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+  StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use lithe::widgets::icon;
-use lithe::{Key, SpringCfg, hp, interactive, layer, mix, press_scale, scroll_area};
+use lithe::{hp, interactive, layer, mix, press_scale};
 use look::{Face, Tone};
 
 use crate::app::{Explorer, on_press};
-use crate::drag::title;
-use crate::menu::MenuOf;
 
 pub const SIDEBAR: f32 = 200.0;
 const TOOLBAR: f32 = 42.0;
-const PLACE: f32 = 34.0;
-const DRIVE: f32 = 52.0;
-const GAP: f32 = 2.0;
 /// Deeper paths start with a "…" that leads to the rest.
 const CRUMBS: usize = 5;
 
@@ -185,227 +179,6 @@ impl Explorer {
     .into_any_element()
   }
 
-  /// What is pinned, then the disks. A place keeps its line while others
-  /// come, go or move: they glide, it fades.
-  pub fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-    let t = self.theme;
-    let mut content = div().relative();
-    let mut y = 4.0;
-    for place in self.places.clone() {
-      // Pinned again while it was on its way out.
-      self.leaving.retain(|l| l.path != place.path);
-      let el = self.pin(&place, cx);
-      content = content.child(self.settle(&place.path, y, PLACE, true, el));
-      y += PLACE + GAP;
-    }
-    for place in std::mem::take(&mut self.leaving) {
-      let key = side_key(&place.path);
-      let at = self.m.value(key).unwrap_or(0.0);
-      let el = self.pin(&place, cx);
-      content = content.child(self.settle(&place.path, at, PLACE, false, el));
-      if self.m.value(key.join(":in")).is_some_and(|v| v > 0.01) {
-        self.leaving.push(place);
-      } else {
-        self.m.forget(key);
-        self.m.forget(key.join(":in"));
-      }
-    }
-    if self.places.is_empty() {
-      content = content.child(
-        div()
-          .absolute()
-          .top(px(y + 4.0))
-          .left(px(12.))
-          .right(px(12.))
-          .text_size(px(12.))
-          .text_color(t.faint)
-          .child("Right-click a folder to pin it here"),
-      );
-      y += 40.0;
-    }
-    let rule = self.m.px("side-rule", y, SpringCfg::DEFAULT);
-    content = content.child(
-      layer(
-        div()
-          .absolute()
-          .top(px(rule.floor() + 7.0))
-          .left(px(10.))
-          .right(px(10.))
-          .h(px(1.))
-          .bg(t.line),
-      )
-      .offset(0.0, rule - rule.floor()),
-    );
-    y += 16.0;
-    for d in self.drives.clone() {
-      let letter = title(&d.root);
-      let glyph = if d.network { "network" } else { "disk" };
-      let name = format!("{} ({letter})", d.label);
-      let tall = if d.space.is_some() { DRIVE } else { PLACE };
-      let el = self.place(glyph, name, &d.root, d.space, cx);
-      content = content.child(self.settle(&d.root, y, tall, true, el));
-      y += tall + GAP;
-    }
-    let content = content.h(px(y + 14.0)).mx(px(8.));
-    let (handle, bars, style) = (self.side.clone(), self.bars.clone(), t.bars());
-    let content = scroll_area(self, "side", &handle, &bars, &style, cx, content);
-    div()
-      .id("sidebar")
-      .flex_none()
-      .w(px(SIDEBAR))
-      .on_mouse_down(
-        MouseButton::Right,
-        cx.listener(|this, e: &MouseDownEvent, _, cx| {
-          this.open_menu(MenuOf::Side, e.position, cx);
-        }),
-      )
-      .child(content)
-  }
-
-  fn pin(&mut self, place: &Place, cx: &Context<Self>) -> AnyElement {
-    let glyph = match place.name.as_str() {
-      "Home" => "home",
-      "Desktop" => "desktop",
-      "Downloads" => "downloads",
-      "Documents" => "documents",
-      "Pictures" => "pictures",
-      "Music" => "music",
-      "Videos" => "videos",
-      _ => "folder",
-    };
-    self.place(glyph, place.name.clone(), &place.path, None, cx)
-  }
-
-  /// Puts a line of the sidebar at `y`, gliding there if it was elsewhere.
-  fn settle(&mut self, path: &Path, y: f32, tall: f32, stays: bool, el: AnyElement) -> AnyElement {
-    let key = side_key(path);
-    let at = self.m.px(key, y, SpringCfg::DEFAULT);
-    let shown = self.m.spring_from(
-      key.join(":in"),
-      0.0,
-      f32::from(u8::from(stays)),
-      SpringCfg::SNAPPY,
-    );
-    let line = div()
-      .absolute()
-      .top(px(at.round()))
-      .left_0()
-      .right_0()
-      .h(px(tall))
-      .child(
-        layer(el)
-          .offset((shown - 1.0) * 10.0, at - at.round())
-          .opacity(shown.clamp(0.0, 1.0)),
-      );
-    line.into_any_element()
-  }
-
-  fn place(
-    &mut self,
-    glyph: &'static str,
-    name: String,
-    path: &Path,
-    space: Option<(u64, u64)>,
-    cx: &Context<Self>,
-  ) -> AnyElement {
-    let t = self.theme;
-    let key = format!("place:{}", path.display());
-    let (hover, press) = hp(self, &key);
-    let here = self.m.spring(
-      lithe::Key::new("here:").join(&key),
-      f32::from(u8::from(path == self.path)),
-      SpringCfg::SNAPPY,
-    );
-    let aimed = self.aim.as_ref().is_some_and(|a| a.to == *path);
-    let pill = lithe::distinct(t.page, t.base, t.base, 1.15).fill;
-    let ink = mix(t.dim, t.text, here.max(hover));
-    let rest = mix(t.hover.opacity(hover), pill, here);
-    let full = space
-      .filter(|(total, _)| *total > 0)
-      .map(|(total, free)| 1.0 - free as f32 / total as f32);
-    let free = space.map(|(_, free)| format!("{} free", format::size(free)));
-    let [to, middle, menu] = [(); 3].map(|()| path.to_path_buf());
-    let label = div()
-      .flex_1()
-      .min_w_0()
-      .child(div().truncate().child(name))
-      .when_some(free, |d, free| {
-        d.child(div().text_size(px(11.)).text_color(t.faint).child(free))
-      })
-      .when_some(full, |d, full| {
-        // The scale of one blue the Task Manager uses for load.
-        d.child(
-          div().mt(px(3.)).h(px(3.)).rounded_full().bg(t.field).child(
-            div()
-              .h_full()
-              .w(gpui::relative(full.clamp(0.0, 1.0)))
-              .rounded_full()
-              .bg(t.heat.opacity(0.35 + 0.65 * full.clamp(0.0, 1.0))),
-          ),
-        )
-      });
-    Self::takes(
-      interactive(
-        &key,
-        div()
-          .id(SharedString::from(key.clone()))
-          .relative()
-          .flex_none()
-          .h(px(if space.is_some() { DRIVE } else { PLACE }))
-          .px(px(12.))
-          .rounded(px(7.))
-          .bg(if aimed { t.selected } else { rest }),
-        cx,
-      ),
-      path,
-      None,
-      cx,
-    )
-    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-      if e.modifiers().control {
-        this.open_tab(to.clone(), false, cx);
-      } else {
-        this.go(to.clone(), cx);
-      }
-    }))
-    .on_mouse_down(
-      MouseButton::Middle,
-      cx.listener(move |this, _, _, cx| this.open_tab(middle.clone(), false, cx)),
-    )
-    .on_mouse_down(
-      MouseButton::Right,
-      cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-        cx.stop_propagation();
-        this.open_menu(MenuOf::Place(menu.clone()), e.position, cx);
-      }),
-    )
-    .child(
-      div()
-        .absolute()
-        .left_0()
-        .top(gpui::relative(0.5))
-        .mt(px(-8.))
-        .w(px(3.))
-        .h(px(16.))
-        .rounded_full()
-        .bg(t.accent.opacity(here.clamp(0.0, 1.0))),
-    )
-    .child(
-      layer(
-        div()
-          .size_full()
-          .flex()
-          .items_center()
-          .gap(px(11.))
-          .text_color(ink)
-          .child(icon(glyph, 18.0, mix(ink, t.accent, here)).flex_none())
-          .child(label),
-      )
-      .scale(press_scale(press, 0.03)),
-    )
-    .into_any_element()
-  }
-
   /// One line: what letting go will do, who is being waited for, what went
   /// wrong, or what is selected.
   pub fn footer(&mut self, cx: &Context<Self>) -> AnyElement {
@@ -481,8 +254,4 @@ impl Explorer {
       format!("{picked}  ·  {}", format::size(size))
     }
   }
-}
-
-fn side_key(path: &Path) -> Key {
-  Key::new("side:").join(&path.to_string_lossy())
 }

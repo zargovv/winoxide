@@ -11,6 +11,7 @@ mod drag;
 mod list;
 mod menu;
 mod pictures;
+mod places;
 mod sweep;
 mod tabs;
 
@@ -59,8 +60,10 @@ const ICONS: lithe::assets::Files = lithe::embed!(
   "terminal.svg",
   "trash.svg",
   "unpin.svg",
+  "move.svg",
   "up.svg",
   "videos.svg",
+  "newwindow.svg",
   "window.svg",
 );
 

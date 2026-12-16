@@ -211,7 +211,7 @@ impl Explorer {
         if i.label.as_ref() == label {
           i.act.clone()
         } else {
-          find(&i.more, label)
+          find(&i.ways, label).or_else(|| find(&i.more, label))
         }
       })
     }
@@ -230,14 +230,12 @@ impl Explorer {
         .then(|| one.clone()),
       _ => None,
     };
-    let mut rows = vec![MenuItem::new("open", "Open", Do::Open).hint("Enter")];
+    let mut open = MenuItem::new("open", "Open", Do::Open).hint("Enter");
     if let Some(f) = &folder {
-      rows.push(MenuItem::new("tab", "Open in new tab", Do::Tab(f.clone())));
-      rows.push(MenuItem::new(
-        "window",
-        "Open in new window",
-        Do::Window(f.clone()),
-      ));
+      open = open.ways(elsewhere(f));
+    }
+    let mut rows = vec![open];
+    if let Some(f) = &folder {
       rows.push(self.pin_item(f).apart());
     } else if !many {
       rows.push(MenuItem::new("open", "Open with…", Do::OpenWith));
@@ -314,20 +312,17 @@ impl Explorer {
 
   fn place_menu(&self, path: &Path) -> Contents<Do> {
     let mut rows = vec![
-      MenuItem::new("open", "Open", Do::Go(path.to_path_buf())),
-      MenuItem::new("tab", "Open in new tab", Do::Tab(path.to_path_buf())),
-      MenuItem::new(
-        "window",
-        "Open in new window",
-        Do::Window(path.to_path_buf()),
-      ),
+      MenuItem::new("open", "Open", Do::Go(path.to_path_buf())).ways(elsewhere(path)),
       self.pin_item(path).apart(),
     ];
     if let Some(at) = self.places.iter().position(|p| p.path == path) {
       let shift = |by| Do::Pins(Edit::Shift(path.to_path_buf(), by));
-      rows.push(MenuItem::new("up", "Move up", shift(-1)).enabled(at > 0));
       let last = at + 1 == self.places.len();
-      rows.push(MenuItem::new("down", "Move down", shift(1)).enabled(!last));
+      let ways = vec![
+        MenuItem::new("up", "Move up", shift(-1)).enabled(at > 0),
+        MenuItem::new("down", "Move down", shift(1)).enabled(!last),
+      ];
+      rows.push(MenuItem::one_of("move", "Move", ways));
     }
     rows.push(
       MenuItem::new(
@@ -340,6 +335,16 @@ impl Explorer {
     Contents {
       strip: Vec::new(),
       rows,
+    }
+  }
+
+  /// The menu of a place that moved says where it can go now.
+  pub fn renew_place_menu(&mut self) {
+    if let MenuOf::Place(path) = self.about.clone() {
+      let now = self.place_menu(&path);
+      if let Some(c) = self.menus.contents() {
+        *c = now;
+      }
     }
   }
 
@@ -419,6 +424,14 @@ impl Explorer {
   }
 }
 
+/// The other places a folder can be opened in.
+fn elsewhere(folder: &Path) -> Vec<Item> {
+  vec![
+    MenuItem::new("tab", "Open in new tab", Do::Tab(folder.into())),
+    MenuItem::new("newwindow", "Open in new window", Do::Window(folder.into())),
+  ]
+}
+
 fn more() -> Item {
   MenuItem::new("more", "Show more options", Do::More)
     .hint("Shift+F10")
@@ -457,7 +470,12 @@ impl MenuHost for Explorer {
       Do::Paste => self.paste(cx),
       Do::Rename => self.rename(window, cx),
       Do::Delete => self.recycle(cx),
-      Do::Pins(edit) => self.edit_places(edit, cx),
+      Do::Pins(edit) => {
+        // Moving is seldom done with one step.
+        let stays = matches!(edit, Edit::Shift(..));
+        self.edit_places(edit, cx);
+        return stays;
+      }
       Do::CopyPath(paths) => self.copy_path_text(&paths, cx),
       Do::Properties(paths) => {
         self.start(Job::Properties(paths), cx);

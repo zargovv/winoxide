@@ -131,6 +131,11 @@ impl Popup {
   fn switch_startup(&mut self, on: bool, cx: &mut Context<Self>) {
     // Shown at once, and corrected if Windows says otherwise.
     self.mark_startup(on);
+    cx.notify();
+    // A scripted run leaves the user's own choice alone.
+    if std::env::var_os("LAUNCHER_DEMO").is_some() {
+      return;
+    }
     let set = cx.background_spawn(async move { (sys::set_startup(on), sys::startup()) });
     cx.spawn(async move |this, cx| {
       let (set, is) = set.await;
@@ -147,7 +152,6 @@ impl Popup {
         .ok();
     })
     .detach();
-    cx.notify();
   }
 
   fn mark_startup(&mut self, on: bool) {
@@ -163,14 +167,9 @@ impl Popup {
 }
 
 fn startup_row(on: bool) -> MenuItem<Do> {
-  let row = MenuItem::new("check", "Start with Windows", Do::Startup(!on)).apart();
-  if on {
-    row
-  } else {
-    MenuItem {
-      mark: Mark::None,
-      ..row
-    }
+  MenuItem {
+    mark: Mark::Tick(on),
+    ..MenuItem::new("", "Start with Windows", Do::Startup(!on)).apart()
   }
 }
 
@@ -194,7 +193,7 @@ fn contents(found: Vec<Found>, startup: bool) -> Contents<Do> {
     });
     // The Task Manager has one window only.
     if f.open && f.app == App::Explorer {
-      rows.push(MenuItem::new("window", "New Explorer window", Do::Another(f.app)).under());
+      rows.push(MenuItem::new("newwindow", "New Explorer window", Do::Another(f.app)).under());
     }
   }
   rows.push(startup_row(startup));

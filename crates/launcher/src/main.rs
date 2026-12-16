@@ -15,11 +15,10 @@ use shell::{Event, Shell};
 
 const ICONS: lithe::assets::Files = lithe::embed!(
   "../../../assets/icons/",
-  "check.svg",
   "chevron.svg",
   "close.svg",
   "program.svg",
-  "window.svg",
+  "newwindow.svg",
 );
 
 fn main() {

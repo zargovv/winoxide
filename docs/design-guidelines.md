@@ -95,7 +95,9 @@ words, its shortcuts, its dialogs for conflicts and progress.
 targets: every part of it opens and takes files.
 
 **Structure:** tabs, each one folder. The search field filters this folder.
-The sidebar holds the places the user pinned, then the drives.
+The sidebar holds the places the user pinned, then the drives. A pin is dragged
+into its place: it lifts off, the others glide out of its way, and it lands with
+the speed it was let go at. Escape puts it back.
 
 **Rules**
 
@@ -110,6 +112,18 @@ The sidebar holds the places the user pinned, then the drives.
   is always in view, and `+` never leaves.
 - Delete means the Recycle Bin. There is no permanent delete.
 - What we don't do yet is one click away in Windows Explorer.
+
+## Menus
+
+Shared by all three.
+
+- **One job, one row.** Other ways of what a row does (open: in a new tab, in a
+  new window; move: up, down) are buttons at its end, not rows of their own.
+  Pointed at, one finishes the row's sentence: "Open" stays, "in new tab" comes
+  out of it. So no button needs a tooltip, and the row never looks like the
+  strip, whose commands are different jobs.
+- What is often done several times in a row (move) leaves the menu open.
+- A tick is drawn by a pen, and taken back the same way.
 
 ## Launcher
 

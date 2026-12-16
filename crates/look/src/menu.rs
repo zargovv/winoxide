@@ -9,16 +9,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-  AnyElement, Bounds, Context, InteractiveElement as _, IntoElement as _, MouseMoveEvent,
-  ParentElement as _, Pixels, Point, RenderImage, SharedString, Size,
-  StatefulInteractiveElement as _, Styled as _, Window, canvas, div, img, point,
-  prelude::FluentBuilder as _, px, size,
+  AnyElement, Bounds, Context, InteractiveElement as _, IntoElement as _, LineCap, LineJoin,
+  MouseMoveEvent, ParentElement as _, PathBuilder, PathStyle, Pixels, Point, RenderImage,
+  SharedString, Size, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, img,
+  point, prelude::FluentBuilder as _, px, size,
 };
 use lithe::expansion::{Body, paint, zoom};
 use lithe::widgets::icon;
 use lithe::{
-  Cascade, DRAWN_GAP, DrawnOut, Expansion, Host, Key, SpringCfg, aiming, hp, interactive, layer,
-  lerp, mix, press_scale, run_out,
+  Cascade, DRAWN_GAP, DrawnOut, Expansion, Host, Key, SpringCfg, aiming, hp, interactive,
+  interactive_in, layer, lerp, mix, press_scale, run_out,
 };
 
 use crate::Theme;
@@ -43,6 +43,8 @@ pub enum Mark {
   None,
   Glyph(&'static str),
   Picture(Arc<RenderImage>),
+  /// Something that is on or off. It is drawn and taken back by hand.
+  Tick(bool),
 }
 
 /// Its mark starts near where the words above do, which shows it as theirs.
@@ -62,6 +64,9 @@ pub struct MenuItem<A> {
   pub inset: f32,
   pub act: Option<A>,
   pub more: Vec<MenuItem<A>>,
+  /// Other ways to do the same, as buttons at the row's end. What one is
+  /// called starts with what the row is: the row says the rest of it.
+  pub ways: Vec<MenuItem<A>>,
 }
 
 impl<A> MenuItem<A> {
@@ -87,6 +92,7 @@ impl<A> MenuItem<A> {
       inset: 0.0,
       act: None,
       more,
+      ways: Vec::new(),
     }
   }
 
@@ -96,6 +102,36 @@ impl<A> MenuItem<A> {
       apart: true,
       ..self
     }
+  }
+
+  /// A row of nothing but its [`ways`](Self::ways).
+  #[must_use]
+  pub fn one_of(glyph: &'static str, label: &'static str, ways: Vec<Self>) -> Self {
+    Self {
+      mark: Mark::Glyph(glyph),
+      ways,
+      ..Self::leading(label, Vec::new())
+    }
+  }
+
+  #[must_use]
+  pub fn ways(self, ways: Vec<Self>) -> Self {
+    Self { ways, ..self }
+  }
+
+  /// Whether there is something to choose.
+  fn usable(&self) -> bool {
+    let alone = self.act.is_some() || !self.more.is_empty() || self.ways.is_empty();
+    self.enabled && (alone || self.ways.iter().any(|w| w.enabled))
+  }
+
+  /// The way the keyboard comes to first: none where the row does something
+  /// itself.
+  fn first_way(&self) -> Option<usize> {
+    if self.act.is_some() {
+      return None;
+    }
+    self.ways.iter().position(|w| w.enabled)
   }
 
   /// A lesser way of what the row above does.
@@ -165,6 +201,8 @@ struct Shown<A> {
   panels: Vec<Panel>,
   /// The panel and place in it that the keyboard is at.
   at_key: Option<(usize, usize)>,
+  /// And which of the row's ways.
+  way: Option<usize>,
   /// Where the pointer last was on a row with an open panel, and when.
   left: Option<(Point<Pixels>, Instant)>,
 }
@@ -235,6 +273,7 @@ impl<A: Clone> Menus<A> {
         there: 0.0,
       }],
       at_key: None,
+      way: None,
       left: None,
     });
   }
@@ -401,7 +440,7 @@ impl<A: Clone> Menus<A> {
     };
     let spots: Vec<&MenuItem<A>> = strip.iter().chain(rows).collect();
     let now = s.at_key.filter(|(p, _)| *p == id).map(|(_, i)| i);
-    let usable = |i: &usize| spots[*i].enabled;
+    let usable = |i: &usize| spots[*i].usable();
     let next = |from: Option<usize>| {
       let start = from.map_or(strip.len(), |i| i + 1);
       (start..spots.len()).chain(0..spots.len()).find(usable)
@@ -411,6 +450,11 @@ impl<A: Clone> Menus<A> {
       (0..end).rev().chain((0..spots.len()).rev()).find(usable)
     };
     let in_strip = now.is_some_and(|i| i < strip.len());
+    if let Some(spot) = now.map(|i| spots[i])
+      && let Some(done) = along(spot, &mut s.way, key)
+    {
+      return done;
+    }
     let to = match key {
       "down" if in_strip => next(Some(strip.len().saturating_sub(1))),
       "down" => next(now),
@@ -463,9 +507,37 @@ impl<A: Clone> Menus<A> {
       }
       _ => return Pressed::Taken,
     };
+    let way = to.and_then(|i| spots[i].first_way());
     s.at_key = to.map(|i| (id, i));
+    s.way = way;
     Pressed::Taken
   }
+}
+
+/// What a key does among the ways of a row, if it is about them.
+fn along<A: Clone>(spot: &MenuItem<A>, way: &mut Option<usize>, key: &str) -> Option<Pressed<A>> {
+  if spot.ways.is_empty() {
+    return None;
+  }
+  let usable = |i: &usize| spot.ways[*i].enabled;
+  match key {
+    "right" => {
+      let from = way.map_or(0, |i| i + 1);
+      *way = (from..spot.ways.len()).find(usable).or(*way);
+    }
+    "left" => {
+      let now = (*way)?;
+      let before = (0..now).rev().find(usable);
+      *way = before.or(if spot.act.is_some() { None } else { *way });
+    }
+    "enter" | "space" => {
+      let chosen = &spot.ways[(*way)?];
+      let act = chosen.act.clone().filter(|_| chosen.enabled);
+      return Some(act.map_or(Pressed::Taken, Pressed::Chose));
+    }
+    _ => return None,
+  }
+  Some(Pressed::Taken)
 }
 
 /// Where a row of an open panel is.
@@ -596,6 +668,8 @@ struct Place {
   /// How much of it stays while another row is drawn out.
   behind: f32,
   at_key: bool,
+  /// The one of its ways the keyboard is at.
+  way: Option<usize>,
   bounds: Bounds<Pixels>,
 }
 
@@ -880,6 +954,7 @@ fn column<V: MenuHost>(
     leads: out.filter(|(at, _)| *at == spot).map(|(_, side)| side),
     behind: lerp(1.0, BEHIND, behind.clamp(0.0, 1.0)),
     at_key: s.at_key == Some((id, spot)),
+    way: s.way.filter(|_| s.at_key == Some((id, spot))),
     bounds,
   };
   let rule = || {
@@ -954,10 +1029,56 @@ fn column<V: MenuHost>(
 fn picture(mark: &Mark, ink: gpui::Hsla) -> gpui::Div {
   let cell = div().flex_none().size(px(16.));
   match mark {
-    Mark::None => cell,
+    Mark::None | Mark::Tick(_) => cell,
     Mark::Glyph(g) => cell.child(icon(g, 16.0, ink)),
     Mark::Picture(p) => cell.child(img(p.clone()).size(px(16.))),
   }
+}
+
+/// A tick, drawn as by a pen and taken back the same way.
+fn tick<H: Host>(host: &mut H, key: &str, on: bool, ink: gpui::Hsla) -> AnyElement {
+  const PEN: SpringCfg = SpringCfg::new(0.4, 1.0);
+  const CORNERS: [(f32, f32); 3] = [(4.5, 10.5), (8.0, 14.0), (15.5, 6.0)];
+  let key = Key::new("tick:").join(key);
+  let to = f32::from(u8::from(on));
+  let drawn = host.motion().spring(key, to, PEN).clamp(0.0, 1.0);
+  let size = host
+    .motion()
+    .spring(key.join(":size"), to, SpringCfg::PLAYFUL);
+  let mark = canvas(
+    |_, _, _| {},
+    move |b, (), window, _| {
+      let at = |(x, y): (f32, f32)| b.origin + point(b.size.width * x, b.size.height * y) / 20.0;
+      let long = |i: usize| {
+        let ((ax, ay), (bx, by)) = (CORNERS[i], CORNERS[i + 1]);
+        (bx - ax).hypot(by - ay)
+      };
+      let mut left = (long(0) + long(1)) * drawn;
+      if left < 0.05 {
+        return;
+      }
+      let mut line = PathBuilder::stroke(b.size.width * (1.6 / 20.0));
+      if let PathStyle::Stroke(s) = &mut line.style {
+        s.line_cap = LineCap::Round;
+        s.line_join = LineJoin::Round;
+      }
+      line.move_to(at(CORNERS[0]));
+      for i in 0..2 {
+        let part = (left / long(i)).clamp(0.0, 1.0);
+        if part > 0.0 {
+          let ((ax, ay), (bx, by)) = (CORNERS[i], CORNERS[i + 1]);
+          line.line_to(at((lerp(ax, bx, part), lerp(ay, by, part))));
+        }
+        left -= long(i);
+      }
+      if let Ok(path) = line.build() {
+        window.paint_path(path, ink);
+      }
+    },
+  );
+  layer(div().flex_none().size(px(16.)).child(mark.size_full()))
+    .scale(lerp(0.7, 1.0, size))
+    .into_any_element()
 }
 
 fn names(place: Place) -> (String, f32) {
@@ -1084,6 +1205,10 @@ fn row<V: MenuHost>(
 ) -> AnyElement {
   let (key, held) = names(place);
   let (hover, press) = hp(host, &key);
+  // A row that is only its ways isn't a button itself.
+  let alone = item.ways.is_empty() || item.act.is_some();
+  let [hover, press] = if alone { [hover, press] } else { [0.0; 2] };
+  let held = if alone { held } else { 0.0 };
   let lit = hover.max(
     host
       .motion()
@@ -1095,6 +1220,11 @@ fn row<V: MenuHost>(
   } else {
     t.faint
   };
+  let mark = match item.mark {
+    Mark::Tick(on) => tick(host, &key, on, t.accent),
+    _ => picture(&item.mark, mix(t.dim, ink, danger.max(lit))).into_any_element(),
+  };
+  let (label, ways, pointed) = called(host, t, item, (&key, place), cx);
   let leads = !item.more.is_empty();
   // A row that leads further is drawn out of the menu: its words go along,
   // its light runs out toward the panel, and what it pointed with is gone.
@@ -1129,27 +1259,22 @@ fn row<V: MenuHost>(
     .child(
       layer(
         div()
-          .w_full()
+          .size_full()
           .min_w_0()
           .pl(px(item.inset))
           .flex()
           .items_center()
           .gap(px(12.))
-          .child(picture(&item.mark, mix(t.dim, ink, danger.max(lit))))
-          .child(
-            div()
-              .flex_1()
-              .min_w_0()
-              .truncate()
-              .child(item.label.clone()),
-          )
+          .child(mark)
+          .child(label)
           .child(
             div()
               .flex_none()
               .text_size(px(12.))
-              .text_color(t.faint)
+              .text_color(t.faint.opacity(1.0 - pointed))
               .child(item.hint),
           )
+          .children(ways)
           .children(leads.then(|| {
             layer(icon("chevron", 12.0, mix(t.dim, t.text, lit)))
               .offset(out * 9.0, 0.0)
@@ -1162,6 +1287,103 @@ fn row<V: MenuHost>(
   layer(answers(el, &key, item, place, false, cx))
     .opacity(stays)
     .into_any_element()
+}
+
+/// What a row is called, the buttons at its end, and how much one of them is
+/// pointed at. Then the row says what that one does: its own word stays, the
+/// rest comes out of it.
+fn called<V: MenuHost>(
+  host: &mut V,
+  t: &Theme,
+  item: &MenuItem<V::Act>,
+  (key, place): (&str, Place),
+  cx: &Context<V>,
+) -> (gpui::Div, Option<gpui::Div>, f32) {
+  let word = div().flex_none().max_w_full().truncate();
+  let label = div()
+    .flex_1()
+    .min_w_0()
+    .h_full()
+    .flex()
+    .items_center()
+    .child(word.child(item.label.clone()));
+  if item.ways.is_empty() {
+    return (label, None, 0.0);
+  }
+  let mut pointed = None;
+  let mut buttons = div()
+    .flex_none()
+    .h(px(24.))
+    .mr(px(-5.))
+    .flex()
+    .rounded(px(6.))
+    .bg(t.text.opacity(0.055));
+  for (i, way) in item.ways.iter().enumerate() {
+    let name = format!("{key}:{i}");
+    if way.enabled && (place.way == Some(i) || host.pointer().shows_hover(&name)) {
+      pointed = Some(i);
+    }
+  }
+  for (i, way) in item.ways.iter().enumerate() {
+    let name = format!("{key}:{i}");
+    let (_, press) = hp(host, &name);
+    let lit = host.motion().spring(
+      Key::new("way:").join(&name),
+      f32::from(u8::from(pointed == Some(i))),
+      SpringCfg::SNAPPY,
+    );
+    let ink = if way.enabled {
+      mix(t.dim, t.accent, lit)
+    } else {
+      t.faint.opacity(0.45)
+    };
+    let press = if way.enabled { press } else { 0.0 };
+    let mut button = div()
+      .id(SharedString::from(name.clone()))
+      .w(px(34.))
+      .h_full()
+      .flex()
+      .items_center()
+      .justify_center()
+      .rounded(px(6.))
+      .bg(t.text.opacity(0.10 * lit))
+      .child(layer(picture(&way.mark, ink)).scale(press_scale(press, 0.14)));
+    if place.open {
+      button = interactive_in(key, &name, button, cx);
+      if let Some(act) = way.act.clone().filter(|_| way.enabled) {
+        button = button.on_click(cx.listener(move |this, _, window, cx| {
+          choose(this, act.clone(), window, cx);
+        }));
+      }
+    }
+    buttons = buttons.child(button);
+  }
+  let said = Key::new("says:").join(key);
+  let reduced = host.motion().reduced();
+  let layers = host
+    .motion()
+    .swap(said, pointed.map_or(0, |i| i as u64 + 1));
+  let rest = layers.into_iter().filter_map(|l| {
+    let way = item.ways.get((l.id as usize).checked_sub(1)?)?;
+    let rest = way.label.strip_prefix(item.label.as_ref());
+    let rest = rest.unwrap_or(&way.label).trim_start().to_string();
+    let st = lithe::swap_style(l, reduced);
+    let from = if reduced { 0.0 } else { l.presence - 1.0 };
+    let words = div().absolute().inset_0().flex().items_center();
+    Some(
+      layer(words.whitespace_nowrap().child(rest))
+        .blur(st.blur * 0.5)
+        .offset(from * 8.0, 0.0)
+        .opacity(st.opacity),
+    )
+  });
+  let rest = div().relative().flex_1().h_full().ml(px(4.)).children(rest);
+  let some = host.motion().spring(
+    said.join(":some"),
+    f32::from(u8::from(pointed.is_some())),
+    SpringCfg::SNAPPY,
+  );
+  (label.child(rest), Some(buttons), some.clamp(0.0, 1.0))
 }
 
 #[cfg(test)]
@@ -1218,6 +1440,51 @@ mod tests {
     m.key("escape");
     assert!(!m.is_open());
     assert!(matches!(m.key("down"), Pressed::Ignored));
+  }
+
+  #[test]
+  fn keys_walk_the_ways_of_a_row() {
+    let mut m = Menus::default();
+    let way = |label: &'static str, act| MenuItem::new("a", label, act);
+    m.open(
+      Point::default(),
+      Contents {
+        strip: Vec::new(),
+        rows: vec![
+          way("Open", 1).ways(vec![way("Open here", 2), way("Open there", 3)]),
+          MenuItem::one_of(
+            "a",
+            "Move",
+            vec![way("Move up", 4).enabled(false), way("Move down", 5)],
+          ),
+          MenuItem::one_of("a", "Turn", vec![way("Turn left", 6).enabled(false)]),
+        ],
+      },
+      0,
+    );
+    m.key("down");
+    assert_eq!(chosen(&m.key("enter")), Some(1));
+    m.key("right");
+    m.key("right");
+    m.key("right");
+    assert_eq!(chosen(&m.key("enter")), Some(3), "stays at the last");
+    m.key("left");
+    m.key("left");
+    assert_eq!(chosen(&m.key("enter")), Some(1), "back on the row itself");
+    m.key("down");
+    assert_eq!(
+      chosen(&m.key("enter")),
+      Some(5),
+      "the first that can be used"
+    );
+    m.key("left");
+    assert_eq!(chosen(&m.key("enter")), Some(5));
+    m.key("down");
+    assert_eq!(
+      chosen(&m.key("enter")),
+      Some(1),
+      "past one with nothing to choose"
+    );
   }
 
   #[test]

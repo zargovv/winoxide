@@ -27,6 +27,7 @@ use crate::drag::{Aim, describe, title};
 use crate::list::ROW;
 use crate::menu::{Do, MenuOf, Offered};
 use crate::pictures::Pictures;
+use crate::places::Pins;
 use crate::sweep::Sweep;
 use crate::tabs::Tabs;
 
@@ -126,8 +127,9 @@ pub struct Explorer {
 
   /// What is pinned to the sidebar.
   pub places: Vec<Place>,
+  pub pins: Pins,
   /// What is pinned unless the user decides otherwise.
-  usual: Vec<Place>,
+  pub usual: Vec<Place>,
   /// Unpinned, still fading away.
   pub leaving: Vec<Place>,
   pub drives: Vec<Drive>,
@@ -248,6 +250,7 @@ impl Explorer {
       expected: None,
       typed: (String::new(), began),
       places,
+      pins: Pins::default(),
       usual,
       leaving: Vec::new(),
       drives: Vec::new(),
@@ -330,27 +333,6 @@ impl Explorer {
       let _ = this.update(cx, |this, cx| {
         if let Some(d) = this.drives.iter_mut().find(|d| d.root == answer.root) {
           *d = answer;
-        }
-        cx.notify();
-      });
-    })
-    .detach();
-  }
-
-  /// Pins, unpins or moves a place: shown at once, written meanwhile.
-  pub fn edit_places(&mut self, edit: Edit, cx: &mut Context<Self>) {
-    let usual = self.usual.clone();
-    let done = cx.background_spawn(async move { pins::change(&usual, &edit) });
-    cx.spawn(async move |this, cx| {
-      let (places, written) = done.await;
-      let _ = this.update(cx, |this, cx| {
-        let before = std::mem::replace(&mut this.places, places);
-        let gone = before
-          .into_iter()
-          .filter(|b| !this.places.iter().any(|p| p.path == b.path));
-        this.leaving.extend(gone);
-        if let Err(e) = written {
-          this.tell(format!("Not remembered for next time: {e}"), cx);
         }
         cx.notify();
       });
@@ -966,7 +948,7 @@ impl Explorer {
       self.finish_rename(false, window, cx);
     } else if self.address.take().is_some() {
       window.focus(&self.focus, cx);
-    } else if !self.undo_sweep() {
+    } else if !self.undo_grab() && !self.undo_sweep() {
       if self.query.is_empty() {
         self.picked.clear();
         self.refresh_paths();
@@ -1036,6 +1018,17 @@ impl Explorer {
       "closetab" => self.wish = Some(Wish::CloseTab),
       "reopen" => self.reopen_tab(cx),
       "pin" => self.edit_places(Edit::Pin(self.path.join(arg)), cx),
+      // A pin by its name, then how far it is pulled in all.
+      "grab" => {
+        let found = self.places.iter().find(|p| p.name == arg);
+        if let Some(path) = found.map(|p| p.path.clone()) {
+          self.take_pin(&path, Point::default());
+        }
+      }
+      "pull" => self.pull_pin(point(px(3.), px(arg.parse().unwrap_or(0.0))), cx),
+      "letgo" => {
+        self.let_pin_go(cx);
+      }
       "unpin" => {
         let found = self.places.iter().find(|p| p.name == arg);
         if let Some(path) = found.map(|p| p.path.clone()) {
@@ -1231,6 +1224,7 @@ impl Render for Explorer {
       }))
       .child(lithe::press_guard(cx))
       .child(self.sweep_input(cx))
+      .child(self.grab_input(cx))
       .child(div().size_0().track_focus(&self.focus))
       .child(tab_bar)
       .child(toolbar)
