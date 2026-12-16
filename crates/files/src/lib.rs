@@ -13,9 +13,9 @@ mod tabs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use async_channel::Sender;
+use files_core::state;
 use gpui::AppContext as _;
-use plugin::{About, App, Ask, Opening};
+use plugin::{About, Control, More, Opening, Plugin, Value, Windows};
 
 const ICONS: lithe::assets::Files = lithe::embed!(
   "../../../assets/icons/",
@@ -66,20 +66,48 @@ const TITLE: &str = "Winoxide Explorer";
 
 pub struct Explorer;
 
-impl App for Explorer {
+const HIDDEN: &str = "show-hidden";
+
+impl Plugin for Explorer {
   fn about(&self) -> About {
-    About {
-      id: "explorer",
-      name: "Explorer",
+    let windows = Windows {
       title: TITLE,
       taskbar: "Winoxide.Explorer",
-      icon: 2,
       glyphs: ICONS,
       smallest: (760., 420.),
+      another: Some("New Explorer window"),
+    };
+    About::app("explorer", "Explorer", 2, windows)
+  }
+
+  fn controls(&self) -> Vec<Control> {
+    let on = state::hidden_shown();
+    vec![Control::switch(HIDDEN, "Show hidden files", on)]
+  }
+
+  fn set(&self, control: &'static str, value: Value) -> Result<(), String> {
+    match (control, value) {
+      (HIDDEN, Value::On(on)) => {
+        state::show_hidden(on);
+        state::save_hidden().map_err(|e| e.to_string())
+      }
+      _ => Ok(()),
     }
   }
 
-  fn window(&self, at: Option<PathBuf>, more: &Sender<Ask>, cx: &mut gpui::App) -> Opening {
+  fn told(&self, control: &'static str, value: Value, cx: &mut gpui::App) {
+    let (HIDDEN, Value::On(on)) = (control, value) else {
+      return;
+    };
+    for window in cx.windows() {
+      if let Some(window) = window.downcast::<app::Explorer>() {
+        // It may be closing.
+        let _ = window.update(cx, |this, _, cx| this.take_hidden(on, cx));
+      }
+    }
+  }
+
+  fn window(&self, at: Option<PathBuf>, more: &More, cx: &mut gpui::App) -> Opening {
     let began = Instant::now();
     let more = more.clone();
     // A script is for the first window, not for those it opens.

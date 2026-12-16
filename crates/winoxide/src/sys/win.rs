@@ -192,6 +192,8 @@ unsafe extern "system" fn hear(window: HWND, message: u32, wp: WPARAM, lp: LPARA
 pub fn start_ourselves(args: &[&str]) -> std::io::Result<()> {
   Command::new(std::env::current_exe()?)
     .args(args)
+    // A script is played once.
+    .env_remove("WINOXIDE_DEMO")
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::null())

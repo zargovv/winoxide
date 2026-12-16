@@ -98,6 +98,13 @@ impl<A> MenuItem<A> {
     }
   }
 
+  /// Where the row leads, if there is anything. It still does its own when it
+  /// is clicked.
+  #[must_use]
+  pub fn more(self, more: Vec<Self>) -> Self {
+    Self { more, ..self }
+  }
+
   #[must_use]
   pub fn apart(self) -> Self {
     Self {
@@ -502,7 +509,8 @@ impl<A: Clone> Menus<A> {
         let Some((i, spot)) = now.map(|i| (i, spots[i])) else {
           return Pressed::Taken;
         };
-        if !spot.more.is_empty() {
+        // One that does something itself leads further to the right only.
+        if !spot.more.is_empty() && (key == "right" || spot.act.is_none()) {
           let row = i - strip.len();
           let seed = row_bounds(laid, strip.len(), rows, row, up);
           self.lead(id, row, seed);
@@ -1140,11 +1148,11 @@ fn answers<V: MenuHost>(
   }
   let (act, leads) = (item.act.clone(), !item.more.is_empty());
   interactive(key, el, cx).on_click(cx.listener(move |this, _, window, cx| {
-    if leads {
+    if let Some(act) = act.clone() {
+      choose(this, act, window, cx);
+    } else if leads {
       let row = row_of(this, place);
       this.menus().lead(place.panel, row, place.bounds);
-    } else if let Some(act) = act.clone() {
-      choose(this, act, window, cx);
     }
     cx.notify();
   }))
@@ -1463,6 +1471,19 @@ mod tests {
     m.key("escape");
     assert!(!m.is_open());
     assert!(matches!(m.key("down"), Pressed::Ignored));
+  }
+
+  #[test]
+  fn a_row_can_do_something_and_lead_further() {
+    let item = |label: &'static str, act| MenuItem::new("a", label, act);
+    let mut m = Menus::default();
+    let rows = vec![item("Open", 1).more(vec![item("Set", 2)])];
+    let strip = Vec::new();
+    m.open(Point::default(), Contents { strip, rows }, 0);
+    m.key("down");
+    assert!(matches!(m.key("enter"), Pressed::Chose(1)));
+    m.key("right");
+    assert!(matches!(m.key("enter"), Pressed::Chose(2)));
   }
 
   #[test]

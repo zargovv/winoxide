@@ -1,4 +1,4 @@
-# Winoxide and its plugins (step 1 done)
+# Winoxide and its plugins (steps 1 and 2 done)
 
 One program, `winoxide.exe`, replaces `launcher.exe`, `files.exe` and
 `tasks.exe`. What it can do comes as plugins: crates of one shape, built in.
@@ -30,7 +30,8 @@ per app. What it means:
   for the main process and does nothing else. If that dies, the guard puts
   Windows' taskbar back and starts Winoxide again; after two crashes in a row,
   without the plugin that was at work. (So far it restarts, and gives up after
-  two in a row: there is nothing to leave out until plugins run by themselves.)
+  two in a row. Leaving one out comes with Shutter, the first that runs by
+  itself.)
 - gpui isn't built to run several applications in a process. It worked for
   seconds in the test; a long run, with windows opened and closed many times,
   comes first in step 1.
@@ -46,27 +47,41 @@ messages below can be spoken by any program.
 
 ```rust
 pub trait Plugin: Sync {
-  /// Id, name, icon and kind.
+  /// Id, name, kind, icon, and how its windows are.
   fn about(&self) -> About;
-  /// What Winoxide shows for it: commands, switches, choices.
+  /// What it can be told from outside, as it is now: data, not views.
   fn controls(&self) -> Vec<Control>;
-  /// Its life, on the thread it was given.
-  fn run(&self, link: Link);
+  /// Remembers what the user did with a control, running or not.
+  fn set(&self, control: &'static str, value: Value) -> Result<(), String>;
+
+  // An app, on its own thread:
+  fn window(&self, at: Option<PathBuf>, more: &More, cx: &mut App) -> Opening;
+  fn told(&self, control: &'static str, value: Value, cx: &mut App);
+
+  // A background plugin: its life, on the thread it was given.
+  fn run(&self, link: &Link);
 }
 
 /// `App`: has windows, runs while they are open. Explorer, Task Manager.
 /// `Background`: runs while it is switched on. Taskbar, Shutter.
 pub enum Kind { App, Background }
+/// What a control is.
+pub enum What { Act(glyph), Switch(bool), Choice(names, which) }
 ```
 
 - **Controls are data, not views.** The plugin says "a switch, called this, on";
-  Winoxide draws it. So the same control fits the tray menu, the settings and
-  the taskbar, and never waits for the plugin.
-- **`Link`** is a pair of channels: commands go to the plugin, its state comes
-  back. Nobody waits on it. It replaces finding apps by their window title.
-- **A plugin that stops answering** is named, with an offer to restart
-  Winoxide.
-- **Settings**: one file per plugin in `%LOCALAPPDATA%\winoxide`, as now.
+  Winoxide draws it. So the same control fits the tray menu and the taskbar.
+- **A control never waits for the plugin's thread.** `controls` and `set` read
+  and write the plugin's file, off every window's thread; the plugin's thread is
+  told afterwards. A plugin that is off or stuck can still be set.
+- **`Link::next`** gives a background plugin what the user touched, and says
+  when to stop. It also answers for the plugin, so it is awaited all the time.
+  Switched off and on at once, the next run waits for the last one to end.
+- **A plugin that stops answering** for 2 s after it was asked (the menu
+  opening, or a window wanted) is named: in the menu, which then offers to
+  restart Winoxide, or in a notification. Nothing asks while nobody looks.
+- **Settings**: a file per plugin in `%LOCALAPPDATA%\winoxide`
+  (`crates/settings`), and `winoxide.txt` for which background plugins are on.
 
 Explorer and Task Manager are apps; the taskbar and Shutter run in the
 background. Shutter's keyboard hook needs a thread that does nothing else: one
@@ -76,7 +91,8 @@ that is slow to answer delays every key typed in Windows.
 
 1. **One program.** Done: the launcher is `winoxide.exe`, the apps are
    libraries, and the helpers work as they did. See decisions 14 to 20.
-2. **The plugin shape**: controls, `Link`, switches in the menu.
+2. **The plugin shape.** Done: Explorer's "Show hidden files" is the first
+   control. No background plugin exists yet: that part is covered by tests only.
 3. **Shutter** moves in, then its interface is revised.
 4. **Taskbar.** Switched on, the tray icon goes and its menu moves there.
 

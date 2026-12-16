@@ -93,3 +93,10 @@ still hold us.
     launcher from this same folder is changed to start `winoxide.exe`.
 20. **Each app has its own icon and taskbar button**, though they share a
     program. One that is pinned starts `winoxide.exe --open <app>`.
+21. **What a plugin can be told is data** (`plugin::Control`), and Winoxide
+    draws it. It is remembered off the windows' threads and the plugin told
+    afterwards, so a menu never waits for an app.
+22. **A stuck app is named, not ended.** A thread can't be ended by itself
+    without harm to the others, so the menu offers to restart Winoxide. That is
+    the user's choice, as it closes the other apps too. The new run waits for
+    the old process to be gone (`--after <process>`).

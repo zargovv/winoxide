@@ -1,0 +1,8 @@
+[package]
+name = "settings"
+description = "What Winoxide remembers between starts: small text files of its own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

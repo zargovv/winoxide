@@ -1,8 +1,12 @@
-//! The apps Winoxide has, and the way to each.
+//! The plugins Winoxide has, and the way to each.
 
 use std::path::PathBuf;
 
-use plugin::{Ask, Door};
+use plugin::{Ask, Control, Door, Kind, Plugin, Value};
+use settings::Settings;
+
+/// Which background plugins are switched on.
+static SETTINGS: Settings = Settings::new("winoxide.txt");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum App {
@@ -13,7 +17,7 @@ pub enum App {
 impl App {
   pub const ALL: [Self; 2] = [Self::Explorer, Self::Tasks];
 
-  fn plugin(self) -> &'static dyn plugin::App {
+  fn plugin(self) -> &'static dyn Plugin {
     match self {
       Self::Explorer => &files::Explorer,
       Self::Tasks => &tasks::TaskManager,
@@ -33,7 +37,7 @@ impl App {
   }
 }
 
-/// The ways to the apps, in the order of [`App::ALL`].
+/// The ways to the plugins, in the order of [`App::ALL`].
 pub struct Doors([Door; 2]);
 
 impl Doors {
@@ -45,29 +49,94 @@ impl Doors {
     &self.0[app as usize]
   }
 
-  pub fn is_open(&self, app: App) -> bool {
-    self.of(app).is_open()
-  }
-
   /// Opens the app, or brings it forward. Returns at once.
   pub fn ask(&self, app: App, at: Option<PathBuf>, another: bool) -> Result<(), String> {
-    self
-      .of(app)
-      .ask(Ask { at, another })
-      .map_err(|e| e.to_string())
+    let asked = self.of(app).ask(Ask { at, another });
+    asked.map_err(|e| e.to_string())
+  }
+
+  /// Asks all of them for a sign of life; [`stuck`](Self::stuck) tells who
+  /// gave none, once they had the time.
+  pub fn ping(&self) {
+    self.0.iter().for_each(Door::ping);
+  }
+
+  pub fn stuck(&self) -> Vec<App> {
+    let all = App::ALL.into_iter();
+    all.filter(|a| self.of(*a).is_stuck()).collect()
+  }
+
+  /// Does what the user asked for, and remembers it. Waits for the disk.
+  pub fn change(&self, change: Change) -> Result<(), String> {
+    match change {
+      Change::Set(app, control, value) => self.of(app).set(control, value),
+      Change::Switch(app, on) => {
+        let door = self.of(app);
+        door.switch(on).map_err(|e| e.to_string())?;
+        let kept = SETTINGS.turn(app.id(), || on);
+        kept.map_err(|e| format!("Not remembered for next time: {e}"))
+      }
+    }
+  }
+
+  /// Starts what was left switched on. Waits for the disk.
+  pub fn wake(&self) -> Vec<(App, String)> {
+    let all = App::ALL.into_iter().filter(|a| {
+      let about = a.plugin().about();
+      about.kind == Kind::Background && SETTINGS.is_on(about.id)
+    });
+    let started = all.map(|a| (a, self.of(a).switch(true)));
+    started
+      .filter_map(|(a, done)| Some((a, done.err()?.to_string())))
+      .collect()
+  }
+
+  /// All there is to say of each. Waits for the disk.
+  pub fn found(&self) -> Vec<Found> {
+    let all = App::ALL.into_iter();
+    let found = all.map(|app| {
+      let (door, about) = (self.of(app), app.plugin().about());
+      Found {
+        app,
+        kind: about.kind,
+        another: about.windows.another,
+        at_work: door.is_at_work(),
+        stuck: door.is_stuck(),
+        icon: icons::ours(about.icon),
+        controls: door.controls(),
+      }
+    });
+    found.collect()
   }
 }
 
-/// An app as it is right now.
-pub struct Found {
-  pub app: App,
-  pub open: bool,
-  pub icon: Option<icons::Icon>,
+/// What the user does in the menu that lasts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+  Set(App, &'static str, Value),
+  /// A background plugin, on or off.
+  Switch(App, bool),
 }
 
-/// The apps' pictures, read from our own file: not on a window's thread.
-pub fn pictures() -> [Option<icons::Icon>; 2] {
-  App::ALL.map(|a| icons::ours(a.plugin().about().icon))
+impl Change {
+  pub fn app(self) -> App {
+    match self {
+      Self::Set(app, ..) | Self::Switch(app, _) => app,
+    }
+  }
+}
+
+/// A plugin as it is right now.
+pub struct Found {
+  pub app: App,
+  pub kind: Kind,
+  /// What one more window is called, if there can be several.
+  pub another: Option<&'static str>,
+  /// It has a window, or runs in the background.
+  pub at_work: bool,
+  pub stuck: bool,
+  pub icon: Option<icons::Icon>,
+  pub controls: Vec<Control>,
 }
 
 #[cfg(test)]

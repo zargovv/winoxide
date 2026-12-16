@@ -11,7 +11,9 @@ use lithe::platform::InputRegion;
 use lithe::{Host, Motion, Pointer};
 use look::{Contents, FONT, Mark, MenuHost, MenuItem, Menus, Pressed, Theme, picture};
 
-use crate::apps::{App, Found};
+use plugin::{Control, Kind, Value, What};
+
+use crate::apps::{App, Change, Found};
 use crate::shell::Shell;
 use crate::sys;
 
@@ -22,7 +24,9 @@ pub const SHADOW: f32 = 40.0;
 pub enum Do {
   Open(App),
   Another(App),
+  Change(Change),
   Startup(bool),
+  Restart,
   Quit,
 }
 
@@ -32,6 +36,7 @@ pub struct Popup {
   region: InputRegion,
   pub focus: FocusHandle,
   menus: Menus<Do>,
+  found: Vec<Found>,
   shell: WeakEntity<Shell>,
   /// The menu was shown: once it has folded away, the window goes.
   shown: bool,
@@ -56,9 +61,14 @@ impl MenuHost for Popup {
 
   fn chose(&mut self, act: Do, _: &mut Window, cx: &mut Context<Self>) -> bool {
     match act {
-      Do::Open(app) => self.tell(cx, move |s, _| s.launch(app, None, false)),
-      Do::Another(app) => self.tell(cx, move |s, _| s.launch(app, None, true)),
+      Do::Open(app) => self.tell(cx, move |s, cx| s.launch(app, None, false, cx)),
+      Do::Another(app) => self.tell(cx, move |s, cx| s.launch(app, None, true, cx)),
+      Do::Restart => self.tell(cx, Shell::restart),
       Do::Quit => self.tell(cx, Shell::quit),
+      Do::Change(change) => {
+        self.tell(cx, move |s, _| s.change(change));
+        return self.mark(change);
+      }
       Do::Startup(on) => {
         self.switch_startup(on, cx);
         return true;
@@ -83,6 +93,7 @@ impl Popup {
       region: InputRegion::default(),
       focus: cx.focus_handle(),
       menus: Menus::default(),
+      found: Vec::new(),
       shell,
       shown: false,
       _active: active,
@@ -98,8 +109,69 @@ impl Popup {
     cx: &mut Context<Self>,
   ) {
     self.shown = true;
-    self.menus.open(at, contents(found, startup), 0);
+    self.menus.open(at, contents(&found, startup), 0);
+    self.found = found;
     cx.notify();
+  }
+
+  /// Shows a change at once, without waiting for the plugin. False if it was
+  /// something to do, which is done with the menu closed.
+  fn mark(&mut self, change: Change) -> bool {
+    let Some(found) = self.found.iter_mut().find(|f| f.app == change.app()) else {
+      return false;
+    };
+    match change {
+      Change::Set(_, _, Value::Done) => return false,
+      Change::Set(_, id, value) => {
+        if let Some(touched) = found.controls.iter_mut().find(|c| c.id == id) {
+          touched.take(value);
+        }
+      }
+      Change::Switch(_, on) => found.at_work = on,
+    }
+    self.redraw_rows();
+    true
+  }
+
+  /// A change went wrong: this is how things are.
+  pub fn correct(&mut self, found: Vec<Found>, cx: &mut Context<Self>) {
+    self.found = found;
+    self.redraw_rows();
+    cx.notify();
+  }
+
+  /// These have been silent for too long.
+  pub fn mark_stuck(&mut self, stuck: &[App], cx: &mut Context<Self>) {
+    let offered = self.found.iter().any(|f| f.stuck);
+    for found in &mut self.found {
+      found.stuck = found.stuck || stuck.contains(&found.app);
+    }
+    self.redraw_rows();
+    if !offered {
+      self.menus.add(vec![restart_row()]);
+    }
+    cx.notify();
+  }
+
+  /// Each plugin's row as it is now, in its place: rows never move under the
+  /// pointer.
+  fn redraw_rows(&mut self) {
+    let Some(contents) = self.menus.contents() else {
+      return;
+    };
+    for found in &self.found {
+      let row = contents.rows.iter_mut().find(|r| match r.act {
+        Some(Do::Open(app) | Do::Change(Change::Switch(app, _))) => app == found.app,
+        _ => false,
+      });
+      if let Some(row) = row {
+        let new = plugin_row(found);
+        *row = MenuItem {
+          apart: row.apart,
+          ..new
+        };
+      }
+    }
   }
 
   pub fn dismiss(&mut self, cx: &mut Context<Self>) {
@@ -173,26 +245,71 @@ fn startup_row(on: bool) -> MenuItem<Do> {
   }
 }
 
-fn contents(found: Vec<Found>, startup: bool) -> Contents<Do> {
+fn restart_row() -> MenuItem<Do> {
+  MenuItem::new("restart", "Restart Winoxide", Do::Restart)
+}
+
+/// An app is opened by its row, what runs in the background is switched by
+/// it. Beside it is what else it can be told.
+fn plugin_row(f: &Found) -> MenuItem<Do> {
+  let mark = match f.kind {
+    Kind::Background => Mark::Tick(f.at_work),
+    Kind::App => {
+      let icon = f.icon.clone().and_then(picture);
+      icon.map_or(Mark::Glyph("program"), Mark::Picture)
+    }
+  };
+  let act = match f.kind {
+    Kind::Background => Do::Change(Change::Switch(f.app, !f.at_work)),
+    Kind::App => Do::Open(f.app),
+  };
+  let hint = match f.kind {
+    _ if f.stuck => "Not responding",
+    Kind::App if f.at_work => "Running",
+    _ => "",
+  };
+  let more = f.controls.iter().map(|c| control_row(f.app, c));
+  MenuItem {
+    mark,
+    ..MenuItem::new("", f.app.label(), act)
+      .hint(hint)
+      .more(more.collect())
+  }
+}
+
+fn control_row(app: App, control: &Control) -> MenuItem<Do> {
+  let set = |value| Do::Change(Change::Set(app, control.id, value));
+  match &control.what {
+    What::Act(glyph) => MenuItem::new(glyph, control.label, set(Value::Done)),
+    What::Switch(on) => MenuItem {
+      mark: Mark::Tick(*on),
+      ..MenuItem::new("", control.label, set(Value::On(!on)))
+    },
+    What::Choice(of, at) => {
+      let each = of.iter().enumerate().map(|(i, name)| MenuItem {
+        mark: Mark::Tick(i == *at),
+        ..MenuItem::new("", *name, set(Value::At(i)))
+      });
+      MenuItem::leading(control.label, each.collect())
+    }
+  }
+}
+
+fn contents(found: &[Found], startup: bool) -> Contents<Do> {
   let mut rows = Vec::new();
   // They are ours: they go with us.
-  let closes = found.iter().any(|f| f.open);
-  for f in found {
-    rows.push(MenuItem {
-      mark: f
-        .icon
-        .and_then(picture)
-        .map_or(Mark::Glyph("program"), Mark::Picture),
-      ..MenuItem::new("program", f.app.label(), Do::Open(f.app)).hint(if f.open {
-        "Running"
-      } else {
-        ""
-      })
-    });
-    // The Task Manager has one window only.
-    if f.open && f.app == App::Explorer {
-      rows.push(MenuItem::new("newwindow", "New Explorer window", Do::Another(f.app)).under());
+  let closes = found.iter().any(|f| f.kind == Kind::App && f.at_work);
+  for (i, f) in found.iter().enumerate() {
+    let row = plugin_row(f);
+    // What is opened and what is switched are two groups.
+    let other = i > 0 && found[i - 1].kind != f.kind;
+    rows.push(if other { row.apart() } else { row });
+    if let Some(another) = f.another.filter(|_| f.at_work) {
+      rows.push(MenuItem::new("newwindow", another, Do::Another(f.app)).under());
     }
+  }
+  if found.iter().any(|f| f.stuck) {
+    rows.push(restart_row().apart());
   }
   rows.push(startup_row(startup));
   let quit = MenuItem::new("close", "Quit", Do::Quit).apart();
@@ -240,16 +357,20 @@ impl Render for Popup {
 mod tests {
   use super::*;
 
-  fn found(app: App, open: bool) -> Found {
+  fn found(app: App, at_work: bool) -> Found {
     Found {
       app,
-      open,
+      kind: Kind::App,
+      another: (app == App::Explorer).then_some("New Explorer window"),
+      at_work,
+      stuck: false,
       icon: None,
+      controls: Vec::new(),
     }
   }
 
-  fn acts(c: &Contents<Do>) -> Vec<Do> {
-    c.rows
+  fn acts(rows: &[MenuItem<Do>]) -> Vec<Do> {
+    rows
       .iter()
       .filter(|r| r.enabled)
       .filter_map(|r| r.act)
@@ -258,27 +379,66 @@ mod tests {
 
   #[test]
   fn a_new_window_is_offered_only_beside_an_open_explorer() {
-    let both = |open| App::ALL.map(|a| found(a, open)).into();
+    let both = |open| contents(&App::ALL.map(|a| found(a, open)), false).rows;
     let (open, another) = (Do::Open, Do::Another(App::Explorer));
     let [explorer, tasks] = App::ALL.map(open);
     let rest = [Do::Startup(true), Do::Quit];
     assert_eq!(
-      acts(&contents(both(false), false)),
+      acts(&both(false)),
       [vec![explorer, tasks], rest.into()].concat()
     );
     assert_eq!(
-      acts(&contents(both(true), false)),
+      acts(&both(true)),
       [vec![explorer, another, tasks], rest.into()].concat()
     );
   }
 
   #[test]
   fn quitting_says_when_it_closes_windows() {
-    let hint = |open| {
-      let c = contents(vec![found(App::Tasks, open)], true);
-      c.rows.last().map(|r| r.hint)
+    let hint = |f: Found| contents(&[f], true).rows.last().map(|r| r.hint);
+    assert_eq!(hint(found(App::Tasks, false)), Some(""));
+    assert_eq!(hint(found(App::Tasks, true)), Some("Closes the apps"));
+    let background = Found {
+      kind: Kind::Background,
+      ..found(App::Tasks, true)
     };
-    assert_eq!(hint(false), Some(""));
-    assert_eq!(hint(true), Some("Closes the apps"));
+    assert_eq!(hint(background), Some(""), "it has no windows");
+  }
+
+  #[test]
+  fn controls_are_beside_their_plugin() {
+    let set = |id, value| Do::Change(Change::Set(App::Tasks, id, value));
+    let row = plugin_row(&Found {
+      kind: Kind::Background,
+      controls: vec![
+        Control::act("now", "play", "Now"),
+        Control::switch("loud", "Loud", true),
+        Control::choice("keep", "Keep", &["Forever", "A week"], 1),
+      ],
+      ..found(App::Tasks, true)
+    });
+    let off = Do::Change(Change::Switch(App::Tasks, false));
+    assert_eq!(row.act, Some(off), "its own row turns it off");
+    assert_eq!(
+      acts(&row.more),
+      [set("now", Value::Done), set("loud", Value::On(false))]
+    );
+    let choice = &row.more[2].more;
+    assert_eq!(
+      acts(choice),
+      [set("keep", Value::At(0)), set("keep", Value::At(1))]
+    );
+    let ticked = |r: &MenuItem<Do>| matches!(r.mark, Mark::Tick(true));
+    assert_eq!(choice.iter().map(ticked).collect::<Vec<_>>(), [false, true]);
+  }
+
+  #[test]
+  fn a_restart_is_offered_only_when_something_is_stuck() {
+    let mut f = found(App::Tasks, true);
+    let offered = |f: &Found| acts(&contents(std::slice::from_ref(f), false).rows);
+    assert!(!offered(&f).contains(&Do::Restart));
+    f.stuck = true;
+    assert!(offered(&f).contains(&Do::Restart));
+    assert_eq!(plugin_row(&f).hint, "Not responding");
   }
 }

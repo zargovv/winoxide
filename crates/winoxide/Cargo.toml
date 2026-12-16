@@ -13,6 +13,7 @@ files-core.workspace = true
 icons.workspace = true
 look.workspace = true
 plugin.workspace = true
+settings.workspace = true
 tasks.workspace = true
 tasks-core.workspace = true
 gpui.workspace = true

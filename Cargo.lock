@@ -1149,6 +1149,7 @@ name = "files-core"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "settings",
  "windows 0.61.3",
  "windows-core 0.61.2",
 ]
@@ -4108,6 +4109,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings"
+version = "0.1.0"
+
+[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5635,6 +5640,7 @@ dependencies = [
  "lithe-build",
  "look",
  "plugin",
+ "settings",
  "tasks",
  "tasks-core",
  "windows 0.61.3",

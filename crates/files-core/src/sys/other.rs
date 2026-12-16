@@ -21,11 +21,6 @@ pub fn perform(_job: &Job) -> Result<(), String> {
 }
 
 #[must_use]
-pub fn state_folder() -> Option<PathBuf> {
-  std::env::home_dir().map(|h| h.join(".local/state"))
-}
-
-#[must_use]
 pub fn held() -> Option<Held> {
   None
 }

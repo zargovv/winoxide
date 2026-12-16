@@ -15,6 +15,7 @@ files-core = { path = "crates/files-core" }
 icons = { path = "crates/icons" }
 look = { path = "crates/look" }
 plugin = { path = "crates/plugin" }
+settings = { path = "crates/settings" }
 files = { path = "crates/files" }
 tasks = { path = "crates/tasks" }
 
@@ -54,6 +55,9 @@ codegen-backend = "llvm"
 codegen-backend = "llvm"
 
 [profile.dev.package.plugin]
+codegen-backend = "llvm"
+
+[profile.dev.package.settings]
 codegen-backend = "llvm"
 
 [profile.dev.package.winoxide]

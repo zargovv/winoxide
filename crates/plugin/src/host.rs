@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use async_channel::{Receiver, Sender};
 use gpui::{
@@ -15,23 +15,35 @@ use gpui::{
 use lithe::platform::desktop;
 use lithe::platform::identity::{Identified, Identity};
 
-use crate::{About, App, Ask, Opened};
+use crate::door::{Gone, Order, Shared};
+use crate::{About, Ask, Opening, Plugin};
 
-/// A window on its way.
-pub type Opening = Opened;
+/// How an app asks for another window of its own.
+#[derive(Clone)]
+pub struct More(Sender<Order>);
+
+impl More {
+  pub fn window(&self, at: PathBuf) {
+    // Heard by the thread it is called on: it is there.
+    let _ = self.0.try_send(Order::Window(Ask {
+      at: Some(at),
+      another: true,
+    }));
+  }
+}
 
 const SIZE: (f32, f32) = (1080., 720.);
 
 /// The app's windows, as Windows knows them.
 #[derive(Default)]
-struct Windows(Rc<RefCell<HashMap<WindowId, Known>>>);
+struct Open(Rc<RefCell<HashMap<WindowId, Known>>>);
 
 struct Known {
   native: Option<isize>,
   _identity: Option<Identified>,
 }
 
-impl Global for Windows {}
+impl Global for Open {}
 
 /// Opens a window as all of Winoxide's apps have them.
 pub fn open<V: Render>(
@@ -47,19 +59,22 @@ pub fn open<V: Render>(
       cx,
     ))),
     titlebar: Some(TitlebarOptions {
-      title: Some(about.title.into()),
+      title: Some(about.windows.title.into()),
       appears_transparent: true,
       traffic_light_position: None,
     }),
-    window_min_size: Some(size(px(about.smallest.0), px(about.smallest.1))),
+    window_min_size: Some(size(
+      px(about.windows.smallest.0),
+      px(about.windows.smallest.1),
+    )),
     window_background: lithe::platform::mica(),
-    app_id: Some(about.taskbar.into()),
+    app_id: Some(about.windows.taskbar.into()),
     ..Default::default()
   };
   let opened = cx.open_window(options, move |window, cx| {
     let identity = Identity {
-      id: about.taskbar,
-      name: about.title,
+      id: about.windows.taskbar,
+      name: about.windows.title,
       icon: about.icon,
       arguments: &format!("--open {}", about.id),
     };
@@ -68,50 +83,55 @@ pub fn open<V: Render>(
       _identity: Identified::new(window, &identity),
     };
     let id = window.window_handle().window_id();
-    cx.default_global::<Windows>()
-      .0
-      .borrow_mut()
-      .insert(id, known);
+    cx.default_global::<Open>().0.borrow_mut().insert(id, known);
     view(window, cx)
   });
   cx.spawn(async move |_| opened.await.map(Into::into))
 }
 
 /// The app's thread, for as long as Winoxide runs.
-pub fn serve(
-  app: &'static dyn App,
-  asks: &Receiver<Ask>,
-  more: &Sender<Ask>,
-  windows: &std::sync::Arc<AtomicUsize>,
+pub(crate) fn serve(
+  app: &'static dyn Plugin,
+  orders: &Receiver<Order>,
+  more: &Sender<Order>,
+  shared: &Shared,
 ) {
-  /// A thread that dies takes its windows along.
-  struct Gone<'a>(&'a AtomicUsize);
-  impl Drop for Gone<'_> {
-    fn drop(&mut self) {
-      self.0.store(0, Ordering::SeqCst);
+  let _gone = Gone(shared);
+  while let Ok(order) = orders.recv_blocking() {
+    match order {
+      Order::Window(first) => {
+        live(
+          app,
+          first,
+          orders.clone(),
+          More(more.clone()),
+          shared.clone(),
+        );
+        shared.windows.store(0, Ordering::SeqCst);
+      }
+      Order::Ping => shared.pulse.answer(),
+      // The next window finds it as it was remembered.
+      Order::Set(..) => {}
+      Order::Stop => return,
     }
-  }
-  while let Ok(first) = asks.recv_blocking() {
-    let _gone = Gone(windows);
-    live(app, first, asks.clone(), more.clone(), windows.clone());
   }
 }
 
 /// From the first window to the last.
 fn live(
-  app: &'static dyn App,
+  app: &'static dyn Plugin,
   first: Ask,
-  asks: Receiver<Ask>,
-  more: Sender<Ask>,
-  windows: std::sync::Arc<AtomicUsize>,
+  orders: Receiver<Order>,
+  more: More,
+  Shared { windows, pulse, .. }: Shared,
 ) {
   gpui_platform::application()
-    .with_assets(lithe::Assets::new(app.about().glyphs))
+    .with_assets(lithe::Assets::new(app.about().windows.glyphs))
     .with_quit_mode(QuitMode::Explicit)
     .run(move |cx| {
       lithe::text_field::bind_keys(cx);
       lithe::platform::steady_text(cx);
-      let known = Rc::clone(&cx.default_global::<Windows>().0);
+      let known = Rc::clone(&cx.default_global::<Open>().0);
       // What listens. Put down before the app quits, so that what is asked
       // after that stays in the channel for the next `live`.
       let ear: Rc<Cell<Option<Task<()>>>> = Rc::default();
@@ -136,30 +156,32 @@ fn live(
       })
       .detach();
       let listening = cx.spawn(async move |cx| {
-        let mut ask = Ok(first);
-        while let Ok(now) = ask {
-          busy.set(true);
-          if let Err(e) = answer(app, now, &more, cx).await {
-            eprintln!("{}: no window: {e:#}", app.about().id);
+        let mut order = Ok(Order::Window(first));
+        while let Ok(now) = order {
+          match now {
+            Order::Window(ask) => {
+              busy.set(true);
+              if let Err(e) = answer(app, ask, &more, cx).await {
+                eprintln!("{}: no window: {e:#}", app.about().id);
+              }
+              busy.set(false);
+              // It may have closed at once, or never come. Not from here:
+              // the end of it puts this task down.
+              let count = count.clone();
+              cx.update(|cx| cx.defer(move |cx| count(cx)));
+            }
+            Order::Set(control, value) => cx.update(|cx| app.told(control, value, cx)),
+            Order::Ping => pulse.answer(),
+            Order::Stop => {}
           }
-          busy.set(false);
-          // It may have closed at once, or never come. Not from here: the
-          // end of it puts this task down.
-          let count = count.clone();
-          cx.update(|cx| cx.defer(move |cx| count(cx)));
-          ask = asks.recv().await;
+          order = orders.recv().await;
         }
       });
       ear.set(Some(listening));
     });
 }
 
-async fn answer(
-  app: &dyn App,
-  ask: Ask,
-  more: &Sender<Ask>,
-  cx: &mut AsyncApp,
-) -> gpui::Result<()> {
+async fn answer(app: &dyn Plugin, ask: Ask, more: &More, cx: &mut AsyncApp) -> gpui::Result<()> {
   let Ask { at, another } = ask;
   let there = front(cx).filter(|_| !another && at.is_none());
   let native = if there.is_some() {
@@ -175,19 +197,19 @@ async fn answer(
   Ok(())
 }
 
-fn window(app: &dyn App, at: Option<PathBuf>, more: &Sender<Ask>, cx: &mut AsyncApp) -> Opening {
+fn window(app: &dyn Plugin, at: Option<PathBuf>, more: &More, cx: &mut AsyncApp) -> Opening {
   cx.update(|cx| app.window(at, more, cx))
 }
 
 fn native(cx: &mut Gpui, id: WindowId) -> Option<isize> {
-  let known = cx.default_global::<Windows>().0.borrow();
+  let known = cx.default_global::<Open>().0.borrow();
   known.get(&id)?.native
 }
 
 /// The app's window in front of its others.
 fn front(cx: &mut AsyncApp) -> Option<isize> {
   let all: Vec<isize> = cx.update(|cx| {
-    let known = cx.default_global::<Windows>().0.borrow();
+    let known = cx.default_global::<Open>().0.borrow();
     known.values().filter_map(|k| k.native).collect()
   });
   desktop::frontmost(&all)

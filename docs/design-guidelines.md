@@ -138,3 +138,9 @@ Shared by all three.
 first with their own icons, then what is set once, then Quit. No window, no
 settings page. An app is added here only if it is one of ours. What is a lesser
 way of the row above (a new Explorer window) is set in under it.
+
+What a plugin can be told is in a panel beside its row. The row itself still does
+the obvious: it opens an app, or turns on what runs in the background. A switch
+changes at once and leaves the menu open. An app that is stuck says "Not
+responding", and "Restart Winoxide" joins the menu at its far end, so that no row
+moves under the pointer.

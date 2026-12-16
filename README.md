@@ -37,7 +37,9 @@ name; `Ctrl+H` shows hidden files. Tabs: `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`,
 `Ctrl+1`…`9`, and `Ctrl+Shift+T` brings back the last one closed.
 
 **Tray:** either click on the icon opens the menu. An app that is open comes
-forward instead of starting twice. Quitting closes the apps' windows too. "Start
+forward instead of starting twice. Beside it is what can be set from here, such as
+Explorer's "Show hidden files". If an app stops responding, the menu says so and
+offers to restart Winoxide. Quitting closes the apps' windows too. "Start
 with Windows" is off until it is chosen.
 
 **Command line:** `winoxide.exe` opens the menu at the pointer if it runs
@@ -47,6 +49,6 @@ alone opens the Explorer there.
 For checks: `TASKS_DEMO` / `FILES_DEMO` run scripted steps and `TASKS_TRACE` /
 `FILES_TRACE` print frame times. `tasks-core`'s example `probe` prints what the
 sampler sees. `files-core`'s example `stuck` is a drop target that hangs;
-`FILES_REHEARSE_DRAG` drags onto it without a mouse. `FILES_STATE` names another
-folder for the pins. `WINOXIDE_APART=<name>` makes a run of its own beside the
+`FILES_REHEARSE_DRAG` drags onto it without a mouse. `WINOXIDE_STATE` names another
+folder for what is remembered. `WINOXIDE_APART=<name>` makes a run of its own beside the
 one in use.

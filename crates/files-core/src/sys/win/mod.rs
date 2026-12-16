@@ -120,12 +120,6 @@ fn explain(e: &Error) -> String {
   }
 }
 
-/// Where programs keep what is only about this machine.
-#[must_use]
-pub fn state_folder() -> Option<std::path::PathBuf> {
-  std::env::var_os("LOCALAPPDATA").map(Into::into)
-}
-
 /// The keys that change what a drop does, as they are now.
 #[must_use]
 pub fn held() -> Option<Held> {

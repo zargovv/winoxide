@@ -13,9 +13,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use async_channel::Sender;
 use gpui::AppContext as _;
-use plugin::{About, App, Ask, Opening};
+use plugin::{About, More, Opening, Plugin, Windows};
 use tasks_core::action::Action;
 use tasks_core::sys;
 
@@ -42,20 +41,19 @@ const ICONS: lithe::assets::Files = lithe::embed!(
 
 pub struct TaskManager;
 
-impl App for TaskManager {
+impl Plugin for TaskManager {
   fn about(&self) -> About {
-    About {
-      id: "tasks",
-      name: "Task Manager",
+    let windows = Windows {
       title: "Winoxide Task Manager",
       taskbar: "Winoxide.TaskManager",
-      icon: 3,
       glyphs: ICONS,
       smallest: (820., 480.),
-    }
+      another: None,
+    };
+    About::app("tasks", "Task Manager", 3, windows)
   }
 
-  fn window(&self, _: Option<PathBuf>, _: &Sender<Ask>, cx: &mut gpui::App) -> Opening {
+  fn window(&self, _: Option<PathBuf>, _: &More, cx: &mut gpui::App) -> Opening {
     let began = Instant::now();
     // The first snapshot is taken while the window is still being made.
     let (tx, updates) = async_channel::bounded(256);

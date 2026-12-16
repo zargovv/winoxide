@@ -2,27 +2,31 @@
 //! open.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-  App as Gpui, AppContext as _, Bounds, Context, Pixels, Point, WindowBackgroundAppearance,
+  App as Gpui, AppContext as _, Bounds, Context, Pixels, Point, Task, WindowBackgroundAppearance,
   WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use lithe::platform::desktop::{self, Monitor};
 use lithe::platform::tray::{Tray, TrayEvent};
 
-use crate::apps::{self, App, Doors, Found};
+use crate::apps::{App, Change, Doors};
 use crate::popup::{Popup, SHADOW};
 use crate::sys;
 use crate::wish::Wish;
 
-/// Room around the pointer, whichever way the menu opens.
-const REACH: (f32, f32) = (300.0 + SHADOW, 240.0 + SHADOW);
+/// Room around the pointer, whichever way the menu opens, with a panel beside
+/// it.
+const REACH: (f32, f32) = (600.0 + SHADOW, 300.0 + SHADOW);
 /// A press on the icon takes the focus, which closes the menu; the click it
 /// becomes must not open it again.
 const SAME_CLICK: Duration = Duration::from_millis(400);
 /// The menu folds away before the program ends.
 const FAREWELL: Duration = Duration::from_millis(350);
+/// When an app that was asked for a sign of life counts as stuck for sure.
+const VERDICT: Duration = plugin::PATIENCE.saturating_add(Duration::from_millis(100));
 
 pub enum Event {
   Tray(TrayEvent),
@@ -32,7 +36,10 @@ pub enum Event {
 
 pub struct Shell {
   tray: Tray,
-  doors: Doors,
+  doors: Arc<Doors>,
+  changes: async_channel::Sender<Change>,
+  /// Makes the changes, one after the other.
+  _changing: Task<()>,
   popup: Option<WindowHandle<Popup>>,
   /// Its window is being made.
   opening: bool,
@@ -40,14 +47,61 @@ pub struct Shell {
 }
 
 impl Shell {
-  pub fn new(tray: Tray) -> Self {
+  pub fn new(tray: Tray, cx: &mut Context<Self>) -> Self {
+    let doors = Arc::new(Doors::new());
+    let (changes, made) = async_channel::unbounded();
     Self {
       tray,
-      doors: Doors::new(),
+      _changing: Self::changing(&doors, made, cx),
+      doors,
+      changes,
       popup: None,
       opening: false,
       dismissed: None,
     }
+  }
+
+  /// Starts what was left on, then makes the changes as they come.
+  fn changing(
+    doors: &Arc<Doors>,
+    made: async_channel::Receiver<Change>,
+    cx: &mut Context<Self>,
+  ) -> Task<()> {
+    let doors = doors.clone();
+    cx.spawn(async move |this, cx| {
+      let woken = doors.clone();
+      let failed = cx.background_spawn(async move { woken.wake() }).await;
+      for (app, why) in failed {
+        let title = format!("{} did not start", app.label());
+        this.update(cx, |this, _| this.say(&title, &why)).ok();
+      }
+      while let Ok(change) = made.recv().await {
+        let doors = doors.clone();
+        let done = cx.background_spawn(async move {
+          let done = doors.change(change);
+          done.map_err(|why| (why, doors.found()))
+        });
+        let Err((why, found)) = done.await else {
+          continue;
+        };
+        let title = format!("{} could not be changed", change.app().label());
+        let told = this.update(cx, |this, cx| {
+          this.say(&title, &why);
+          // The menu showed it as done.
+          if let Some(popup) = this.popup {
+            popup.update(cx, |p, _, cx| p.correct(found, cx)).ok();
+          }
+        });
+        if told.is_err() {
+          return;
+        }
+      }
+    })
+  }
+
+  pub fn change(&self, change: Change) {
+    // Heard by a task of our own.
+    let _ = self.changes.try_send(change);
   }
 
   pub fn say(&self, title: &str, body: &str) {
@@ -57,7 +111,7 @@ impl Shell {
   pub fn heard(&mut self, event: Event, cx: &mut Context<Self>) {
     let at = match event {
       Event::Tray(TrayEvent::Open { at } | TrayEvent::Menu { at }) => Some(at),
-      Event::Wish(Wish::Open(app, at)) => return self.launch(app, at, false),
+      Event::Wish(Wish::Open(app, at)) => return self.launch(app, at, false, cx),
       Event::Wish(_) => desktop::cursor(),
     };
     if self
@@ -83,12 +137,14 @@ impl Shell {
       return;
     }
     let asked = Instant::now();
+    self.doors.ping();
+    let doors = self.doors.clone();
     let looked = cx.background_spawn(async move {
       let monitor = desktop::monitor_at(&desktop::monitors(), at);
-      (monitor, apps::pictures(), sys::startup())
+      (monitor, doors.found(), sys::startup())
     });
     cx.spawn(async move |this, cx| {
-      let (monitor, pictures, startup) = looked.await;
+      let (monitor, found, startup) = looked.await;
       let made = match monitor {
         Some(monitor) => {
           let area = around(&monitor, at);
@@ -106,12 +162,11 @@ impl Shell {
         }
         None => None,
       };
-      let found = this.update(cx, |this, _| {
+      let here = this.update(cx, |this, _| {
         this.opening = false;
         this.popup = made.as_ref().map(|(w, ..)| *w);
-        this.found(pictures)
       });
-      let (Some((popup, monitor, area)), Ok(found)) = (made, found) else {
+      let (Some((popup, monitor, area)), Ok(())) = (made, here) else {
         return;
       };
       // Placed outside any update (`desktop::place_popup`).
@@ -128,6 +183,12 @@ impl Shell {
           }
         })
         .ok();
+      cx.background_executor().timer(VERDICT).await;
+      let stuck = this.update(cx, |this, _| this.doors.stuck());
+      let stuck = stuck.unwrap_or_default();
+      if !stuck.is_empty() {
+        popup.update(cx, |p, _, cx| p.mark_stuck(&stuck, cx)).ok();
+      }
     })
     .detach();
   }
@@ -139,19 +200,32 @@ impl Shell {
     }
   }
 
-  fn found(&self, pictures: [Option<icons::Icon>; 2]) -> Vec<Found> {
-    let each = App::ALL.into_iter().zip(pictures);
-    let found = each.map(|(app, icon)| Found {
-      app,
-      open: self.doors.is_open(app),
-      icon,
-    });
-    found.collect()
-  }
-
-  pub fn launch(&self, app: App, at: Option<PathBuf>, another: bool) {
+  pub fn launch(&self, app: App, at: Option<PathBuf>, another: bool, cx: &mut Context<Self>) {
     if let Err(why) = self.doors.ask(app, at, another) {
       self.say(&format!("{} did not start", app.label()), &why);
+      return;
+    }
+    cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(VERDICT).await;
+      this
+        .update(cx, |this, _| {
+          if this.doors.stuck().contains(&app) {
+            let title = format!("{} isn't responding", app.label());
+            this.say(&title, "Restart Winoxide from its menu to get it back.");
+          }
+        })
+        .ok();
+    })
+    .detach();
+  }
+
+  /// The only way to get back an app that is stuck: a thread can't be ended
+  /// by itself.
+  pub fn restart(&mut self, cx: &mut Context<Self>) {
+    let ours = std::process::id().to_string();
+    match sys::start_ourselves(&[crate::wish::AFTER, &ours]) {
+      Ok(()) => self.quit(cx),
+      Err(e) => self.say("Winoxide could not be restarted", &e.to_string()),
     }
   }
 
@@ -179,7 +253,7 @@ impl Shell {
       }
       "app" => {
         if let Some(app) = App::of_id(arg) {
-          self.launch(app, None, false);
+          self.launch(app, None, false, cx);
         }
       }
       "quit" => self.quit(cx),

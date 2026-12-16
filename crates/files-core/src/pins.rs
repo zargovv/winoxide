@@ -4,8 +4,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::Place;
 use crate::path::crumbs;
-use crate::{Place, state};
 
 const FILE: &str = "places.txt";
 
@@ -35,7 +35,7 @@ fn parse(text: &str, usual: &[Place]) -> Vec<Place> {
 /// What is pinned. None of the folders is asked whether it is there.
 #[must_use]
 pub fn load(usual: &[Place]) -> Vec<Place> {
-  match state::file(FILE).map(std::fs::read_to_string) {
+  match settings::path(FILE).map(std::fs::read_to_string) {
     Some(Ok(text)) => parse(&text, usual),
     _ => usual.to_vec(),
   }
@@ -61,7 +61,7 @@ fn write(places: &[Place]) -> io::Result<()> {
     text.push_str(path);
     text.push('\n');
   }
-  state::write(FILE, &text)
+  settings::write(FILE, &text)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

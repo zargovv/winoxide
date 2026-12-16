@@ -30,6 +30,7 @@ const ICONS: lithe::assets::Files = lithe::embed!(
   "close.svg",
   "program.svg",
   "newwindow.svg",
+  "restart.svg",
 );
 
 /// The jobs of a process that isn't Winoxide itself.
@@ -53,6 +54,9 @@ fn main() -> ExitCode {
     return code;
   }
   let wish = Wish::of(&args);
+  if let Wish::After(process) = wish {
+    sys::wait_for(process);
+  }
   let (tx, events) = async_channel::unbounded();
   let again = tx.clone();
   let only = sys::claim_single_run(wish.args().as_deref(), move |args| {
@@ -70,7 +74,7 @@ fn main() -> ExitCode {
       let tray = Tray::start("Winoxide", "Winoxide", move |e| {
         let _ = tx.send_blocking(Event::Tray(e));
       });
-      let shell = cx.new(|_| Shell::new(tray));
+      let shell = cx.new(|cx| Shell::new(tray, cx));
       if let Ok(script) = std::env::var("WINOXIDE_DEMO") {
         lithe::script::run(shell.downgrade(), &script, cx, Shell::demo);
       }
@@ -79,7 +83,7 @@ fn main() -> ExitCode {
       cx.spawn(async move |cx| {
         match wish {
           Wish::Open(..) => shell.update(cx, |s, cx| s.heard(Event::Wish(wish), cx)),
-          Wish::Quiet => {}
+          Wish::Quiet | Wish::After(_) => {}
           Wish::Menu | Wish::Again => {
             // Not before the icon is there.
             cx.background_executor().timer(Duration::from_secs(1)).await;

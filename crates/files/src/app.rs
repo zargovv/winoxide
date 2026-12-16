@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use async_channel::{Receiver, Sender};
+use async_channel::Receiver;
 use files_core::folder::{self, News};
 use files_core::helper::{Helpers, Running};
 use files_core::job::{Job, Word};
@@ -24,7 +24,7 @@ use gpui::{
 };
 use lithe::{Anchors, Host, Motion, Pointer, Scrollbars, TextField, TextFieldEvent};
 use look::{FONT, Menus, Pressed, Theme, Wave};
-use plugin::Ask;
+use plugin::More;
 
 use crate::drag::{Aim, describe, title};
 use crate::list::ROW;
@@ -139,7 +139,7 @@ pub struct Explorer {
   pub pictures: Pictures,
 
   /// Asks for another window.
-  more: Sender<Ask>,
+  more: More,
   helpers: Helpers,
   pub jobs: Vec<Under>,
   next_job: u64,
@@ -189,7 +189,7 @@ impl Host for Explorer {
 impl Explorer {
   pub fn new(
     start: Option<PathBuf>,
-    more: Sender<Ask>,
+    more: More,
     began: Instant,
     window: &mut Window,
     cx: &mut Context<Self>,
@@ -207,7 +207,7 @@ impl Explorer {
       }),
       cx.observe_window_activation(window, |_, window, cx| {
         if window.is_window_active() {
-          Self::take_hidden(cx);
+          Self::look_for_hidden(cx);
         }
       }),
       cx.observe_window_appearance(window, |this, window, cx| {
@@ -531,19 +531,21 @@ impl Explorer {
   }
 
   /// Another window may have shown or hidden them meanwhile.
-  fn take_hidden(cx: &mut Context<Self>) {
+  fn look_for_hidden(cx: &mut Context<Self>) {
     let now = cx.background_spawn(async { state::hidden_shown() });
     cx.spawn(async move |this, cx| {
       let now = now.await;
-      let _ = this.update(cx, |this, cx| {
-        if this.hidden != now {
-          this.hidden = now;
-          this.refilter();
-          cx.notify();
-        }
-      });
+      let _ = this.update(cx, |this, cx| this.take_hidden(now, cx));
     })
     .detach();
+  }
+
+  pub fn take_hidden(&mut self, now: bool, cx: &mut Context<Self>) {
+    if self.hidden != now {
+      self.hidden = now;
+      self.refilter();
+      cx.notify();
+    }
   }
 
   pub fn refilter(&mut self) {
@@ -876,11 +878,7 @@ impl Explorer {
 
   /// Another window, at this folder.
   pub fn new_window(&self, at: &Path) {
-    // Heard by the thread we are on: it is there.
-    let _ = self.more.try_send(Ask {
-      at: Some(at.to_path_buf()),
-      another: true,
-    });
+    self.more.window(at.to_path_buf());
   }
 
   fn control_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
