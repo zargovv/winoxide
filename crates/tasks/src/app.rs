@@ -1,7 +1,10 @@
 //! The window's state: what the workers sent, what is selected, and what
 //! the user asked for. Nothing here waits for the system.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,6 +24,7 @@ use tasks_core::{Counters, Machine, ProcId, Service, Snapshot, Update, sys};
 
 use crate::menu::Do;
 use crate::processes::ROW;
+use crate::split::Flow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -82,13 +86,21 @@ impl Fold {
 }
 
 /// What the Performance page can show.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Resource {
   Cpu,
   Memory,
   Disk(String),
   Net(String),
   Gpu(String),
+}
+
+impl Resource {
+  pub fn id(&self) -> u64 {
+    let mut h = DefaultHasher::new();
+    self.hash(&mut h);
+    h.finish()
+  }
 }
 
 pub struct Notice {
@@ -179,6 +191,11 @@ pub struct Tasks {
 
   pub resource: Resource,
   pub each_core: bool,
+  pub flow: Flow,
+  /// The place in the list of the resource last drawn.
+  pub was: usize,
+  /// How tall the figures of the chosen resource are.
+  pub facts_tall: Rc<Cell<f32>>,
   /// A frame of the running graphs is on its way.
   pub running: Option<Task<()>>,
   /// Services being started or stopped.
@@ -289,6 +306,9 @@ impl Tasks {
       slide: began,
       resource: Resource::Cpu,
       each_core: false,
+      flow: Flow::default(),
+      was: 0,
+      facts_tall: Rc::default(),
       running: None,
       working: HashSet::new(),
       list: ScrollHandle::new(),
@@ -868,8 +888,8 @@ impl Tasks {
         self.each_core = !self.each_core;
         cx.notify();
       }
-      "memory" => {
-        self.resource = Resource::Memory;
+      "resource" => {
+        self.resource = self.resource_at(arg.parse().unwrap_or(0));
         cx.notify();
       }
       "scroll" => self.bars.fling("processes", arg.parse().unwrap_or(400.0)),

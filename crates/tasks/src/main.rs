@@ -12,6 +12,7 @@ mod lists;
 mod menu;
 mod performance;
 mod processes;
+mod split;
 
 use std::process::ExitCode;
 

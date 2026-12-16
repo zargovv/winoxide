@@ -45,6 +45,9 @@ pub enum Mark {
   Picture(Arc<RenderImage>),
 }
 
+/// Its mark starts near where the words above do, which shows it as theirs.
+const UNDER: f32 = 18.0;
+
 #[derive(Clone)]
 pub struct MenuItem<A> {
   pub mark: Mark,
@@ -55,6 +58,8 @@ pub struct MenuItem<A> {
   pub enabled: bool,
   /// Starts a new group.
   pub apart: bool,
+  /// How far it is set in, as it belongs to the row above.
+  pub inset: f32,
   pub act: Option<A>,
   pub more: Vec<MenuItem<A>>,
 }
@@ -79,6 +84,7 @@ impl<A> MenuItem<A> {
       danger: false,
       enabled: true,
       apart: false,
+      inset: 0.0,
       act: None,
       more,
     }
@@ -88,6 +94,15 @@ impl<A> MenuItem<A> {
   pub fn apart(self) -> Self {
     Self {
       apart: true,
+      ..self
+    }
+  }
+
+  /// A lesser way of what the row above does.
+  #[must_use]
+  pub fn under(self) -> Self {
+    Self {
+      inset: UNDER,
       ..self
     }
   }
@@ -1116,6 +1131,7 @@ fn row<V: MenuHost>(
         div()
           .w_full()
           .min_w_0()
+          .pl(px(item.inset))
           .flex()
           .items_center()
           .gap(px(12.))

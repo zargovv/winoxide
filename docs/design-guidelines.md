@@ -55,6 +55,12 @@ field, in the title bar, searching the current page.
 - Rows are keyed by process identity (id + start time), never position.
 - A sentence beats a chart: the sidebar names what is busiest right now.
 - Red is for ending things only.
+- **There is one large graph**, and it is never replaced. Choosing another
+  resource lets its curve flow into that one's, while the words around it swap
+  toward the side the new card is on. "Each processor" parts it: the parts are
+  pieces of the same picture, edge to edge, and each draws the curve together
+  into its own as the gaps open, from the top left on. "Overall" is the way
+  back, last out first in. Any of it can turn around half way.
 - Everything has a menu: processes, the list and its heads, services, startup
   apps, resources. Copy and Look up are in every line's strip, at its end.
 - Ending a Windows process asks once more, in the same button.
@@ -113,4 +119,5 @@ The sidebar holds the places the user pinned, then the drives.
 
 **Structure:** one menu, the same as the apps' own, at the pointer. The apps come
 first with their own icons, then what is set once, then Quit. No window, no
-settings page. An app is added here only if it is one of ours.
+settings page. An app is added here only if it is one of ours. What is a lesser
+way of the row above (a new Explorer window) is set in under it.

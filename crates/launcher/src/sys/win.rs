@@ -30,8 +30,14 @@ const NAME: PCWSTR = w!("Winoxide");
 /// Whether this is the only run. If not, the other one is told, and it calls
 /// its `again`.
 pub fn claim_single_run(again: impl Fn() + Send + 'static) -> bool {
+  // A scripted run is apart from the one in use.
+  let name = if std::env::var_os("LAUNCHER_DEMO").is_some() {
+    w!(r"Local\winoxide-launcher-demo")
+  } else {
+    w!(r"Local\winoxide-launcher")
+  };
   // SAFETY: the event is deliberately kept for the life of the process.
-  let event = unsafe { CreateEventW(None, false, false, w!(r"Local\winoxide-launcher")) };
+  let event = unsafe { CreateEventW(None, false, false, name) };
   // SAFETY: reads what the call above left.
   let taken = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
   let Ok(event) = event else {

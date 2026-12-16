@@ -30,44 +30,45 @@ fn lines(bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
   }
 }
 
-/// `points` are (x, y) shares of the box, y from its bottom. Fills its parent.
+/// Draws a graph in `b`. `points` are (x, y) shares of it, y from its bottom.
+pub fn draw(b: Bounds<Pixels>, points: &[(f32, f32)], style: GraphStyle, window: &mut Window) {
+  lines(b, style.grid, window);
+  let at = |(x, y): (f32, f32)| -> Point<Pixels> {
+    point(
+      b.origin.x + b.size.width * x,
+      b.origin.y + (b.size.height - px(style.width)) * (1.0 - y) + px(style.width / 2.0),
+    )
+  };
+  let [first, rest @ .., last] = points else {
+    return;
+  };
+  let bottom = b.bottom();
+  let mut area = PathBuilder::fill();
+  area.move_to(point(at(*first).x, bottom));
+  for p in points {
+    area.line_to(at(*p));
+  }
+  area.line_to(point(at(*last).x, bottom));
+  area.close();
+  if let Ok(path) = area.build() {
+    window.paint_path(path, style.area);
+  }
+  let mut line = PathBuilder::stroke(px(style.width));
+  line.move_to(at(*first));
+  for p in rest {
+    line.line_to(at(*p));
+  }
+  line.line_to(at(*last));
+  if let Ok(path) = line.build() {
+    window.paint_path(path, style.line);
+  }
+}
+
+/// A graph that fills its parent.
 pub fn graph(points: Vec<(f32, f32)>, style: GraphStyle) -> impl IntoElement {
   canvas(
     |_, _, _| {},
-    move |b, (), window, _| {
-      lines(b, style.grid, window);
-      let at = |(x, y): (f32, f32)| -> Point<Pixels> {
-        point(
-          b.origin.x + b.size.width * x,
-          b.origin.y + (b.size.height - px(style.width)) * (1.0 - y) + px(style.width / 2.0),
-        )
-      };
-      let (Some(first), Some(last)) = (points.first(), points.last()) else {
-        return;
-      };
-      if points.len() < 2 {
-        return;
-      }
-      let bottom = b.bottom();
-      let mut area = PathBuilder::fill();
-      area.move_to(point(at(*first).x, bottom));
-      for p in &points {
-        area.line_to(at(*p));
-      }
-      area.line_to(point(at(*last).x, bottom));
-      area.close();
-      if let Ok(path) = area.build() {
-        window.paint_path(path, style.area);
-      }
-      let mut line = PathBuilder::stroke(px(style.width));
-      line.move_to(at(*first));
-      for p in points.iter().skip(1) {
-        line.line_to(at(*p));
-      }
-      if let Ok(path) = line.build() {
-        window.paint_path(path, style.line);
-      }
-    },
+    move |b, (), window, _| draw(b, &points, style, window),
   )
   .size_full()
 }

@@ -194,11 +194,7 @@ fn contents(found: Vec<Found>, startup: bool) -> Contents<Do> {
     });
     // The Task Manager has one window only.
     if f.open && f.app == App::Explorer {
-      rows.push(MenuItem::new(
-        "window",
-        "New Explorer window",
-        Do::Another(f.app),
-      ));
+      rows.push(MenuItem::new("window", "New Explorer window", Do::Another(f.app)).under());
     }
   }
   rows.push(startup_row(startup));
