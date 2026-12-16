@@ -168,6 +168,9 @@ the space.
   them is smaller.
 - A menu or the tray's popup comes out from beside its icon. The icon stays
   where it is, lit for as long as it is open.
+- An icon dips when its window is minimized and hops when it comes back.
+- The bar changes its shape in steps that have a reason: down to the edge, then
+  along it. What the user aims at stays where it is, as far as it can.
 - What can be moved is dragged: apps among their kind, tray icons between the bar
   and their popup. The others make room at once.
 - It steps aside by itself only when a window lies over it, and altogether only

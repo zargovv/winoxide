@@ -65,8 +65,11 @@ Setting **When a window is maximized**:
 - **Keep its space.** The strip is reserved the official way (`ABM_NEW`,
   `ABM_SETPOS`). What to do with the sides: the date and tray on the right, what
   is playing or copying on the left.
-- **Stretch.** The bar grows to the full width and loses its corners while a
-  window is maximized, and floats again after.
+- **Stretch.** While a window is maximized, the bar settles: down onto the
+  screen's edge, and from there its ground flows out along it. It keeps its
+  corners; they go off the screen. What is on a parted bar doesn't move at all;
+  in one piece, the apps and the tray go to where they are when it is parted.
+  It is slow and doesn't swing past the sides: nothing on the screen is wider.
 
 The reserved space never changes while the bar moves: every change makes
 Windows resize all maximized windows. For games and full-screen video the bar
@@ -236,3 +239,29 @@ pressed; lithe's copy no longer does that to a window that isn't to be activated
 To try for real: closing menus by a press outside (a hidden desktop has no
 mouse), passing icons on to Explorer, menus of programs opened from our
 tray, programs that run as administrator, two densities at once.
+
+**Icons swing with their windows.** One that is minimized pushes its icon down,
+one that comes back pushes it up, some 5 px, also if it was done elsewhere than
+on the bar. With several windows each does it. With reduced motion none does.
+
+## For later: previews
+
+As an option, the windows of an app shown small above its icon when the pointer
+rests on it, with the buttons that some programs add there (Spotify's previous,
+play, next). Nothing of it is built, and what follows isn't tried.
+
+- **The pictures:** DWM thumbnails (`DwmRegisterThumbnail`), documented. Windows
+  draws them live into a window of ours; we never get the pixels. So they can't be
+  blurred or rounded by us: what opens has to be designed around that. A
+  minimized window may have none but its last picture.
+- **The buttons:** a program gives them to the taskbar with
+  `ITaskbarList3::ThumbBarAddButtons`, documented for the program's side. How they
+  reach the taskbar isn't documented. To find out first: whether they can be
+  received as the tray icons are, in front of Explorer and passed on to it, and
+  how to get those of programs that were there before us. A press goes back as a
+  documented message (`WM_COMMAND` with `THBN_CLICKED`).
+- **If that is too fragile:** for what plays, Windows has an official way
+  (`GlobalSystemMediaTransportControlsSessionManager`): title, cover, previous,
+  play, next. It would cover players such as Spotify, though not other buttons.
+- It opens as all else on the bar does: out from beside the icon, and from one
+  icon to the next while the pointer goes along.

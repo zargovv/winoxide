@@ -14,7 +14,7 @@ use look::{Contents, MenuHost, MenuItem, Menus, Pressed};
 
 use crate::drag::{Grab, Held, Spots, Track};
 use crate::draw::{Ghost, Tip};
-use crate::model::{Click, Entry, Shown, click, covered, follow};
+use crate::model::{Click, Entry, Seen, Shown, click, covered, follow, swung};
 use crate::notice::Press;
 use crate::plan::PAD;
 use crate::state::{State, When};
@@ -58,6 +58,8 @@ pub struct View {
   pub(crate) menus: Menus<Do>,
   pub(crate) focus: FocusHandle,
   pub(crate) shown: Vec<Shown>,
+  /// The windows as they were last time, to see which went down or came up.
+  seen: Seen,
   /// The pointer is on the bar, or was a moment ago.
   near: bool,
   leaving: Option<Task<()>>,
@@ -166,6 +168,7 @@ impl View {
       menus: Menus::default(),
       focus: cx.focus_handle(),
       shown: Vec::new(),
+      seen: Seen::default(),
       near: false,
       leaving: None,
       out: true,
@@ -190,8 +193,17 @@ impl View {
 
   /// Takes over what there is now.
   fn take(&mut self, cx: &mut Context<Self>) {
-    let now = self.state.read(cx).entries(self.monitor.index);
+    let state = self.state.read(cx);
+    let (now, seen) = (state.entries(self.monitor.index), state.seen.clone());
+    let turned = swung(&self.seen, &seen);
+    self.seen = seen;
     follow(&mut self.shown, now);
+    // Only where the window belongs: elsewhere the icon is just a pin.
+    for (id, app, down) in turned {
+      if self.shown.iter().any(|s| s.entry.here.contains(&id)) {
+        self.push(&app, down);
+      }
+    }
     cx.notify();
   }
 

@@ -139,6 +139,17 @@ pub fn entries(seen: &Seen, pins: &[Pin], order: &Order, screen: Option<usize>) 
   pinned.chain(others).collect()
 }
 
+/// The windows that went down to the bar, or came back up from it, with their
+/// apps. True is down. Those that are new or gone did neither.
+#[must_use]
+pub fn swung(before: &Seen, now: &Seen) -> Vec<(isize, String, bool)> {
+  let turned = now.windows.iter().filter_map(|w| {
+    let was = before.windows.iter().find(|b| b.id == w.id)?;
+    (was.minimized != w.minimized).then(|| (w.id, w.app.clone(), w.minimized))
+  });
+  turned.collect()
+}
+
 /// What a click on an app does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Click {
@@ -328,6 +339,24 @@ mod tests {
     assert_eq!(apps(&all), ["a", "c", "b"]);
     assert!(all[0].front && all[0].elsewhere.is_empty());
     assert_eq!(click(&all[0], &there), Click::Minimize(1));
+  }
+
+  #[test]
+  fn an_icon_swings_with_the_windows_that_went_down_or_came_back() {
+    let down = |id, app| Win {
+      minimized: true,
+      ..win(id, app, 0)
+    };
+    let before = seen(vec![win(1, "a", 0), down(2, "b"), win(3, "c", 0)]);
+    let now = seen(vec![
+      down(1, "a"),
+      win(2, "b", 0),
+      win(3, "c", 0),
+      down(4, "d"),
+    ]);
+    let turned = swung(&before, &now);
+    assert_eq!(turned, [(1, "a".into(), true), (2, "b".into(), false)]);
+    assert_eq!(swung(&now, &now), []);
   }
 
   #[test]

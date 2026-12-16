@@ -25,6 +25,14 @@ use crate::plan::{BUTTON, HEIGHT, MARGIN, PAD, Plan, REACH, STEP, Shape, plan, r
 use crate::state::{ICON, MARK, When};
 use crate::sys::{self, Net, Panel};
 
+/// How the bar settles on the edge. It is the widest thing on the screen, so
+/// it is slow, and it comes to a stop at the sides without swinging past them.
+const SETTLE: SpringCfg = SpringCfg::new(0.55, 1.0);
+/// How an icon swings after its window went down to it or came up from it,
+/// and how hard it is pushed, in px a second: some 5 px far.
+const SWING: SpringCfg = SpringCfg::new(0.36, 0.48);
+const SWINGS: &str = ".swing";
+const PUSH: f32 = 175.0;
 /// How long the pointer rests on something before that is named, and how
 /// long the name stays after it: long enough to get to the next one.
 const REST: f32 = 0.35;
@@ -241,10 +249,13 @@ impl View {
     let scale = self.monitor.scale;
     let picture = self.state.read(cx).known.get(&entry.app);
     let picture = picture.and_then(|k| k.icon.at(ICON, scale));
+    // Down with a window that is minimized, up with one that comes back.
+    let swing = self.m.px(name.join(SWINGS), 0.0, SWING);
     let picture = div().size(px(ICON)).child(picture.map_or_else(
       || icon("program", ICON, t.dim).into_any_element(),
       |i| img(i).size(px(ICON)).into_any_element(),
     ));
+    let picture = layer(picture).offset(0.0, swing).scale(1.0 - swing * 0.008);
     let raised = self.lift(&key);
     let light = t.row.opacity((hover * 0.8 + front * 0.6).clamp(0.0, 1.0));
     let light = mix(light, t.selected, wants);
@@ -849,10 +860,19 @@ impl View {
     Some((el.into_any_element(), at.dilate(px(10.))))
   }
 
+  /// Pushes an app's icon: down, or up.
+  pub(crate) fn push(&mut self, app: &str, down: bool) {
+    if self.m.reduced() {
+      return;
+    }
+    let key = Key::new(&Held::App(app.into()).key()).join(SWINGS);
+    self.m.kick(key, if down { PUSH } else { -PUSH });
+  }
+
   fn shape(&mut self, (tuck, stretch): (bool, bool), apart: bool) -> Shape {
     Shape {
       apart: self.m.spring("apart", on(apart), SpringCfg::MORPH),
-      stretched: self.m.spring("stretched", on(stretch), SpringCfg::DEFAULT),
+      stretched: self.m.spring("stretched", on(stretch), SETTLE),
       tucked: self.m.spring("tucked", on(tuck), SpringCfg::DEFAULT),
     }
   }
@@ -967,13 +987,14 @@ impl Render for View {
         .into_any_element()
     };
     let mut parts: Vec<AnyElement> = Vec::new();
-    if p.joined < 1.0 {
-      parts.push(solid(p.tray, (1.0 - p.joined) * (1.0 - gone)));
+    // First the tray's: the other flows over it, and then it isn't needed.
+    if p.own > 0.0 {
+      parts.push(solid(p.tray, p.own * (1.0 - gone)));
     }
     if gone < 1.0 {
       parts.push(solid(p.main, 1.0 - gone));
     }
-    let line = p.joined * (1.0 - shape.stretched.clamp(0.0, 1.0)) * p.there;
+    let line = p.line * p.there;
     if line > 0.01 {
       let at = Bounds::new(
         point(p.tray.left() - px(5.), p.main.top() + px(14.)),

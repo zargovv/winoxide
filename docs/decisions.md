@@ -146,3 +146,8 @@ still hold us.
     another program, or the bar, which never takes the focus. While a menu is
     open, Windows gives us a copy of the mouse's input (raw input); no hook,
     nothing is held up, and no keys.
+38. **The bar settles instead of being pulled wide.** Stretched as one
+    rectangle it slid all its icons over the screen, and its corners went square
+    on the way. Now it goes down to the edge and only its ground flows out.
+39. **An icon shows what its window did**: down when it is minimized, up when it
+    comes back. One push on a spring, so it can be turned around at any time.
