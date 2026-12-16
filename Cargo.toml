@@ -50,6 +50,9 @@ codegen-backend = "llvm"
 [profile.dev.package.look]
 codegen-backend = "llvm"
 
+[profile.dev.package.launcher]
+codegen-backend = "llvm"
+
 [profile.dev.package.lithe]
 codegen-backend = "llvm"
 

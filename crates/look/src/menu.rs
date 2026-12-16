@@ -263,6 +263,14 @@ impl<A: Clone> Menus<A> {
       .any(|p| p.open && p.full.contains(&at))
   }
 
+  /// What of the menus is on screen now, those folding away too. Empty once
+  /// all of it is gone.
+  #[must_use]
+  pub fn visible(&self) -> Vec<Bounds<Pixels>> {
+    let panels = self.shown.iter().flat_map(|s| &s.panels);
+    panels.map(|p| p.now).collect()
+  }
+
   /// Adds rows at the end away from the pointer, so that those already there
   /// stay where they are.
   pub fn add(&mut self, mut rows: Vec<MenuItem<A>>) {

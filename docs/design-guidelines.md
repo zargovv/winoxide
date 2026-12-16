@@ -104,3 +104,13 @@ The sidebar holds the places the user pinned, then the drives.
   is always in view, and `+` never leaves.
 - Delete means the Recycle Bin. There is no permanent delete.
 - What we don't do yet is one click away in Windows Explorer.
+
+## Launcher
+
+**What it is for:** open the Explorer or the Task Manager from anywhere.
+
+**Signature:** the tray, with one tile on its way out.
+
+**Structure:** one menu, the same as the apps' own, at the pointer. The apps come
+first with their own icons, then what is set once, then Quit. No window, no
+settings page. An app is added here only if it is one of ours.

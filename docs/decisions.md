@@ -64,3 +64,18 @@ Acceptance test (`examples/stuck.rs`): a drop target that sleeps in
 Known gap: taking the list of paths when files are dragged *in* is done by
 gpui on the window's thread, so a source that hangs at that moment could
 still hold us.
+
+## Launcher
+
+14. **The apps are found beside it**, by name, in the folder
+    `install-windows.sh` fills. Nothing is registered or searched for.
+15. **A window only while the menu is open**, as large as the menu can need and
+    not the whole monitor. Closed, the launcher is an icon and a thread that
+    waits: no timers, no drawing, about 60 MB.
+16. **An open app is told by its window's title and its program**, as any web
+    page can have the title. It is brought forward with calls that don't wait
+    for it, off the window's thread.
+17. **One run.** A second start signals the first, which opens its menu.
+18. **Start with Windows is the user's to turn on**: one value in their own
+    `Run` key, `Winoxide`, gone when it is turned off. Turned off in Windows'
+    Settings instead, the menu shows it as off.
