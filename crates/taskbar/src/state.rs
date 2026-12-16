@@ -1,0 +1,750 @@
+//! What all bars share: the windows there are, the pins, the icons, the
+//! clock. Each screen's bar only draws it.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_channel::Sender as Events;
+use gpui::{
+  AppContext as _, Bounds, Context, Point, RenderImage, SharedString, Task,
+  WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px,
+  size,
+};
+use lithe::platform::desktop::{self, Monitor};
+use plugin::Home;
+
+use crate::Choices;
+use crate::bar::View;
+use crate::mica::material;
+use crate::model::{Entry, Order, Pin, Seen, arrange, entries, read_pins, write_pins};
+use crate::notice::{Notice, Places, Press};
+use crate::plan::{HEIGHT, MARGIN};
+use crate::sys::{self, Aside, Event, Net, Network, Now, Sound, Tray, Volume};
+
+const PINS: &str = "taskbar-pins.txt";
+const PLACES: &str = "taskbar-tray.txt";
+/// Our own apps, as their windows call themselves, and as Winoxide does.
+pub const OURS: [(&str, &str, &str, u16); 2] = [
+  ("Winoxide.Explorer", "explorer", "Explorer", 2),
+  ("Winoxide.TaskManager", "tasks", "Task Manager", 3),
+];
+/// How tall a bar's window is: room for its menus.
+const TALL: f32 = 560.0;
+/// How large the icons are on the bar, and our own on its button.
+pub const ICON: f32 = 24.0;
+pub const MARK: f32 = 20.0;
+/// Settings change several at a time.
+const CHANGED: Duration = Duration::from_millis(400);
+/// Monitors that change do so several times in a row.
+const SETTLED: Duration = Duration::from_millis(800);
+
+/// What becomes of the bar when a window is maximized.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum When {
+  #[default]
+  Tuck,
+  Keep,
+  Stretch,
+}
+
+impl When {
+  pub const ALL: [Self; 3] = [Self::Tuck, Self::Keep, Self::Stretch];
+
+  pub fn at(at: usize) -> Self {
+    Self::ALL.get(at).copied().unwrap_or_default()
+  }
+
+  pub fn id(self) -> &'static str {
+    match self {
+      Self::Tuck => "tuck",
+      Self::Keep => "keep",
+      Self::Stretch => "stretch",
+    }
+  }
+
+  pub fn label(self) -> &'static str {
+    match self {
+      Self::Tuck => "Tuck the taskbar away",
+      Self::Keep => "Keep its space free",
+      Self::Stretch => "Stretch it to the full width",
+    }
+  }
+}
+
+/// A picture for each density there is, by its side in pixels: drawn at just
+/// that size, it is as sharp as it was made.
+#[derive(Clone, Default)]
+pub struct Pictures(Vec<(u32, Arc<RenderImage>)>);
+
+impl Pictures {
+  fn of(icons: Vec<icons::Icon>) -> Self {
+    let each = icons.into_iter();
+    Self(
+      each
+        .filter_map(|i| Some((i.side, look::picture(i)?)))
+        .collect(),
+    )
+  }
+
+  #[must_use]
+  pub fn at(&self, logical: f32, scale: f32) -> Option<Arc<RenderImage>> {
+    let side = (logical * scale).round() as u32;
+    let closest = self.0.iter().min_by_key(|(s, _)| s.abs_diff(side));
+    closest.map(|(_, p)| p.clone())
+  }
+}
+
+/// What an app looks like.
+#[derive(Clone, Default)]
+pub struct Known {
+  pub icon: Pictures,
+  pub name: SharedString,
+}
+
+/// The material of one screen, for dark and for light.
+pub type Material = [Arc<RenderImage>; 2];
+
+/// What is looked up: an app, its program, and how large its icon is to be.
+type Asked = (String, String, Vec<u32>);
+
+/// What is left to be put back once the bars are gone.
+pub struct Rest(Option<Tray>, Option<Aside>, Option<Network>);
+
+impl Rest {
+  /// Waits for other programs: not on a window's thread.
+  pub fn end(self) {
+    let Self(tray, aside, network) = self;
+    drop(network);
+    drop(tray);
+    if let Some(aside) = aside {
+      aside.end();
+    }
+  }
+}
+
+pub struct State {
+  pub home: Arc<dyn Home>,
+  aside: Option<Aside>,
+  pub sound: Option<Sound>,
+  pub seen: Seen,
+  order: Order,
+  pub pins: Vec<Pin>,
+  pub known: HashMap<String, Known>,
+  /// Our own icon.
+  pub mark: Pictures,
+  asked: async_channel::Sender<Asked>,
+  /// The sides icons are needed in.
+  sides: Vec<u32>,
+  events: Events<Event>,
+  tray: Option<Tray>,
+  /// Other programs' icons are to be shown here, and Windows' bar is aside.
+  wanted: (bool, bool),
+  pub notices: Vec<Notice>,
+  pub places: Places,
+  pub pictures: HashMap<u64, (Arc<icons::Icon>, Arc<RenderImage>)>,
+  network: Option<Network>,
+  pub net: Net,
+  /// By the index of its screen.
+  pub materials: Vec<Material>,
+  /// The wallpaper these were made from.
+  paper: Option<SystemTime>,
+  painting: Task<()>,
+  pub now: Now,
+  pub volume: Option<Volume>,
+  pub apart: bool,
+  pub when: When,
+  /// Each bar shows the windows of all screens.
+  all: bool,
+  /// Windows' own bar is out.
+  pub lent: bool,
+  pub bars: Vec<(Monitor, WindowHandle<View>, isize)>,
+  /// Bars being made, for the latest set of screens.
+  opening: Task<()>,
+  _clock: Task<()>,
+  _learning: Task<()>,
+}
+
+impl State {
+  pub fn new(
+    home: Arc<dyn Home>,
+    aside: Aside,
+    events: Events<Event>,
+    Choices {
+      apart,
+      when,
+      icons,
+      all,
+    }: Choices,
+    cx: &mut Context<Self>,
+  ) -> Self {
+    let pins = settings::path(PINS).and_then(|f| std::fs::read_to_string(f).ok());
+    let pins = pins.map_or_else(
+      || {
+        let ours = OURS.map(|(app, ..)| Pin {
+          app: app.into(),
+          program: String::new(),
+        });
+        ours.into()
+      },
+      |text| read_pins(&text),
+    );
+    let places = settings::path(PLACES).and_then(|f| std::fs::read_to_string(f).ok());
+    let sound = Sound::start(events.clone());
+    if let Err(e) = &sound {
+      eprintln!("taskbar: no volume: {e}");
+    }
+    let (asked, learning) = Self::learning(cx);
+    let mut state = Self {
+      home,
+      aside: Some(aside),
+      sound: sound.ok(),
+      seen: Seen::default(),
+      order: Order::default(),
+      pins,
+      known: HashMap::new(),
+      mark: Pictures::of(
+        sides(MARK)
+          .iter()
+          .filter_map(|side| icons::ours_at(1, *side))
+          .collect(),
+      ),
+      asked,
+      sides: sides(ICON),
+      network: Some(Network::start(events.clone())),
+      events,
+      tray: None,
+      wanted: (icons, false),
+      notices: Vec::new(),
+      places: places.map(|t| Places::of(&t)).unwrap_or_default(),
+      pictures: HashMap::new(),
+      net: Net::default(),
+      materials: Vec::new(),
+      paper: None,
+      painting: Task::ready(()),
+      now: sys::now(),
+      volume: None,
+      apart,
+      when,
+      all,
+      lent: false,
+      bars: Vec::new(),
+      opening: Self::open(Duration::ZERO, cx),
+      _clock: Self::clock(cx),
+      _learning: learning,
+    };
+    state.learn();
+    state.paint(Duration::ZERO, cx);
+    state
+  }
+
+  /// The clock moves with the minute, and nothing in between.
+  fn clock(cx: &mut Context<Self>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+      loop {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let into = now.map_or(0, |n| n.as_millis() % 60_000);
+        let left = Duration::from_millis(60_050 - into as u64);
+        cx.background_executor().timer(left).await;
+        if this.update(cx, Self::tick).is_err() {
+          return;
+        }
+      }
+    })
+  }
+
+  fn tick(&mut self, cx: &mut Context<Self>) {
+    let now = sys::now();
+    if now != self.now {
+      self.now = now;
+      cx.notify();
+    }
+    // A slide show of wallpapers says nothing.
+    if sys::papered() != self.paper {
+      self.paint(Duration::ZERO, cx);
+    }
+  }
+
+  /// Makes the bars' material anew, from what the wallpaper is now.
+  fn paint(&mut self, after: Duration, cx: &mut Context<Self>) {
+    self.paper = sys::papered();
+    self.painting = cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(after).await;
+      let (tell, made) = async_channel::bounded(1);
+      let thread = std::thread::Builder::new().name("taskbar-paper".into());
+      let began = thread.spawn(move || {
+        let screens = desktop::monitors();
+        let rects: Vec<Bounds<f32>> = screens.iter().map(|m| m.rect).collect();
+        let all = sys::around(&rects);
+        let made: Vec<_> = screens
+          .iter()
+          .filter_map(|m| {
+            let paper = sys::paper(m.rect, all)?;
+            Some([true, false].map(|dark| material(&paper, m.rect, m.scale, dark)))
+          })
+          .collect();
+        let _ = tell.send_blocking(made);
+      });
+      if began.is_err() {
+        return;
+      }
+      let Ok(made) = made.recv().await else { return };
+      let pictures = made.into_iter().filter_map(|both| {
+        let [dark, light] = both.map(|(w, h, bgra)| look::painted(w, h, bgra));
+        Some([dark?, light?])
+      });
+      let pictures: Vec<Material> = pictures.collect();
+      this
+        .update(cx, |s, cx| {
+          for old in std::mem::replace(&mut s.materials, pictures) {
+            for picture in old {
+              cx.drop_image(picture, None);
+            }
+          }
+          cx.notify();
+        })
+        .ok();
+    });
+  }
+
+  /// Other programs' icons, as they are now.
+  fn noticed(&mut self, now: Vec<Notice>, cx: &mut Context<Self>) {
+    let mut old = std::mem::take(&mut self.pictures);
+    for n in &now {
+      let Some(icon) = &n.icon else { continue };
+      let same = old.remove(&n.id);
+      let same = same.filter(|(was, picture)| {
+        let same = Arc::ptr_eq(was, icon);
+        if !same {
+          cx.drop_image(picture.clone(), None);
+        }
+        same
+      });
+      let picture = same
+        .map(|(_, p)| p)
+        .or_else(|| look::picture((**icon).clone()));
+      if let Some(picture) = picture {
+        self.pictures.insert(n.id, (icon.clone(), picture));
+      }
+    }
+    for (_, picture) in old.into_values() {
+      cx.drop_image(picture, None);
+    }
+    self.places.note(&now);
+    self.notices = now;
+  }
+
+  /// Shows other programs' icons here, or leaves them to Windows.
+  pub fn take_icons(&mut self, here: bool, cx: &mut Context<Self>) {
+    self.wanted.0 = here;
+    self.tend(cx);
+    cx.notify();
+  }
+
+  fn tend(&mut self, cx: &mut Context<Self>) {
+    let on = self.wanted == (true, true);
+    if on && self.tray.is_none() {
+      match Tray::start(self.events.clone()) {
+        Ok(tray) => {
+          sys::watch_tray(Some(tray.nudge()));
+          self.tray = Some(tray);
+        }
+        Err(e) => self.home.say("No icons of other programs", &e.to_string()),
+      }
+    } else if !on && let Some(tray) = self.tray.take() {
+      sys::watch_tray(None);
+      self.noticed(Vec::new(), cx);
+      cx.background_spawn(async move { drop(tray) }).detach();
+    }
+  }
+
+  /// Whether other programs' icons are shown here.
+  #[must_use]
+  pub fn has_tray(&self) -> bool {
+    self.tray.is_some()
+  }
+
+  /// The icons on the bar, and those in the popup.
+  #[must_use]
+  pub fn icons(&self) -> (Vec<Notice>, Vec<Notice>) {
+    self.places.sorted(&self.notices)
+  }
+
+  pub fn press(&self, id: u64, press: Press, place: Bounds<f32>) {
+    let Some(tray) = &self.tray else { return };
+    let at = desktop::cursor().unwrap_or(place.origin);
+    if let Err(why) = tray.press(id, press, at, place)
+      && press != Press::Over
+    {
+      self.home.say("This program can't be reached", &why);
+    }
+  }
+
+  /// Puts a tray icon before another, or last, on the bar or in the popup.
+  pub fn place(&mut self, key: &str, on_bar: bool, before: Option<&str>, cx: &mut Context<Self>) {
+    let mut places = self.places.clone();
+    places.put(key, on_bar, before);
+    if places != self.places {
+      self.places = places;
+      cx.notify();
+    }
+  }
+
+  pub fn keep_places(&self, cx: &Context<Self>) {
+    self.keep(PLACES, self.places.text(), cx);
+  }
+
+  pub fn arrange(&mut self, app: &str, before: Option<&str>, cx: &mut Context<Self>) {
+    if arrange(&mut self.pins, &mut self.order, app, before) {
+      cx.notify();
+    }
+  }
+
+  pub fn keep_pins(&self, cx: &Context<Self>) {
+    self.keep(PINS, write_pins(&self.pins), cx);
+  }
+
+  fn keep(&self, file: &'static str, text: String, cx: &Context<Self>) {
+    let home = self.home.clone();
+    cx.background_spawn(async move {
+      if let Err(e) = settings::write(file, &text) {
+        home.say("The order was not remembered", &e.to_string());
+      }
+    })
+    .detach();
+  }
+
+  /// Icons and names are looked up on a thread of their own, which ends when
+  /// nobody can ask it any more.
+  fn learning(cx: &mut Context<Self>) -> (async_channel::Sender<Asked>, Task<()>) {
+    let (asked, todo) = async_channel::unbounded::<Asked>();
+    let (tell, learned) = async_channel::unbounded();
+    let thread = std::thread::Builder::new()
+      .name("taskbar-icons".into())
+      .spawn(move || {
+        icons::prepare();
+        while let Ok((app, program, sides)) = todo.recv_blocking() {
+          let found = look_up(&app, &program, &sides);
+          if tell.send_blocking((app, found)).is_err() {
+            return;
+          }
+        }
+      });
+    if let Err(e) = thread {
+      eprintln!("taskbar: no icons: {e}");
+    }
+    let learning = cx.spawn(async move |this, cx| {
+      while let Ok((app, (icons, name))) = learned.recv().await {
+        let known = Known {
+          icon: Pictures::of(icons),
+          name: name.into(),
+        };
+        let told = this.update(cx, |s, cx| {
+          if let Some(old) = s.known.insert(app, known) {
+            for (_, picture) in old.icon.0 {
+              cx.drop_image(picture, None);
+            }
+          }
+          cx.notify();
+        });
+        if told.is_err() {
+          return;
+        }
+      }
+    });
+    (asked, learning)
+  }
+
+  /// Asks for the look of apps that are new here.
+  fn learn(&mut self) {
+    let pins = self.pins.iter().map(|p| (&p.app, &p.program));
+    let windows = self.seen.windows.iter().map(|w| (&w.app, &w.program));
+    let new: Vec<(String, String)> = pins
+      .chain(windows)
+      .filter(|(app, _)| !self.known.contains_key(*app))
+      .map(|(app, program)| (app.clone(), program.clone()))
+      .collect();
+    for (app, program) in new {
+      if self.known.insert(app.clone(), Known::default()).is_none() {
+        let _ = self.asked.try_send((app, program, self.sides.clone()));
+      }
+    }
+  }
+
+  pub fn heard(&mut self, event: Event, cx: &mut Context<Self>) {
+    match event {
+      Event::Seen(seen) => {
+        self.order.note(&seen);
+        self.seen = seen;
+        self.learn();
+      }
+      Event::Time => return self.tick(cx),
+      Event::Screens => {
+        self.paint(SETTLED, cx);
+        let sides = sides(ICON);
+        if sides != self.sides {
+          self.sides = sides;
+          let all = self.seen.windows.iter().map(|w| (&w.app, &w.program));
+          let all = all.chain(self.pins.iter().map(|p| (&p.app, &p.program)));
+          let all: HashMap<_, _> = all.collect();
+          for (app, program) in all {
+            let asked = (app.clone(), program.clone(), self.sides.clone());
+            let _ = self.asked.try_send(asked);
+          }
+        }
+        self.opening = Self::open(SETTLED, cx);
+        return;
+      }
+      Event::Volume(volume) => self.volume = volume,
+      Event::Lent(lent) => self.lent = lent,
+      Event::Network(net) if net == self.net => return,
+      Event::Network(net) => self.net = net,
+      // What was still under way when it was switched off.
+      Event::Tray(_) if self.tray.is_none() => return,
+      Event::Tray(now) => self.noticed(now, cx),
+      Event::Look => return self.paint(CHANGED, cx),
+      Event::Aside => {
+        self.wanted.1 = true;
+        self.tend(cx);
+      }
+      Event::GaveUp(_) => {}
+    }
+    cx.notify();
+  }
+
+  pub fn choose(&mut self, apart: bool, when: When, cx: &mut Context<Self>) {
+    (self.apart, self.when) = (apart, when);
+    self.reserve();
+    cx.notify();
+  }
+
+  pub fn show_all(&mut self, on: bool, cx: &mut Context<Self>) {
+    self.all = on;
+    cx.notify();
+  }
+
+  #[must_use]
+  pub fn entries(&self, screen: usize) -> Vec<Entry> {
+    let screen = (!self.all).then_some(screen);
+    entries(&self.seen, &self.pins, &self.order, screen)
+  }
+
+  pub fn pin(&mut self, app: &str, on: bool, cx: &mut Context<Self>) {
+    self.pins.retain(|p| p.app != app);
+    if on {
+      let window = self.seen.windows.iter().find(|w| w.app == app);
+      self.pins.push(Pin {
+        app: app.into(),
+        program: window.map(|w| w.program.clone()).unwrap_or_default(),
+      });
+    }
+    self.keep_pins(cx);
+    cx.notify();
+  }
+
+  /// Starts an app, or one more window of it.
+  pub fn launch(&self, app: &str, cx: &Context<Self>) {
+    if let Some((_, id, ..)) = OURS.iter().find(|(ours, ..)| *ours == app) {
+      return self.home.open(id, true);
+    }
+    let pinned = self.pins.iter().find(|p| p.app == app);
+    let running = self.seen.windows.iter().find(|w| w.app == app);
+    let program = running
+      .map(|w| &w.program)
+      .or(pinned.map(|p| &p.program))
+      .cloned()
+      .unwrap_or_default();
+    let name = self.known.get(app).map(|k| k.name.clone());
+    let (app, home) = (app.to_string(), self.home.clone());
+    cx.background_spawn(async move {
+      if let Err(why) = sys::launch(&app, &program) {
+        let name = name.unwrap_or_default();
+        home.say(&format!("{name} did not start"), &why);
+      }
+    })
+    .detach();
+  }
+
+  /// Brings out Windows' own bar, for the icons in its tray.
+  pub fn lend(&self) {
+    if let Some(aside) = &self.aside {
+      aside.lend();
+    }
+  }
+
+  /// All that holds on to Windows is let go of. What is left is to put its
+  /// taskbar back, which may take a moment.
+  pub fn end(&mut self) -> Rest {
+    self.bars.clear();
+    self.opening = Task::ready(());
+    self.sound = None;
+    sys::watch_tray(None);
+    Rest(self.tray.take(), self.aside.take(), self.network.take())
+  }
+
+  /// The space of the bars, where it is to be kept free.
+  fn reserve(&self) {
+    let Some(aside) = &self.aside else { return };
+    let places = self.bars.iter().filter(|_| self.when != When::Tuck);
+    let places = places.map(|(monitor, _, id)| {
+      // Stretched, it lies on the edge.
+      let margin = if self.when == When::Stretch {
+        0.0
+      } else {
+        MARGIN
+      };
+      let (m, tall) = (monitor.rect, (HEIGHT + margin) * monitor.scale);
+      let at = point(m.origin.x, m.bottom() - tall);
+      (*id, Bounds::new(at, size(m.size.width, tall)))
+    });
+    aside.reserve(places.collect());
+  }
+
+  /// A bar for each screen there is, once `after` has passed.
+  fn open(after: Duration, cx: &mut Context<Self>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(after).await;
+      let monitors = desktop::monitors();
+      let old = this.update(cx, |s, _| {
+        let there: Vec<&Monitor> = s.bars.iter().map(|(m, ..)| m).collect();
+        // The space left beside the taskbar changes with it.
+        let same = there.len() == monitors.len()
+          && there
+            .iter()
+            .zip(&monitors)
+            .all(|(a, b)| a.rect == b.rect && (a.scale - b.scale).abs() < 0.001);
+        (!same).then(|| std::mem::take(&mut s.bars))
+      });
+      let Ok(Some(old)) = old else { return };
+      for (_, window, _) in old {
+        window.update(cx, |_, w, _| w.remove_window()).ok();
+      }
+      for monitor in monitors {
+        let (area, strip) = strip(&monitor);
+        let on = monitor.clone();
+        let made = this.update(cx, |_, cx| {
+          let state = cx.entity();
+          let options = options(&on, area, cx);
+          cx.open_window(options, move |window, cx| {
+            cx.new(|cx| View::new(state, on, strip.origin, window, cx))
+          })
+        });
+        let Ok(made) = made else { return };
+        let Ok(window) = made.await else { continue };
+        let Ok(Some(id)) = window.update(cx, |_, w, _| desktop::window_id(w)) else {
+          continue;
+        };
+        // Placed outside any update (`desktop::place_popup`).
+        desktop::place_popup(id, strip);
+        sys::keep_out_of_focus(id);
+        let bars = this.update(cx, |s, _| {
+          s.bars.iter().map(|(.., id)| *id).collect::<Vec<_>>()
+        });
+        sys::under_ours(id, &bars.unwrap_or_default());
+        let kept = this.update(cx, |s, cx| {
+          s.bars.push((monitor, window, id));
+          s.reserve();
+          cx.notify();
+        });
+        if kept.is_err() {
+          return;
+        }
+      }
+    })
+  }
+
+  /// For `TASKBAR_DEMO`, on the main screen: `apart`, `together`, `tuck`, `keep`, `stretch`, `all`, `own`; `click 2`, `menu 2`: the
+  /// third app; `front 2`: as if it was in front; `key down`; `over`: the pointer is there; `out`;
+  /// `name app:…`: the pointer rests on something; `pop`: the tray's popup; `grab app 1`, `grab tray 0`,
+  /// `pull 40,-60`, `drop`; `press 0 right`: a tray icon.
+  pub fn demo(&mut self, step: &str, cx: &mut Context<Self>) {
+    match step {
+      "apart" | "together" => self.choose(step == "apart", self.when, cx),
+      "all" | "own" => self.show_all(step == "all", cx),
+      "tuck" => self.choose(self.apart, When::Tuck, cx),
+      "keep" => self.choose(self.apart, When::Keep, cx),
+      "stretch" => self.choose(self.apart, When::Stretch, cx),
+      _ => {
+        let main = |(m, ..): &&(Monitor, _, _)| m.rect.origin == point(0.0, 0.0);
+        let Some((_, bar, _)) = self.bars.iter().find(main) else {
+          return;
+        };
+        let (bar, step) = (*bar, step.to_string());
+        cx.defer(move |cx| {
+          bar
+            .update(cx, |v, window, cx| v.demo(&step, window, cx))
+            .ok();
+        });
+      }
+    }
+  }
+}
+
+/// The sides something this large has, in pixels, on the screens there are.
+fn sides(logical: f32) -> Vec<u32> {
+  let all = desktop::monitors();
+  let each = all.iter().map(|m| (logical * m.scale).round() as u32);
+  let mut sides: Vec<u32> = each.collect();
+  sides.sort_unstable();
+  sides.dedup();
+  if sides.is_empty() {
+    sides.push(logical as u32);
+  }
+  sides
+}
+
+fn look_up(app: &str, program: &str, sides: &[u32]) -> (Vec<icons::Icon>, String) {
+  if let Some((_, _, name, icon)) = OURS.iter().find(|(ours, ..)| *ours == app) {
+    let icons = sides.iter().filter_map(|side| icons::ours_at(*icon, *side));
+    return (icons.collect(), (*name).into());
+  }
+  // Only apps from the Store have such an id; their programs say nothing.
+  if app.contains('!') {
+    let found = sides.iter().filter_map(|side| icons::of_app(app, *side));
+    let (icons, names): (Vec<_>, Vec<_>) = found.unzip();
+    if let Some(name) = names.into_iter().next() {
+      return (icons.into_iter().flatten().collect(), name);
+    }
+  }
+  let file = program.rsplit('\\').next().unwrap_or_default();
+  let plain = file.rsplit_once('.').map_or(file, |(name, _)| name);
+  (
+    sides
+      .iter()
+      .filter_map(|side| icons::of_program_at(program, *side))
+      .collect(),
+    icons::description(program).unwrap_or_else(|| plain.into()),
+  )
+}
+
+/// The lower end of a monitor: in its own logical pixels, and in physical
+/// ones of the screen.
+fn strip(monitor: &Monitor) -> (Bounds<gpui::Pixels>, Bounds<f32>) {
+  let all = monitor.logical();
+  let tall = TALL.min(f32::from(all.size.height));
+  let top = all.bottom() - px(tall);
+  let area = Bounds::new(point(all.origin.x, top), size(all.size.width, px(tall)));
+  let m = monitor.rect;
+  let tall = (tall * monitor.scale).round();
+  let at: Point<f32> = point(m.origin.x, m.bottom() - tall);
+  (area, Bounds::new(at, size(m.size.width, tall)))
+}
+
+fn options(monitor: &Monitor, area: Bounds<gpui::Pixels>, cx: &gpui::App) -> WindowOptions {
+  WindowOptions {
+    window_bounds: Some(WindowBounds::Windowed(area)),
+    titlebar: None,
+    focus: false,
+    show: false,
+    kind: WindowKind::PopUp,
+    is_movable: false,
+    is_resizable: false,
+    is_minimizable: false,
+    display_id: cx.displays().get(monitor.index).map(|d| d.id()),
+    window_background: WindowBackgroundAppearance::Transparent,
+    app_id: Some("Winoxide.Taskbar".into()),
+    // It never has the focus, and moves at the full rate.
+    inactive_frame_interval: None,
+    ..WindowOptions::default()
+  }
+}

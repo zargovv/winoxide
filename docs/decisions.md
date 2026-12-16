@@ -100,3 +100,49 @@ still hold us.
     without harm to the others, so the menu offers to restart Winoxide. That is
     the user's choice, as it closes the other apps too. The new run waits for
     the old process to be gone (`--after <process>`).
+23. **Shutter has no tray icon, start entry or quit of its own**: they are
+    Winoxide's. It reads the settings of the Shutter that was a program of its
+    own once, and keeps its own in `shutter.json`; the old file isn't changed.
+    If the old program still runs, it says so, as both want the same keys.
+24. **Off means off**: the keyboard hook is gone, and its windows with it.
+25. **Nothing of another program is asked for on shared threads or on a
+    window's.** Parts of windows (UI Automation) are found on a thread of their
+    own, and titles are read without asking the window.
+26. **Pictures show our apps but not our menus.** A popup of Winoxide's is taken
+    off the screen for the moment of a capture.
+27. **One menu.** A plugin has none of its own: it says what it offers
+    (`Control`: with its keys, whether it can be done now, where a group
+    starts), and Winoxide's menu shows it. What needs more than a row is a
+    panel of the plugin's, at the pointer, in the shared look.
+28. **Windows' taskbar is put aside, not turned off**: its own setting
+    (auto-hide) and hidden windows, from outside, no code in Explorer. How it
+    was is on disk before anything changes, and five ways lead back
+    ([taskbar.md](taskbar.md)). If it won't stay away, we give up, not Windows.
+29. **The bar never waits.** What windows there are comes from a thread of its
+    own that Windows calls; nothing is looked up on a timer but the minute.
+    Titles and programs are read without asking the window.
+30. **The bar doesn't take the focus**, except while a menu of its own is open;
+    then it goes back to the window that had it.
+31. **Start, quick settings and notifications are opened by their shortcuts**,
+    sent as keys: there is no other official way.
+32. **Pins of the taskbar are ours** (`taskbar-pins.txt`), as Windows' can't be
+    read officially. Windows' own stay as they are.
+33. **Tray icons are received in front of Explorer, and passed on to it.** There
+    is no official list of them, and the bar without them was not enough. A
+    window of ours, of the class programs look for, takes each message and hands
+    it to Explorer, whose own tray stays complete. So nothing has to be put
+    back: ours gone, programs find Explorer's. It is a setting
+    ([taskbar.md](taskbar.md)).
+34. **The bar's Mica is our own**: Windows gives it to whole windows only. The
+    wallpaper, blurred and brought to one brightness, so that words read on any
+    of them. Without transparency effects it is a plain color.
+35. **At rest the bar lies on whole pixels**, and its pictures are made in the
+    size they are drawn in. Centered, it would lie between two half of the time.
+36. **What a click on the bar opens comes out from beside its icon**, which
+    stays where it is and lit: no menu grows out of something that isn't
+    turning into it (lithe's `Emerge`). So do the tray's popup, Winoxide's menu
+    on the bar, and the "…" of Explorer's path.
+37. **Any press elsewhere closes a menu**, in all of Winoxide: on the desktop,
+    another program, or the bar, which never takes the focus. While a menu is
+    open, Windows gives us a copy of the mouse's input (raw input); no hook,
+    nothing is held up, and no keys.

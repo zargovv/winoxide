@@ -3,12 +3,12 @@
 use std::time::Instant;
 
 use gpui::{
-  AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-  ParentElement as _, Pixels, Point, Render, Styled as _, Subscription, WeakEntity, Window, div,
-  px,
+  AppContext as _, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement,
+  KeyDownEvent, ParentElement as _, Pixels, Point, Render, Styled as _, Subscription, WeakEntity,
+  Window, div, px,
 };
-use lithe::platform::InputRegion;
-use lithe::{Host, Motion, Pointer};
+use lithe::platform::{InputRegion, desktop};
+use lithe::{Host, Line, Motion, Pointer};
 use look::{Contents, FONT, Mark, MenuHost, MenuItem, Menus, Pressed, Theme, picture};
 
 use plugin::{Control, Kind, Value, What};
@@ -40,6 +40,8 @@ pub struct Popup {
   shell: WeakEntity<Shell>,
   /// The menu was shown: once it has folded away, the window goes.
   shown: bool,
+  /// How many panels there were.
+  panels: usize,
   _active: Subscription,
 }
 
@@ -57,6 +59,10 @@ impl MenuHost for Popup {
 
   fn menus(&mut self) -> &mut Menus<Do> {
     &mut self.menus
+  }
+
+  fn turned_away(&mut self, cx: &mut Context<Self>) {
+    self.dismiss(cx);
   }
 
   fn chose(&mut self, act: Do, _: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -96,20 +102,28 @@ impl Popup {
       found: Vec::new(),
       shell,
       shown: false,
+      panels: 0,
       _active: active,
     }
   }
 
-  /// Opens the menu at `at`, in the window.
+  /// Opens the menu at `at`, in the window: at the pointer, or beside
+  /// something there that stays as it is.
   pub fn show(
     &mut self,
-    at: Point<Pixels>,
+    (at, beside): (Point<Pixels>, bool),
     found: Vec<Found>,
     startup: bool,
     cx: &mut Context<Self>,
   ) {
     self.shown = true;
-    self.menus.open(at, contents(&found, startup), 0);
+    let contents = contents(&found, startup);
+    if beside {
+      let there = Bounds::new(at, gpui::Size::default());
+      self.menus.open_beside(there, Line::Center, contents);
+    } else {
+      self.menus.open(at, contents, 0);
+    }
     self.found = found;
     cx.notify();
   }
@@ -268,7 +282,13 @@ fn plugin_row(f: &Found) -> MenuItem<Do> {
     Kind::App if f.at_work => "Running",
     _ => "",
   };
-  let more = f.controls.iter().map(|c| control_row(f.app, c));
+  let more = f.controls.iter().map(|c| {
+    let row = control_row(f.app, c);
+    // Nobody would hear it.
+    let off = f.kind == Kind::Background && !f.at_work && matches!(c.what, What::Act(_));
+    let row = row.hint(c.hint.clone()).enabled(c.enabled && !off);
+    if c.apart { row.apart() } else { row }
+  });
   MenuItem {
     mark,
     ..MenuItem::new("", f.app.label(), act)
@@ -330,6 +350,14 @@ impl Render for Popup {
       self.tell(cx, Shell::folded);
     }
     self.region.set(&visible, px(SHADOW), window, cx);
+    // A bar that was switched on from here, or anything else on top that came
+    // later, would cover the panel that just opened.
+    let before = std::mem::replace(&mut self.panels, visible.len());
+    if visible.len() > before
+      && let Some(id) = desktop::window_id(window)
+    {
+      cx.spawn(async move |_, _| desktop::raise(id)).detach();
+    }
     let root = div()
       .id("popup")
       .relative()
@@ -379,9 +407,10 @@ mod tests {
 
   #[test]
   fn a_new_window_is_offered_only_beside_an_open_explorer() {
-    let both = |open| contents(&App::ALL.map(|a| found(a, open)), false).rows;
+    let apps = [App::Explorer, App::Tasks];
+    let both = |open| contents(&apps.map(|a| found(a, open)), false).rows;
     let (open, another) = (Do::Open, Do::Another(App::Explorer));
-    let [explorer, tasks] = App::ALL.map(open);
+    let [explorer, tasks] = apps.map(open);
     let rest = [Do::Startup(true), Do::Quit];
     assert_eq!(
       acts(&both(false)),
@@ -395,14 +424,15 @@ mod tests {
 
   #[test]
   fn quitting_says_when_it_closes_windows() {
-    let hint = |f: Found| contents(&[f], true).rows.last().map(|r| r.hint);
-    assert_eq!(hint(found(App::Tasks, false)), Some(""));
-    assert_eq!(hint(found(App::Tasks, true)), Some("Closes the apps"));
+    let hint = |f: Found| contents(&[f], true).rows.last().map(|r| r.hint.to_string());
+    assert_eq!(hint(found(App::Tasks, false)), Some(String::new()));
+    let closes = Some("Closes the apps".to_string());
+    assert_eq!(hint(found(App::Tasks, true)), closes);
     let background = Found {
       kind: Kind::Background,
       ..found(App::Tasks, true)
     };
-    assert_eq!(hint(background), Some(""), "it has no windows");
+    assert_eq!(hint(background), Some(String::new()), "it has no windows");
   }
 
   #[test]
@@ -411,19 +441,27 @@ mod tests {
     let row = plugin_row(&Found {
       kind: Kind::Background,
       controls: vec![
-        Control::act("now", "play", "Now"),
+        Control::act("now", "play", "Now").hint("Ctrl+N".into()),
+        Control::act("again", "play", "Again").enabled(false),
         Control::switch("loud", "Loud", true),
         Control::choice("keep", "Keep", &["Forever", "A week"], 1),
       ],
       ..found(App::Tasks, true)
     });
+    let resting = plugin_row(&Found {
+      kind: Kind::Background,
+      controls: vec![Control::act("now", "play", "Now")],
+      ..found(App::Tasks, false)
+    });
+    assert!(!resting.more[0].enabled, "nobody would hear it");
     let off = Do::Change(Change::Switch(App::Tasks, false));
     assert_eq!(row.act, Some(off), "its own row turns it off");
     assert_eq!(
       acts(&row.more),
       [set("now", Value::Done), set("loud", Value::On(false))]
     );
-    let choice = &row.more[2].more;
+    assert_eq!(row.more[0].hint, "Ctrl+N");
+    let choice = &row.more[3].more;
     assert_eq!(
       acts(choice),
       [set("keep", Value::At(0)), set("keep", Value::At(1))]

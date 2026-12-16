@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use gpui::{AnyWindowHandle, Task};
 
 pub use control::{Control, Value, What};
-pub use door::{Ask, Door, Link};
+pub use door::{Ask, Door, Home, Link};
 pub use host::{More, open};
 pub use pulse::PATIENCE;
 
@@ -108,5 +108,5 @@ pub trait Plugin: Sync {
 
   /// A background plugin: its life, on the thread it was given, until
   /// [`Link::next`] says that it is over.
-  fn run(&self, _link: &Link) {}
+  fn run(&self, _link: Link) {}
 }

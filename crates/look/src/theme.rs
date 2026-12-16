@@ -103,6 +103,11 @@ impl Theme {
     }
   }
 
+  #[must_use]
+  pub fn is_dark(&self) -> bool {
+    self.dark
+  }
+
   /// A cell's tint for a load from 0 to 1. The root lifts small loads, which
   /// are most of them, off the floor.
   #[must_use]

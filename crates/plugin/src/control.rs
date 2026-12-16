@@ -7,6 +7,11 @@ pub struct Control {
   pub id: &'static str,
   pub label: &'static str,
   pub what: What,
+  /// The keys that do the same, as they are shown.
+  pub hint: String,
+  pub enabled: bool,
+  /// Starts a new group.
+  pub apart: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,22 +32,48 @@ pub enum Value {
 }
 
 impl Control {
+  fn new(id: &'static str, label: &'static str, what: What) -> Self {
+    Self {
+      id,
+      label,
+      what,
+      hint: String::new(),
+      enabled: true,
+      apart: false,
+    }
+  }
+
   #[must_use]
   pub fn act(id: &'static str, glyph: &'static str, label: &'static str) -> Self {
-    let what = What::Act(glyph);
-    Self { id, label, what }
+    Self::new(id, label, What::Act(glyph))
   }
 
   #[must_use]
   pub fn switch(id: &'static str, label: &'static str, on: bool) -> Self {
-    let what = What::Switch(on);
-    Self { id, label, what }
+    Self::new(id, label, What::Switch(on))
   }
 
   #[must_use]
   pub fn choice(id: &'static str, label: &'static str, of: &[&'static str], at: usize) -> Self {
-    let what = What::Choice(of.to_vec(), at);
-    Self { id, label, what }
+    Self::new(id, label, What::Choice(of.to_vec(), at))
+  }
+
+  #[must_use]
+  pub fn hint(self, hint: String) -> Self {
+    Self { hint, ..self }
+  }
+
+  #[must_use]
+  pub fn enabled(self, enabled: bool) -> Self {
+    Self { enabled, ..self }
+  }
+
+  #[must_use]
+  pub fn apart(self) -> Self {
+    Self {
+      apart: true,
+      ..self
+    }
   }
 
   /// Shows it as it is with a new value, which the plugin hasn't heard of.

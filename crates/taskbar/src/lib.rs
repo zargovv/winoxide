@@ -1,0 +1,250 @@
+//! A floating taskbar: as wide as what is on it, with round corners, one on
+//! each screen. Windows' own is put aside while it runs (`sys::Aside`).
+//! See `docs/taskbar.md`.
+
+#![cfg_attr(
+  not(target_os = "windows"),
+  allow(dead_code, reason = "only Windows has a taskbar to replace")
+)]
+
+mod bar;
+mod drag;
+mod draw;
+mod mica;
+mod model;
+mod notice;
+mod plan;
+mod state;
+mod sys;
+
+use gpui::{AppContext as _, QuitMode};
+use plugin::{About, Control, Link, Plugin, Value};
+use settings::Settings;
+
+use state::{State, When};
+
+pub use sys::{put_back, put_back_by};
+
+pub struct Bar;
+
+static SETTINGS: Settings = Settings::new("taskbar.txt");
+const TRAY: &str = "tray";
+const WHEN: &str = "maximized";
+const THEIRS: &str = "icons";
+const APPS: &str = "apps";
+
+const ICONS: lithe::assets::Files = &[
+  (
+    "start.svg",
+    include_bytes!("../../../assets/taskbar/start.svg"),
+  ),
+  (
+    "loud.svg",
+    include_bytes!("../../../assets/taskbar/loud.svg"),
+  ),
+  (
+    "quiet.svg",
+    include_bytes!("../../../assets/taskbar/quiet.svg"),
+  ),
+  (
+    "muted.svg",
+    include_bytes!("../../../assets/taskbar/muted.svg"),
+  ),
+  (
+    "battery.svg",
+    include_bytes!("../../../assets/taskbar/battery.svg"),
+  ),
+  (
+    "wifi.svg",
+    include_bytes!("../../../assets/taskbar/wifi.svg"),
+  ),
+  (
+    "wired.svg",
+    include_bytes!("../../../assets/taskbar/wired.svg"),
+  ),
+  (
+    "offline.svg",
+    include_bytes!("../../../assets/taskbar/offline.svg"),
+  ),
+  (
+    "tray.svg",
+    include_bytes!("../../../assets/taskbar/tray.svg"),
+  ),
+  (
+    "chevron.svg",
+    include_bytes!("../../../assets/icons/chevron.svg"),
+  ),
+  (
+    "close.svg",
+    include_bytes!("../../../assets/icons/close.svg"),
+  ),
+  ("pin.svg", include_bytes!("../../../assets/icons/pin.svg")),
+  (
+    "unpin.svg",
+    include_bytes!("../../../assets/icons/unpin.svg"),
+  ),
+  (
+    "newwindow.svg",
+    include_bytes!("../../../assets/icons/newwindow.svg"),
+  ),
+  (
+    "window.svg",
+    include_bytes!("../../../assets/icons/window.svg"),
+  ),
+  (
+    "program.svg",
+    include_bytes!("../../../assets/icons/program.svg"),
+  ),
+  (
+    "performance.svg",
+    include_bytes!("../../../assets/icons/performance.svg"),
+  ),
+];
+
+/// The settings as they were left.
+struct Choices {
+  /// The tray is apart.
+  apart: bool,
+  /// What becomes of the bar.
+  when: When,
+  /// Other programs' icons are on it.
+  icons: bool,
+  /// Each bar shows the windows of all screens.
+  all: bool,
+}
+
+fn choices() -> Choices {
+  let apart = SETTINGS.get(TRAY).is_some_and(|v| v == "apart");
+  let when = SETTINGS.get(WHEN);
+  let when = When::ALL
+    .into_iter()
+    .find(|w| Some(w.id()) == when.as_deref());
+  Choices {
+    apart,
+    when: when.unwrap_or_default(),
+    icons: SETTINGS.get(THEIRS).is_none_or(|v| v != "windows"),
+    all: SETTINGS.get(APPS).is_some_and(|v| v == "all"),
+  }
+}
+
+impl Plugin for Bar {
+  fn about(&self) -> About {
+    About::background("taskbar", "Taskbar", 5)
+  }
+
+  fn controls(&self) -> Vec<Control> {
+    let Choices {
+      apart,
+      when,
+      icons,
+      all,
+    } = choices();
+    let whose = ["Open on that screen", "Open on any screen"];
+    let theirs = ["In this taskbar", "In Windows' own taskbar"];
+    let tray = ["Together with the apps", "Apart, in the corner"];
+    vec![
+      Control::choice(APPS, "Each screen shows apps", &whose, usize::from(all)),
+      Control::choice(TRAY, "Tray and date", &tray, usize::from(apart)),
+      Control::choice(
+        WHEN,
+        "When a window is maximized",
+        &When::ALL.map(When::label),
+        when as usize,
+      ),
+      Control::choice(THEIRS, "Tray icons", &theirs, usize::from(!icons)),
+    ]
+  }
+
+  fn set(&self, control: &'static str, value: Value) -> Result<(), String> {
+    let done = match (control, value) {
+      (APPS, Value::At(at)) => SETTINGS.put(APPS, if at == 1 { "all" } else { "own" }),
+      (TRAY, Value::At(at)) => SETTINGS.put(TRAY, if at == 1 { "apart" } else { "together" }),
+      (WHEN, Value::At(at)) => SETTINGS.put(WHEN, When::at(at).id()),
+      (THEIRS, Value::At(at)) => SETTINGS.put(THEIRS, if at == 1 { "windows" } else { "here" }),
+      _ => Ok(()),
+    };
+    done.map_err(|e| e.to_string())
+  }
+
+  fn run(&self, link: Link) {
+    gpui_platform::application()
+      .with_assets(lithe::Assets::new(ICONS))
+      .with_quit_mode(QuitMode::Explicit)
+      .run(move |cx| live(link, cx));
+  }
+}
+
+/// From being switched on to being switched off.
+fn live(link: Link, cx: &mut gpui::App) {
+  lithe::platform::steady_text(cx);
+  let (events, heard) = async_channel::unbounded();
+  let started = sys::Aside::put(events.clone()).and_then(|aside| {
+    let watch = sys::Watch::start(events.clone(), aside.tell())?;
+    Ok((aside, watch))
+  });
+  let (aside, watch) = match started {
+    Ok(started) => started,
+    Err(e) => {
+      link.give_up(&format!("It could not start: {e}"));
+      return cx.quit();
+    }
+  };
+  let state = cx.new(|cx| State::new(link.home(), aside, events, choices(), cx));
+  let (over, gave_up) = async_channel::bounded::<&'static str>(1);
+  let told = state.downgrade();
+  let hearing = cx.spawn(async move |cx| {
+    while let Ok(event) = heard.recv().await {
+      if let sys::Event::GaveUp(why) = event {
+        let _ = over.try_send(why);
+        return;
+      }
+      if told.update(cx, |s, cx| s.heard(event, cx)).is_err() {
+        return;
+      }
+    }
+  });
+  // Development: a timed script of actions (see `State::demo`).
+  if let Ok(script) = std::env::var("TASKBAR_DEMO") {
+    lithe::script::run(state.downgrade(), &script, cx, State::demo);
+  }
+  cx.spawn(async move |cx| {
+    let orders = async {
+      while let Some((control, value)) = link.next().await {
+        state.update(cx, |s, cx| match (control, value) {
+          (APPS, Value::At(at)) => s.show_all(at == 1, cx),
+          (TRAY, Value::At(at)) => s.choose(at == 1, s.when, cx),
+          (WHEN, Value::At(at)) => s.choose(s.apart, When::at(at), cx),
+          (THEIRS, Value::At(at)) => s.take_icons(at == 0, cx),
+          _ => {}
+        });
+      }
+      None
+    };
+    let refused = async { gave_up.recv().await.ok() };
+    if let Some(why) = first(orders, refused).await {
+      link.give_up(why);
+    }
+    drop(hearing);
+    drop(watch);
+    let rest = state.update(cx, |s, _| s.end());
+    cx.update(|cx| {
+      for window in cx.windows() {
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+      }
+    });
+    // Windows' taskbar is back before another run may put it aside.
+    cx.background_spawn(async move { rest.end() }).await;
+    cx.update(|cx| cx.quit());
+  })
+  .detach();
+}
+
+/// What the first of the two says; the other is dropped.
+async fn first<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
+  let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
+  std::future::poll_fn(|cx| match a.as_mut().poll(cx) {
+    std::task::Poll::Pending => b.as_mut().poll(cx),
+    done @ std::task::Poll::Ready(_) => done,
+  })
+  .await
+}

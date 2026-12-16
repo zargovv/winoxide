@@ -1,5 +1,6 @@
 //! `winoxide --guard <process>`: a process that waits for the main one and
-//! does nothing else. If that crashes, it is started again.
+//! does nothing else. Once that has ended, it puts Windows' taskbar back if
+//! that is still hidden, and after a crash it starts Winoxide again.
 //!
 //! All apps live in one process, so a crash of one ends them all; and a
 //! crashed process can't tidy up after itself.
@@ -7,9 +8,10 @@
 use std::time::Duration;
 
 use crate::sys;
+use crate::wish::{AGAIN, BARE, Wish};
 
 pub const FLAG: &str = "--guard";
-/// A run that ends sooner than this after a crash is not tried a third time.
+/// A run that ends sooner than this after a crash hasn't recovered from it.
 const SHORT: Duration = Duration::from_secs(60);
 
 /// Whether a process ended because something went wrong in it: Windows'
@@ -19,33 +21,46 @@ fn crashed(code: u32) -> bool {
 }
 const CONTROL_C: u32 = 0xC000_013A;
 
-/// Whether to start it again. `again` says that this run was itself started
-/// after a crash.
-fn worth_it(code: u32, lived: Duration, again: bool) -> bool {
-  crashed(code) && !(again && lived < SHORT)
+/// How to start it again, if at all. `was` is how the run was started, if
+/// that was after a crash: first as it was, then without what runs in the
+/// background (it starts by itself, so it would crash us again), then not.
+fn next(code: u32, lived: Duration, was: Option<&str>) -> Option<&'static str> {
+  if !crashed(code) {
+    return None;
+  }
+  match was {
+    Some(BARE) if lived < SHORT => None,
+    Some(AGAIN) if lived < SHORT => Some(BARE),
+    _ => Some(AGAIN),
+  }
 }
 
 /// The guard's side.
 pub fn serve(args: &[String]) {
-  let again = args.iter().any(|a| a == crate::wish::AGAIN);
   let Some(process) = args.get(1).and_then(|p| p.parse().ok()) else {
     return;
   };
   let began = std::time::Instant::now();
-  let Some(code) = sys::wait_for(process) else {
+  let code = sys::wait_for(process);
+  // However it ended: nobody is left without a taskbar.
+  taskbar::put_back_by(process);
+  let Some(code) = code else {
     return;
   };
-  if worth_it(code, began.elapsed(), again) {
-    let _ = sys::start_ourselves(&[crate::wish::AGAIN]);
+  let was = args.get(2).map(String::as_str);
+  if let Some(how) = next(code, began.elapsed(), was) {
+    let _ = sys::start_ourselves(&[how]);
   }
 }
 
 /// Has this process watched.
-pub fn post(again: bool) {
+pub fn post(wish: &Wish) {
   let ours = std::process::id().to_string();
   let mut args = vec![FLAG, &ours];
-  if again {
-    args.push(crate::wish::AGAIN);
+  match wish {
+    Wish::Again => args.push(AGAIN),
+    Wish::Bare => args.push(BARE),
+    _ => {}
   }
   if let Err(e) = sys::start_ourselves(&args) {
     eprintln!("no guard: {e}");
@@ -60,13 +75,17 @@ mod tests {
   fn only_a_crash_is_undone_and_not_forever() {
     let (short, long) = (Duration::from_secs(3), Duration::from_secs(600));
     let (violation, panic) = (0xC000_0005, 101);
-    assert!(worth_it(violation, short, false));
-    assert!(worth_it(panic, short, false));
-    assert!(worth_it(violation, long, true), "it had recovered");
-    assert!(!worth_it(violation, short, true), "it won't recover");
+    assert_eq!(next(violation, short, None), Some(AGAIN));
+    assert_eq!(next(panic, short, None), Some(AGAIN));
+    assert_eq!(next(violation, short, Some(AGAIN)), Some(BARE));
+    assert_eq!(next(violation, short, Some(BARE)), None, "it won't recover");
+    for was in [AGAIN, BARE] {
+      let after_long = next(violation, long, Some(was));
+      assert_eq!(after_long, Some(AGAIN), "it had recovered");
+    }
     // Quit, or ended by the user: task managers, taskkill, PowerShell.
     for code in [0, 1, u32::MAX, CONTROL_C] {
-      assert!(!worth_it(code, long, false), "{code:#x}");
+      assert_eq!(next(code, long, None), None, "{code:#x}");
     }
   }
 }

@@ -1,0 +1,1108 @@
+//! How a bar looks: its pieces, what is on them, the tray's popup, and the
+//! names of things.
+
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::sync::Arc;
+
+use gpui::{
+  AnyElement, Bounds, ClickEvent, Context, Corners, Div, Hsla, InteractiveElement as _,
+  IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
+  Render, RenderImage, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement as _,
+  Styled as _, TextRun, Transformation, Window, canvas, div, fill, img, point, px, radians, size,
+};
+use lithe::expansion::{Body, paint, zoom};
+use lithe::platform::elsewhere::Elsewhere;
+use lithe::widgets::icon;
+use lithe::{Emerge, Key, SpringCfg, hp, interactive, layer, mix, press_scale, swap_style};
+use look::{FONT, MenuHost as _, Theme};
+
+use crate::bar::{GAP, ROOM, View, cut};
+use crate::drag::{CELL, Held, ICON_STEP, INSET};
+use crate::mica::GRAIN;
+use crate::model::{Shown, maximized};
+use crate::notice::{Notice, Press};
+use crate::plan::{BUTTON, HEIGHT, MARGIN, PAD, Plan, REACH, STEP, Shape, plan, room, whole};
+use crate::state::{ICON, MARK, When};
+use crate::sys::{self, Net, Panel};
+
+/// How long the pointer rests on something before that is named, and how
+/// long the name stays after it: long enough to get to the next one.
+const REST: f32 = 0.35;
+const STAYS: f32 = 0.14;
+const TIP: f32 = 28.0;
+const TIP_PAD: f32 = 10.0;
+/// A notch of the wheel over the volume.
+const NOTCH: f32 = 0.02;
+/// The words on the tray's side, and in a name.
+const SMALL: f32 = 11.5;
+const NAME: f32 = 12.0;
+const LETTERS: usize = 90;
+/// The popup without an icon.
+const NOTHING: (f32, f32) = (164.0, 44.0);
+const COLUMNS: usize = 5;
+
+/// The name of what the pointer is on.
+#[derive(Default)]
+pub struct Tip {
+  /// What it is about, and where: its middle, and the name's lower edge.
+  about: Option<(SharedString, f32, f32)>,
+  /// The words that are seen, with how wide they are: the last ones while
+  /// they give way to the next.
+  words: Vec<(u64, SharedString, f32)>,
+  /// Counts how often it came.
+  times: u64,
+}
+
+/// A tray icon whose program took it away.
+pub struct Ghost {
+  id: u64,
+  at: Point<f32>,
+  side: f32,
+  picture: Arc<RenderImage>,
+  there: bool,
+}
+
+/// Puts an element where it is to the fraction of a pixel: its box is on
+/// whole ones of the screen, and the rest is composited.
+fn placed(x: f32, y: f32, scale: f32, el: impl IntoElement) -> AnyElement {
+  let down = |v: f32| (v * scale + 0.02).floor() / scale;
+  let rest = |v: f32| {
+    let rest = v - down(v);
+    if rest * scale < 0.03 { 0.0 } else { rest }
+  };
+  layer(
+    div()
+      .absolute()
+      .left(px(down(x)))
+      .top(px(down(y)))
+      .child(el),
+  )
+  .offset(rest(x), rest(y))
+  .into_any_element()
+}
+
+/// A piece of the bar's material, or of the plain color where there is none.
+#[derive(Clone)]
+struct Piece {
+  at: Bounds<Pixels>,
+  radius: f32,
+  plain: Hsla,
+  /// The material, and where all of it would be.
+  mica: Option<(Arc<RenderImage>, Bounds<Pixels>)>,
+  /// Over the material.
+  cover: Hsla,
+  edge: Hsla,
+  shadow: gpui::BoxShadow,
+}
+
+impl Piece {
+  fn paint(self) -> AnyElement {
+    canvas(
+      |_, _, _| {},
+      move |_, (), window, _| {
+        let radii = Corners::all(px(self.radius));
+        window.paint_drop_shadows(self.at, radii, &[self.shadow]);
+        window.paint_quad(fill(self.at, self.plain).corner_radii(radii));
+        if let Some((mica, all)) = self.mica {
+          let _ = window.paint_image(self.at, all, radii, mica, 0, false);
+        }
+        window.paint_quad(
+          fill(self.at, self.cover)
+            .corner_radii(radii)
+            .border_widths(px(1.))
+            .border_color(self.edge),
+        );
+      },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+  }
+}
+
+/// How wide a line of text is.
+fn wide(text: &str, at: f32, window: &Window) -> f32 {
+  let run = TextRun {
+    len: text.len(),
+    font: gpui::font(FONT),
+    ..TextRun::default()
+  };
+  let line = window
+    .text_system()
+    .shape_line(text.to_string().into(), px(at), &[run], None);
+  f32::from(line.width).ceil()
+}
+
+fn on(b: bool) -> f32 {
+  f32::from(u8::from(b))
+}
+
+/// The parts of the tray's side, and how wide each is.
+const PARTS: [&str; 7] = [
+  "tray", "icons", "net", "sound", "battery", "clock", "winoxide",
+];
+
+impl View {
+  fn parts(&self, window: &Window, cx: &Context<Self>) -> [f32; 7] {
+    let s = self.state.read(cx);
+    let (bar, _) = s.icons();
+    let battery = s.now.battery.map(|(left, plugged)| battery(left, plugged));
+    let clock = wide(&s.now.time, SMALL, window).max(wide(&s.now.date, SMALL, window));
+    let all = [
+      28.0,
+      bar.len() as f32 * ICON_STEP,
+      on(cfg!(target_os = "windows")) * 32.0,
+      on(s.volume.is_some()) * 32.0,
+      battery.map_or(0.0, |b| wide(&b, SMALL, window) + 35.0),
+      clock + 16.0,
+      36.0,
+    ];
+    all.map(|w| (w * self.monitor.scale).ceil() / self.monitor.scale)
+  }
+
+  /// A button of the bar: as tall as the bar and down to the screen's edge,
+  /// and next to its neighbors, so that the pointer is always on one. What is
+  /// seen of it is smaller.
+  fn button(
+    &mut self,
+    key: &str,
+    (reach, seen): (f32, f32),
+    lit: Hsla,
+    content: impl IntoElement,
+    cx: &Context<Self>,
+  ) -> Stateful<Div> {
+    let (_, press) = hp(self, key);
+    let hit = div()
+      .id(SharedString::from(key.to_string()))
+      .relative()
+      .w(px(reach))
+      .h(px(HEIGHT + MARGIN))
+      .child(
+        div()
+          .absolute()
+          .top(px(PAD))
+          .left(px((reach - seen) / 2.0))
+          .w(px(seen))
+          .h(px(BUTTON))
+          .rounded(px(9.))
+          .bg(lit)
+          .flex()
+          .items_center()
+          .justify_center()
+          .child(self.anchors.track(key.to_string()))
+          .child(layer(content).scale(press_scale(press, 0.1))),
+      );
+    interactive(key, hit, cx)
+  }
+
+  fn lit(&mut self, key: &str, t: &Theme) -> Hsla {
+    let (hover, _) = hp(self, key);
+    // Lit, too, while what came from it is open.
+    let open = key == "tray" && self.pop;
+    let held = Key::new(key).join(".held");
+    let held = self.m.spring(held, on(open), SpringCfg::SNAPPY);
+    t.row.opacity(hover.max(held).clamp(0.0, 1.0) * 0.8)
+  }
+
+  /// The button of an app, `wide` as it is on its way in or out. True if it
+  /// is off its place, over the others.
+  fn app(
+    &mut self,
+    shown: &Shown,
+    slot: usize,
+    (x, y, wide): (f32, f32, f32),
+    t: &Theme,
+    cx: &mut Context<Self>,
+  ) -> (AnyElement, bool) {
+    let entry = &shown.entry;
+    let held = Held::App(entry.app.clone());
+    let key = held.key();
+    let (hover, _) = hp(self, &key);
+    // It stays lit for as long as its menu is open.
+    let open = self.menus.is_open() && self.asked.as_ref() == Some(&entry.app);
+    let name = Key::new(&key);
+    let front = name.join(".front");
+    let front = self
+      .m
+      .spring(front, on(entry.front || open), SpringCfg::SNAPPY);
+    let wants = name.join(".wants");
+    let wants = self.m.spring(wants, on(entry.wants), SpringCfg::DEFAULT);
+    // How much of it is at work, as a mark under it.
+    let mark = match (entry.here.len(), entry.elsewhere.is_empty()) {
+      (0, true) => 0.0,
+      (0, false) => 4.0,
+      (1, _) if entry.front || entry.wants => 16.0,
+      (1, _) => 6.0,
+      (_, _) if entry.front || entry.wants => 20.0,
+      _ => 12.0,
+    };
+    let mark = self.m.px(name.join(".mark"), mark, SpringCfg::DEFAULT);
+    let mark = mark.max(0.0);
+    let scale = self.monitor.scale;
+    let picture = self.state.read(cx).known.get(&entry.app);
+    let picture = picture.and_then(|k| k.icon.at(ICON, scale));
+    let picture = div().size(px(ICON)).child(picture.map_or_else(
+      || icon("program", ICON, t.dim).into_any_element(),
+      |i| img(i).size(px(ICON)).into_any_element(),
+    ));
+    let raised = self.lift(&key);
+    let light = t.row.opacity((hover * 0.8 + front * 0.6).clamp(0.0, 1.0));
+    let light = mix(light, t.selected, wants);
+    let line = paint(
+      move |laid| {
+        let from = laid.center().x - px(mark / 2.0);
+        Bounds::new(point(from, laid.bottom() - px(4.)), size(px(mark), px(3.)))
+      },
+      Body {
+        fill: mix(t.faint, t.accent, front.max(wants)),
+        radius: 1.5,
+        ..Body::default()
+      },
+    );
+    let content = div()
+      .size(px(BUTTON))
+      .relative()
+      .flex()
+      .items_center()
+      .justify_center()
+      .child(picture)
+      .child(line.absolute().inset_0());
+    let there = (wide / STEP).clamp(0.0, 1.0);
+    let base = point(x + (wide - STEP) / 2.0, y);
+    if shown.gone {
+      let content = div()
+        .pt(px(PAD))
+        .pl(px((STEP - BUTTON) / 2.0))
+        .child(content);
+      let el = layer(content).scale(0.6 + 0.4 * there).opacity(there);
+      return (placed(base.x, base.y, scale, el), false);
+    }
+    let off = self.off(&key, slot, base);
+    let (left, right, middle) = (entry.clone(), entry.clone(), entry.app.clone());
+    let el = self
+      .button(&key, (STEP, BUTTON), light, content, cx)
+      .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |v, e: &MouseDownEvent, _, _| v.take_hold(held.clone(), e.position)),
+      )
+      .on_click(cx.listener(move |v, _, window, cx| {
+        if !std::mem::take(&mut v.landed) {
+          v.clicked(&left, window, cx);
+        }
+      }))
+      .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |v, _, window, cx| v.app_menu(&right, window, cx)),
+      )
+      .on_mouse_down(
+        MouseButton::Middle,
+        cx.listener(move |v, _, _, cx| v.state.update(cx, |s, cx| s.launch(&middle, cx))),
+      );
+    // Too many of them lie over each other at the edges.
+    let el = layer(el)
+      .scale((0.6 + 0.4 * there) * (1.0 + 0.08 * raised))
+      .opacity(there);
+    let el = placed(base.x + off.x, base.y + off.y, scale, el);
+    (el, raised > 0.01 || off.x.abs() > 1.0)
+  }
+
+  /// Another program's icon, its button from `base` on. True if it is off its
+  /// place.
+  fn notice(
+    &mut self,
+    n: &Notice,
+    (slot, on_bar): (usize, bool),
+    base: Point<f32>,
+    t: &Theme,
+    cx: &mut Context<Self>,
+  ) -> Option<(AnyElement, bool)> {
+    let picture = self.state.read(cx).pictures.get(&n.id).cloned();
+    let (icon, picture) = picture?;
+    let held = Held::Icon(n.key.clone());
+    let key = held.key();
+    let scale = self.monitor.scale;
+    // As it was made, if that is about right.
+    let own = icon.side as f32 / scale;
+    let side = if (14.0..=20.0).contains(&own) {
+      own
+    } else {
+      16.0
+    };
+    let there = Key::new(&key).join(".there");
+    let there = self.m.spring_from(there, 0.0, 1.0, SpringCfg::DEFAULT);
+    let raised = self.lift(&key);
+    let glow = self.lit(&key, t);
+    let off = self.off(&key, slot * 2 + usize::from(on_bar), base);
+    let at = base + off;
+    let cell = if on_bar {
+      size(ICON_STEP, HEIGHT + MARGIN)
+    } else {
+      size(CELL, CELL)
+    };
+    let middle = if on_bar {
+      PAD + BUTTON / 2.0
+    } else {
+      CELL / 2.0
+    };
+    self.ghosts.push(Ghost {
+      id: n.id,
+      at: at + point((cell.width - side) / 2.0, middle - side / 2.0),
+      side,
+      picture: picture.clone(),
+      there: true,
+    });
+    let content = img(picture).size(px(side));
+    let button = if on_bar {
+      self.button(&key, (ICON_STEP, 28.0), glow, content, cx)
+    } else {
+      let (_, press) = hp(self, &key);
+      let face = div()
+        .id(SharedString::from(key.clone()))
+        .relative()
+        .size(px(CELL))
+        .rounded(px(8.))
+        .bg(glow)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(self.anchors.track(key.clone()))
+        .child(layer(content).scale(press_scale(press, 0.1)));
+      interactive(&key, face, cx)
+    };
+    let id = n.id;
+    let press = move |v: &mut Self, how: Press, cx: &mut Context<Self>| {
+      if let Some(place) = v.anchors.get(&format!("tray:{}", v.key_of(id, cx))) {
+        let place = v.physical(place);
+        v.state.read(cx).press(id, how, place);
+      }
+    };
+    let over: SharedString = key.clone().into();
+    let el = button
+      .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |v, e: &MouseDownEvent, _, _| v.take_hold(held.clone(), e.position)),
+      )
+      .on_click(cx.listener(move |v, e: &ClickEvent, _, cx| {
+        if !std::mem::take(&mut v.landed) {
+          let twice = e.click_count() == 2;
+          press(v, if twice { Press::Double } else { Press::Left }, cx);
+        }
+      }))
+      .on_mouse_up(
+        MouseButton::Right,
+        cx.listener(move |v, _, _, cx| press(v, Press::Right, cx)),
+      )
+      .on_mouse_up(
+        MouseButton::Middle,
+        cx.listener(move |v, _, _, cx| press(v, Press::Middle, cx)),
+      )
+      .on_mouse_move(cx.listener(move |v, _, _, cx| {
+        if v.told.as_ref() != Some(&over) {
+          v.told = Some(over.clone());
+          press(v, Press::Over, cx);
+        }
+      }));
+    let el = layer(el)
+      .scale((0.6 + 0.4 * there) * (1.0 + 0.15 * raised))
+      .opacity(there.clamp(0.0, 1.0));
+    let away = raised > 0.01 || off.x.abs() + off.y.abs() > 1.0;
+    Some((placed(at.x, at.y, scale, el), away))
+  }
+
+  fn key_of(&self, id: u64, cx: &Context<Self>) -> String {
+    let notices = &self.state.read(cx).notices;
+    let found = notices.iter().find(|n| n.id == id);
+    found.map(|n| n.key.clone()).unwrap_or_default()
+  }
+
+  /// The tray's side from `x` on: other programs' icons, the network, the
+  /// volume, the battery, the clock, and Winoxide.
+  #[expect(clippy::many_single_char_names, reason = "places and colors")]
+  fn status(
+    &mut self,
+    (mut x, y): (f32, f32),
+    wide: &[f32; 7],
+    t: &Theme,
+    cx: &mut Context<Self>,
+    over: &mut Vec<AnyElement>,
+  ) -> Vec<AnyElement> {
+    let scale = self.monitor.scale;
+    let s = self.state.read(cx);
+    let (now, volume, net) = (s.now.clone(), s.volume, s.net);
+    let mark = s.mark.at(MARK, scale);
+    let (icons, _) = s.icons();
+    let mut all = Vec::new();
+    let glyph = |name: &str, side: f32, color: Hsla| icon(name, side, color).into_any_element();
+    for (key, wide) in PARTS.into_iter().zip(*wide) {
+      let from = x;
+      x += wide;
+      if wide < 1.0 {
+        continue;
+      }
+      if key == "icons" {
+        self.spots.icons = from;
+        for (i, n) in icons.iter().enumerate() {
+          let base = point(from + i as f32 * ICON_STEP, y);
+          if let Some((el, away)) = self.notice(n, (i, true), base, t, cx) {
+            if away { &mut *over } else { &mut all }.push(el);
+          }
+        }
+        continue;
+      }
+      let content = match key {
+        "tray" => {
+          let turned = self.m.spring("turned", on(self.pop), SpringCfg::DEFAULT);
+          let half = Transformation::rotate(radians(std::f32::consts::PI * turned));
+          let arrow = icon("tray", 16.0, t.dim).with_transformation(half);
+          arrow.into_any_element()
+        }
+        "net" => glyph(
+          match net {
+            Net { there: false, .. }
+            | Net {
+              internet: false, ..
+            } => "offline",
+            Net { wifi: true, .. } => "wifi",
+            Net { .. } => "wired",
+          },
+          18.0,
+          if net.internet && net.there {
+            t.text
+          } else {
+            t.dim
+          },
+        ),
+        "sound" => {
+          let name = match volume {
+            Some(v) if v.muted || v.level < 0.005 => "muted",
+            Some(v) if v.level < 0.5 => "quiet",
+            _ => "loud",
+          };
+          glyph(name, 18.0, t.text)
+        }
+        "battery" => {
+          let (left, plugged) = now.battery.unwrap_or_default();
+          let low = left <= 10 && !plugged;
+          div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .child(icon("battery", 18.0, if low { t.danger } else { t.text }))
+            .child(battery(left, plugged))
+            .into_any_element()
+        }
+        "clock" => div()
+          .flex()
+          .flex_col()
+          .items_end()
+          .line_height(px(15.))
+          .child(now.time.clone())
+          .child(div().text_color(t.dim).child(now.date.clone()))
+          .into_any_element(),
+        _ => mark.clone().map_or_else(
+          || glyph("program", 18.0, t.text),
+          |i| img(i).size(px(MARK)).into_any_element(),
+        ),
+      };
+      let glow = self.lit(key, t);
+      let button = self.button(key, (wide, wide), glow, content, cx);
+      let button = button.on_click(cx.listener(move |v, _, window, cx| match key {
+        "tray" => v.toggle_pop(window, cx),
+        "net" | "sound" => Self::aside(cx, || sys::open_panel(Panel::QuickSettings)),
+        "clock" => Self::aside(cx, || sys::open_panel(Panel::Notifications)),
+        "winoxide" => v.open_winoxide(cx),
+        _ => {}
+      }));
+      let button = if key == "sound" {
+        Self::heeds_wheel(button, cx)
+      } else {
+        button
+      };
+      all.push(placed(from, y, scale, button));
+    }
+    all
+  }
+
+  /// The wheel over the volume changes it, the middle button mutes.
+  fn heeds_wheel(button: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+    button
+      .on_scroll(cx.listener(|v, e: &ScrollEvent, _, cx| {
+        let by = f32::from(e.delta.pixel_delta(px(20.)).y);
+        if let Some(sound) = &v.state.read(cx).sound
+          && by != 0.0
+        {
+          sound.step(NOTCH * by.signum());
+        }
+      }))
+      .on_mouse_down(
+        MouseButton::Middle,
+        cx.listener(|v, _, _, cx| {
+          if let Some(sound) = &v.state.read(cx).sound {
+            sound.mute();
+          }
+        }),
+      )
+  }
+
+  /// Where the popup is when it is open, with `n` icons in it, and in how
+  /// many columns.
+  fn panel(&mut self, p: &Plan, arrow: Bounds<Pixels>, n: usize) -> (Bounds<Pixels>, usize) {
+    let columns = n.clamp(1, COLUMNS);
+    let (w, h) = if n == 0 {
+      NOTHING
+    } else {
+      let rows = n.div_ceil(columns);
+      let side = |cells: usize| cells as f32 * CELL + INSET * 2.0;
+      (side(columns), side(rows))
+    };
+    let w = self.m.px("pop.w", w, SpringCfg::DEFAULT);
+    let h = self.m.px("pop.h", h, SpringCfg::DEFAULT);
+    let screen = f32::from(self.monitor.logical().size.width);
+    let left = f32::from(arrow.center().x) - w / 2.0;
+    let left = left.clamp(MARGIN, (screen - w - MARGIN).max(MARGIN));
+    let top = f32::from(p.main.top()) - GAP - MARGIN - h;
+    // On its way it is between pixels; there, on one.
+    let resting = self.m.is_settled("pop.w") && self.m.is_settled("pop.h");
+    let (left, top) = if resting {
+      (
+        whole(left, self.monitor.scale),
+        whole(top, self.monitor.scale),
+      )
+    } else {
+      (left, top)
+    };
+    let full = Bounds::new(point(px(left), px(top)), size(px(w), px(h)));
+    (self.spots.panel, self.spots.columns) = (Some(full), columns);
+    (full, columns)
+  }
+
+  /// The popup with the icons that aren't on the bar. Gives where it is now.
+  fn popup(
+    &mut self,
+    p: &Plan,
+    t: &Theme,
+    cx: &mut Context<Self>,
+    over: &mut Vec<AnyElement>,
+  ) -> Option<(AnyElement, Bounds<Pixels>)> {
+    // Its arrow stays where it is: it comes out from beside it.
+    let spring = if self.pop {
+      SpringCfg::DEFAULT
+    } else {
+      SpringCfg::SNAPPY
+    };
+    let there = self.m.spring("pop", on(self.pop), spring);
+    if there < 0.005 && !self.pop {
+      self.spots.panel = None;
+      self.m.forget("pop.w");
+      self.m.forget("pop.h");
+      return None;
+    }
+    let scale = self.monitor.scale;
+    let arrow = self.anchors.get("tray")?;
+    let (_, icons) = self.state.read(cx).icons();
+    let (full, columns) = self.panel(p, arrow, icons.len());
+    let now = Emerge::of(full, arrow).now(there);
+    let seen = Emerge::seen(there);
+    let piece = Piece {
+      at: now,
+      radius: 12.0,
+      plain: t.raised,
+      mica: self.mica(t, cx),
+      cover: gpui::transparent_black(),
+      edge: t.edge,
+      shadow: look::shadow(t.shadow, 0.6),
+    };
+    let mut inside = Vec::new();
+    if icons.is_empty() {
+      let words = div()
+        .w(full.size.width)
+        .h(full.size.height)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(NAME))
+        .text_color(t.dim)
+        .child("No hidden icons");
+      let at = full.origin.map(f32::from);
+      inside.push(placed(at.x, at.y, scale, words));
+    }
+    for (i, n) in icons.iter().enumerate() {
+      let cell = point((i % columns) as f32, (i / columns) as f32);
+      let base = full.origin.map(f32::from) + cell.map(|c| INSET + c * CELL);
+      // One after another, as they come out.
+      let key = Key::new("pop:").join(&n.key);
+      let wait = 0.02 * (i.min(7) as f32) * on(self.pop);
+      let came = self
+        .m
+        .delayed_from(key, 0.0, on(self.pop), SpringCfg::SNAPPY, wait);
+      if let Some((el, away)) = self.notice(n, (i, false), base, t, cx) {
+        if away && there > 0.9 {
+          over.push(el);
+        } else {
+          let el = layer(div().absolute().inset_0().child(el));
+          let el = el.opacity(came.clamp(0.0, 1.0));
+          inside.push(el.offset(0.0, (1.0 - came) * 6.0).into_any_element());
+        }
+      }
+    }
+    let (zoom, about) = zoom(full, now);
+    let content = layer(div().absolute().inset_0().children(inside))
+      .scale(zoom)
+      .origin(about)
+      .opacity(seen);
+    let body = layer(div().absolute().inset_0().child(piece.paint())).opacity(seen);
+    let cover = div()
+      .absolute()
+      .left(full.left())
+      .top(full.top())
+      .w(full.size.width)
+      .h(full.size.height);
+    let cover = if self.pop { cover.occlude() } else { cover };
+    let el = div()
+      .absolute()
+      .inset_0()
+      .child(body)
+      .child(cover)
+      .child(content);
+    Some((el.into_any_element(), now))
+  }
+
+  /// The material of this screen, and where all of it would be.
+  fn mica(&self, t: &Theme, cx: &Context<Self>) -> Option<(Arc<RenderImage>, Bounds<Pixels>)> {
+    let s = self.state.read(cx);
+    let [dark, light] = s.materials.get(self.monitor.index)?;
+    let mica = if t.is_dark() { dark } else { light }.clone();
+    let all = mica.size(0);
+    let side = |n: i32| px(n as f32 * GRAIN);
+    // The window is the lower end of its screen.
+    let above = self.monitor.logical().size.height - px(self.tall());
+    let at = point(px(-GRAIN), -above - px(GRAIN));
+    Some((
+      mica,
+      Bounds::new(at, size(side(all.width.0), side(all.height.0))),
+    ))
+  }
+
+  /// What something is, in words.
+  fn words(&self, key: &str, cx: &Context<Self>) -> Option<String> {
+    let s = self.state.read(cx);
+    if let Some(app) = key.strip_prefix("app:") {
+      let mut all = self.shown.iter().filter(|s| !s.gone);
+      let entry = &all.find(|s| s.entry.app == app)?.entry;
+      let only = match entry.here.as_slice() {
+        [only] => s.seen.windows.iter().find(|w| w.id == *only),
+        _ => None,
+      };
+      return Some(only.map_or_else(|| self.name(entry, cx).into(), |w| cut(&w.title)));
+    }
+    if let Some(key) = key.strip_prefix("tray:") {
+      let tip = &s.notices.iter().find(|n| n.key == key)?.tip;
+      let lines = tip.lines().map(str::trim).filter(|l| !l.is_empty());
+      let tip = lines.collect::<Vec<_>>().join("  ·  ");
+      let short: String = tip.chars().take(LETTERS).collect();
+      return Some(short);
+    }
+    let words = match key {
+      "start" => "Start".into(),
+      "tray" if s.has_tray() => "Hidden icons".into(),
+      "tray" => "Windows' own taskbar".into(),
+      "net" => match s.net {
+        Net { there: false, .. } => "No network",
+        Net {
+          internet: false, ..
+        } => "No internet",
+        Net { wifi: true, .. } => "Connected over Wi-Fi",
+        Net { .. } => "Connected",
+      }
+      .into(),
+      "sound" => match s.volume? {
+        v if v.muted => "Muted".into(),
+        v => format!("Volume {:.0}%", v.level * 100.0),
+      },
+      "clock" => s.now.day.clone(),
+      "winoxide" => "Winoxide".into(),
+      _ => return None,
+    };
+    Some(words)
+  }
+
+  /// The words of the name, `left` of them free in a box `w` wide.
+  fn said(&mut self, id: u64, left: f32, w: f32) -> Vec<AnyElement> {
+    // The words give way to the next ones while it goes there.
+    let swap = Key::new("tip.words").number(self.tip.times);
+    let layers = self.m.swap(swap, id);
+    self
+      .tip
+      .words
+      .retain(|(i, ..)| layers.iter().any(|l| l.id == *i));
+    let reduced = self.m.reduced();
+    let scale = self.monitor.scale;
+    let mut words = Vec::new();
+    for l in layers {
+      let Some((_, said, wide)) = self.tip.words.iter().find(|(i, ..)| *i == l.id) else {
+        continue;
+      };
+      let style = swap_style(l, reduced);
+      let line = div()
+        .h(px(TIP))
+        .flex()
+        .items_center()
+        .whitespace_nowrap()
+        .text_size(px(NAME))
+        .child(said.clone());
+      let line = layer(line).opacity(style.opacity).blur(style.blur * 0.4);
+      words.push(placed(left + (w - wide) / 2.0, 0.0, scale, line));
+    }
+    words
+  }
+
+  /// What the pointer rests on, named above it.
+  #[expect(clippy::many_single_char_names, reason = "places and colors")]
+  fn named(
+    &mut self,
+    p: &Plan,
+    t: &Theme,
+    window: &Window,
+    cx: &Context<Self>,
+  ) -> Option<(AnyElement, Bounds<Pixels>)> {
+    let quiet = self.menus.is_open() || self.grab.as_ref().is_some_and(|g| g.moved);
+    let hovered = self.ptr.hovered.clone().filter(|_| !quiet);
+    let found = hovered.and_then(|key| {
+      let at = self.anchors.get(&key)?;
+      let inside = self.spots.panel.filter(|b| b.contains(&at.center()));
+      // The popup is where the names of the bar would be.
+      if self.pop && inside.is_none() {
+        return None;
+      }
+      let words = self.words(&key, cx).filter(|w| !w.is_empty())?;
+      let top = if inside.is_some() {
+        at.top()
+      } else {
+        p.main.top() - px(GAP)
+      };
+      Some((key, words, f32::from(at.center().x), f32::from(top) - GAP))
+    });
+    let on_one = found.is_some();
+    if let Some((key, words, x, y)) = found {
+      let mut hasher = DefaultHasher::new();
+      key.hash(&mut hasher);
+      let id = hasher.finish();
+      let wide = wide(&words, NAME, window);
+      self.tip.words.retain(|(i, ..)| *i != id);
+      self.tip.words.push((id, words.into(), wide));
+      self.tip.about = Some((key, x, y));
+    }
+    let wait = match (on_one, quiet) {
+      (true, _) => REST,
+      (_, true) => 0.0,
+      _ => STAYS,
+    };
+    let there = self
+      .m
+      .delayed_from("tip", 0.0, on(on_one), SpringCfg::SNAPPY, wait)
+      .clamp(0.0, 1.0);
+    if there < 0.01 {
+      for key in ["tip.x", "tip.y", "tip.w"] {
+        self.m.forget(key);
+      }
+      if !on_one {
+        self.tip.words.clear();
+        self.tip.about = None;
+      }
+      self.tip.times += 1;
+      return None;
+    }
+    let (_, x, y) = self.tip.about.clone()?;
+    let (id, _, text) = self.tip.words.last()?.clone();
+    let scale = self.monitor.scale;
+    let screen = f32::from(self.monitor.logical().size.width);
+    let w = text + TIP_PAD * 2.0;
+    let most = (screen - w - MARGIN).max(MARGIN);
+    let x = whole((x - w / 2.0).clamp(MARGIN, most), scale);
+    let cfg = SpringCfg::DEFAULT;
+    let w = self.m.px("tip.w", w, cfg);
+    let x = self.m.px("tip.x", x, cfg);
+    let y = self.m.px("tip.y", whole(y - TIP, scale), cfg);
+    let at = Bounds::new(point(px(x), px(y)), size(px(w), px(TIP)));
+    let body = Body {
+      fill: t.raised,
+      radius: 7.0,
+      shadow: vec![look::shadow(t.shadow, 0.25)],
+      hairline: t.edge,
+    };
+    let words = self.said(id, x.fract(), w);
+    // What doesn't fit yet is cut off at the edge.
+    let clip = div()
+      .absolute()
+      .left(px(x.floor()))
+      .top(px(y.floor()))
+      .w(px(w.ceil()))
+      .h(px(TIP))
+      .overflow_hidden()
+      .children(words);
+    let el = div()
+      .absolute()
+      .inset_0()
+      .child(paint(move |_| at, body).absolute().inset_0())
+      .child(clip);
+    let el = layer(el).opacity(there).offset(0.0, (1.0 - there) * 4.0);
+    Some((el.into_any_element(), at.dilate(px(10.))))
+  }
+
+  fn shape(&mut self, (tuck, stretch): (bool, bool), apart: bool) -> Shape {
+    Shape {
+      apart: self.m.spring("apart", on(apart), SpringCfg::MORPH),
+      stretched: self.m.spring("stretched", on(stretch), SpringCfg::DEFAULT),
+      tucked: self.m.spring("tucked", on(tuck), SpringCfg::DEFAULT),
+    }
+  }
+
+  /// Icons that were drawn last time and are gone fade where they were.
+  fn fade_ghosts(&mut self, before: Vec<Ghost>, over: &mut Vec<AnyElement>, window: &mut Window) {
+    let scale = self.monitor.scale;
+    for mut ghost in before {
+      let drawn = self.ghosts.iter().any(|g| g.id == ghost.id);
+      // In a popup that closed, it is only out of sight.
+      if drawn || ghost.there && !self.pop && ghost.at.y < self.spots.top {
+        continue;
+      }
+      let key = Key::new("ghost").number(ghost.id);
+      ghost.there = false;
+      let there = self.m.spring_from(key, 1.0, 0.0, SpringCfg::DEFAULT);
+      if there < 0.02 {
+        self.m.forget(key);
+        let _ = window.drop_image(ghost.picture);
+        continue;
+      }
+      let picture = img(ghost.picture.clone()).size(px(ghost.side));
+      let el = layer(picture)
+        .scale(0.6 + 0.4 * there)
+        .opacity(there.clamp(0.0, 1.0));
+      over.push(placed(ghost.at.x, ghost.at.y, scale, el));
+      self.ghosts.push(ghost);
+    }
+  }
+}
+
+fn battery(left: u8, plugged: bool) -> String {
+  format!("{left}%{}", if plugged { " +" } else { "" })
+}
+
+impl Render for View {
+  #[expect(clippy::too_many_lines, reason = "one view, built in order")]
+  fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    self.m.begin_frame();
+    let ghosts = std::mem::take(&mut self.ghosts);
+    let t = Theme::of(window.appearance());
+    let viewport = window.viewport_size();
+    let screen = (f32::from(viewport.width), f32::from(viewport.height));
+    let scale = self.monitor.scale;
+
+    // How wide it is: what is on it, each on its way in or out.
+    let ends = self.parts(window, cx);
+    let mut parts_wide = [0.0; 7];
+    for ((now, key), end) in parts_wide.iter_mut().zip(PARTS).zip(ends) {
+      let key = Key::new(key).join(".wide");
+      *now = self.m.px(key, end, SpringCfg::DEFAULT).max(0.0);
+    }
+    let (status, status_end) = (parts_wide.iter().sum::<f32>(), ends.iter().sum::<f32>());
+    let count = self.shown.iter().filter(|s| !s.gone).count() + 1;
+    let fits = room(screen.0, status_end);
+    // Too many draw closer together.
+    let step = if count > fits {
+      let step = (STEP * fits as f32 / count as f32).max(20.0);
+      (step * scale / 2.0).floor() * 2.0 / scale
+    } else {
+      STEP
+    };
+    let mut widths = Vec::with_capacity(self.shown.len());
+    for s in &self.shown {
+      let key = Key::new("wide:").join(&s.entry.app);
+      let to = if s.gone { 0.0 } else { step };
+      let wide = self.m.spring_from(key, 0.0, to, SpringCfg::DEFAULT);
+      widths.push(wide.max(0.0));
+    }
+    let apps = STEP + widths.iter().sum::<f32>();
+    let apps_end = STEP + (count - 1) as f32 * step;
+
+    let state = self.state.read(cx);
+    let apart = state.apart;
+    let stretch = state.when == When::Stretch && maximized(&state.seen, self.monitor.index);
+    // Where it is when it is out and at rest.
+    let out = Shape {
+      apart: on(apart),
+      stretched: on(stretch),
+      tucked: 0.0,
+    };
+    let rest = plan(screen, apps_end, status_end, out);
+    self.rest = vec![rest.main, rest.tray];
+    let (tuck, away) = self.steps_aside(cx);
+    self.out = !tuck;
+    let shape = self.shape((tuck || away, stretch), apart);
+    // It comes to rest on whole pixels: the little it is off goes along.
+    let mut off = rest.off(scale);
+    for (i, off) in off.iter_mut().enumerate() {
+      let key = Key::new("off").number(i as u64);
+      *off = self.m.px(key, *off, SpringCfg::DEFAULT);
+    }
+    let p = plan(screen, apps, status, shape).moved(off);
+    let gone = self.m.spring("away", on(away), SpringCfg::DEFAULT);
+    let gone = gone.clamp(0.0, 1.0);
+
+    let tucked = shape.tucked.clamp(0.0, 1.0);
+    let mica = self.mica(&t, cx);
+    let piece = |at: Bounds<Pixels>| Piece {
+      at,
+      radius: p.radius,
+      plain: t.raised,
+      mica: mica.clone(),
+      // A handle has to be seen on any window.
+      cover: t.faint.opacity(tucked),
+      edge: t.edge,
+      shadow: look::shadow(t.shadow, 0.35),
+    };
+    let solid = |at: Bounds<Pixels>, there: f32| {
+      layer(div().absolute().inset_0().child(piece(at).paint()))
+        .opacity(there)
+        .into_any_element()
+    };
+    let mut parts: Vec<AnyElement> = Vec::new();
+    if p.joined < 1.0 {
+      parts.push(solid(p.tray, (1.0 - p.joined) * (1.0 - gone)));
+    }
+    if gone < 1.0 {
+      parts.push(solid(p.main, 1.0 - gone));
+    }
+    let line = p.joined * (1.0 - shape.stretched.clamp(0.0, 1.0)) * p.there;
+    if line > 0.01 {
+      let at = Bounds::new(
+        point(p.tray.left() - px(5.), p.main.top() + px(14.)),
+        size(px(1.), px(HEIGHT - 28.0)),
+      );
+      let fill = Body {
+        fill: t.edge.opacity(line),
+        ..Body::default()
+      };
+      parts.push(
+        paint(move |_| at, fill)
+          .absolute()
+          .inset_0()
+          .into_any_element(),
+      );
+    }
+    let mut over = Vec::new();
+    (self.spots.apps, self.spots.step) = (p.apps + STEP, step);
+    self.spots.top = f32::from(p.main.top());
+    if p.there > 0.01 {
+      let top = f32::from(p.tray.top()) - p.sunk;
+      let glow = self.lit("start", &t);
+      let start = icon("start", 20.0, t.accent);
+      let start = self.button("start", (STEP, BUTTON), glow, start, cx);
+      let start = start
+        .on_click(cx.listener(|_, _, _, cx| Self::aside(cx, || sys::open_panel(Panel::Start))));
+      let mut contents = vec![placed(p.apps - (STEP - BUTTON) / 2.0, top, scale, start)];
+      let mut x = p.apps + STEP - (STEP - BUTTON) / 2.0;
+      for (i, (shown, wide)) in self.shown.clone().iter().zip(&widths).enumerate() {
+        let (el, away) = self.app(shown, i, (x, top, *wide), &t, cx);
+        if away { &mut over } else { &mut contents }.push(el);
+        x += wide;
+      }
+      contents.extend(self.status((p.status, top), &parts_wide, &t, cx, &mut over));
+      parts.push(
+        layer(div().absolute().inset_0().children(contents))
+          .opacity(p.there)
+          .offset(0.0, p.sunk)
+          .into_any_element(),
+      );
+    }
+    // Those that have folded away are gone.
+    let mut widths = widths.into_iter();
+    self
+      .shown
+      .retain(|s| widths.next().is_some_and(|w| !s.gone || w > 0.5));
+
+    let mut visible = Vec::new();
+    if gone < 0.5 {
+      let grown = |b: Bounds<Pixels>| b.dilate(px(ROOM * p.there));
+      // A handle is called from a little above it.
+      let mut main = grown(p.main);
+      let reach = px(REACH).max(main.size.height);
+      main.origin.y = main.bottom() - reach;
+      main.size.height = reach;
+      visible.push(main);
+      if p.there > 0.01 {
+        visible.push(grown(p.tray));
+      }
+    }
+    self.now.clone_from(&visible);
+    self.elsewhere = (self.pop)
+      .then(|| self.elsewhere.take())
+      .map(|e| e.unwrap_or_else(|| Elsewhere::listen(window, cx, Self::turned_away)));
+    if let Some((popup, at)) = self.popup(&p, &t, cx, &mut over) {
+      parts.push(popup);
+      visible.push(at.dilate(px(16.)));
+    }
+    self.fade_ghosts(ghosts, &mut over, window);
+    parts.append(&mut over);
+    if let Some(g) = self.grab.as_ref().filter(|g| g.moved) {
+      // The region cuts off what is drawn outside it, too.
+      let at = self.tracks.at(&g.key).unwrap_or_default().map(px);
+      visible.push(Bounds::new(at, size(px(STEP), px(HEIGHT))).dilate(px(8.)));
+    }
+    if let Some((tip, at)) = self.named(&p, &t, window, cx).filter(|_| p.there > 0.5) {
+      parts.push(tip);
+      visible.push(at);
+    }
+    let menus = look::menus(self, &t, window, cx);
+    let around = px(24.);
+    visible.extend(self.menus.visible().iter().map(|b| b.dilate(around)));
+    if visible.is_empty() {
+      // Nothing would mean everything.
+      visible.push(Bounds::new(point(px(-9.), px(-9.)), size(px(1.), px(1.))));
+    }
+    self.region.set(&visible, px(0.), window, cx);
+    self.tracks.end_frame();
+    let root = div()
+      .id("bar")
+      .relative()
+      .size_full()
+      .text_color(t.text)
+      .font_family(FONT)
+      .text_size(px(SMALL))
+      .on_mouse_move(cx.listener(|v, _, _, cx| v.called(cx)))
+      .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(|v, e: &MouseDownEvent, window, cx| v.bar_menu(e.position, window, cx)),
+      )
+      .on_key_down(
+        cx.listener(|v, e: &KeyDownEvent, window, cx| v.key(&e.keystroke.key, window, cx)),
+      )
+      .child(lithe::press_guard(cx))
+      .child(self.drag_input(cx))
+      .child(lithe::any_press(cx, |v: &mut Self, e, cx| {
+        v.pressed(e.position, cx);
+      }))
+      .child(div().size_0().track_focus(&self.focus))
+      .children(parts)
+      .children(menus);
+    self.m.end_frame(window);
+    root
+  }
+}
+
+impl View {
+  /// A press anywhere closes what it isn't on.
+  fn pressed(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    if !self.menus.contains(at) && self.menus.shut() {
+      cx.notify();
+    }
+    let on_panel = self.spots.panel.is_some_and(|p| p.contains(&at));
+    // Its arrow closes it itself, and an icon on the bar may be dragged in.
+    let hovered = self.ptr.hovered.as_ref();
+    let on_tray = hovered.is_some_and(|k| k.starts_with("tray"));
+    if self.pop && !on_panel && !on_tray {
+      self.pop = false;
+      cx.notify();
+    }
+  }
+}

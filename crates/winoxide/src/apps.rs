@@ -1,8 +1,9 @@
 //! The plugins Winoxide has, and the way to each.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use plugin::{Ask, Control, Door, Kind, Plugin, Value};
+use plugin::{Ask, Control, Door, Home, Kind, Plugin, Value};
 use settings::Settings;
 
 /// Which background plugins are switched on.
@@ -12,15 +13,19 @@ static SETTINGS: Settings = Settings::new("winoxide.txt");
 pub enum App {
   Explorer,
   Tasks,
+  Shutter,
+  Taskbar,
 }
 
 impl App {
-  pub const ALL: [Self; 2] = [Self::Explorer, Self::Tasks];
+  pub const ALL: [Self; 4] = [Self::Explorer, Self::Tasks, Self::Shutter, Self::Taskbar];
 
   fn plugin(self) -> &'static dyn Plugin {
     match self {
       Self::Explorer => &files::Explorer,
       Self::Tasks => &tasks::TaskManager,
+      Self::Shutter => &shutter::Screenshots,
+      Self::Taskbar => &taskbar::Bar,
     }
   }
 
@@ -32,17 +37,23 @@ impl App {
     self.plugin().about().id
   }
 
+  fn kind(self) -> Kind {
+    self.plugin().about().kind
+  }
+
+  /// One that can be opened.
   pub fn of_id(id: &str) -> Option<Self> {
-    Self::ALL.into_iter().find(|a| a.id() == id)
+    let mut all = Self::ALL.into_iter();
+    all.find(|a| a.id() == id && a.kind() == Kind::App)
   }
 }
 
 /// The ways to the plugins, in the order of [`App::ALL`].
-pub struct Doors([Door; 2]);
+pub struct Doors([Door; 4]);
 
 impl Doors {
-  pub fn new() -> Self {
-    Self(App::ALL.map(|a| Door::new(a.plugin())))
+  pub fn new(home: &Arc<dyn Home>) -> Self {
+    Self(App::ALL.map(|a| Door::new(a.plugin(), home.clone())))
   }
 
   fn of(&self, app: App) -> &Door {
@@ -145,15 +156,26 @@ mod tests {
 
   #[test]
   fn each_app_has_its_own_door_icon_and_place() {
-    let doors = Doors::new();
+    struct Nobody;
+    impl Home for Nobody {
+      fn say(&self, _: &str, _: &str) {}
+      fn icon(&self) -> Option<gpui::Bounds<f32>> {
+        None
+      }
+      fn menu(&self, _: gpui::Point<f32>) {}
+      fn open(&self, _: &str, _: bool) {}
+    }
+    let home: Arc<dyn Home> = Arc::new(Nobody);
+    let doors = Doors::new(&home);
     let mut icons = vec![1];
     for app in App::ALL {
       let about = app.plugin().about();
-      assert_eq!(App::of_id(about.id), Some(app));
       assert_eq!(doors.of(app).about().id, about.id);
       assert!(!icons.contains(&about.icon), "1 is Winoxide's own");
       icons.push(about.icon);
     }
+    assert_eq!(App::of_id("explorer"), Some(App::Explorer));
+    assert_eq!(App::of_id("shutter"), None, "it has nothing to open");
     assert_eq!(App::of_id("nothing"), None);
   }
 }

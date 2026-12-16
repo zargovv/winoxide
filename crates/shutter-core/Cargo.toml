@@ -1,0 +1,15 @@
+[package]
+name = "shutter-core"
+description = "Shutter's model: geometry, targets, annotations, constraints, effects, export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+image = { workspace = true, features = ["png", "jpeg"] }
+tiny-skia.workspace = true
+resvg.workspace = true

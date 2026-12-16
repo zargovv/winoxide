@@ -12,14 +12,16 @@ use gpui::{
 use lithe::platform::desktop::{self, Monitor};
 use lithe::platform::tray::{Tray, TrayEvent};
 
+use plugin::Home;
+
 use crate::apps::{App, Change, Doors};
 use crate::popup::{Popup, SHADOW};
 use crate::sys;
 use crate::wish::Wish;
 
 /// Room around the pointer, whichever way the menu opens, with a panel beside
-/// it.
-const REACH: (f32, f32) = (600.0 + SHADOW, 300.0 + SHADOW);
+/// it and another beside that.
+const REACH: (f32, f32) = (890.0 + SHADOW, 300.0 + SHADOW);
 /// A press on the icon takes the focus, which closes the menu; the click it
 /// becomes must not open it again.
 const SAME_CLICK: Duration = Duration::from_millis(400);
@@ -32,10 +34,37 @@ pub enum Event {
   Tray(TrayEvent),
   /// Winoxide was started again, for this.
   Wish(Wish),
+  /// A plugin wants the menu there.
+  Menu(Point<f32>),
+  /// And an app, or one more window of it.
+  Open(App, bool),
+}
+
+/// What plugins have from us: the tray icon, what it says, and the menu.
+struct AtTray(Arc<Tray>, async_channel::Sender<Event>);
+
+impl Home for AtTray {
+  fn say(&self, title: &str, body: &str) {
+    self.0.notify(title, body);
+  }
+
+  fn icon(&self) -> Option<Bounds<f32>> {
+    self.0.rect()
+  }
+
+  fn menu(&self, at: Point<f32>) {
+    let _ = self.1.try_send(Event::Menu(at));
+  }
+
+  fn open(&self, app: &str, another: bool) {
+    if let Some(app) = App::of_id(app) {
+      let _ = self.1.try_send(Event::Open(app, another));
+    }
+  }
 }
 
 pub struct Shell {
-  tray: Tray,
+  tray: Arc<Tray>,
   doors: Arc<Doors>,
   changes: async_channel::Sender<Change>,
   /// Makes the changes, one after the other.
@@ -47,12 +76,20 @@ pub struct Shell {
 }
 
 impl Shell {
-  pub fn new(tray: Tray, cx: &mut Context<Self>) -> Self {
-    let doors = Arc::new(Doors::new());
+  /// `bare`: nothing runs in the background until it is switched on again.
+  pub fn new(
+    tray: Tray,
+    events: async_channel::Sender<Event>,
+    bare: bool,
+    cx: &mut Context<Self>,
+  ) -> Self {
+    let tray = Arc::new(tray);
+    let home: Arc<dyn Home> = Arc::new(AtTray(tray.clone(), events));
+    let doors = Arc::new(Doors::new(&home));
     let (changes, made) = async_channel::unbounded();
     Self {
       tray,
-      _changing: Self::changing(&doors, made, cx),
+      _changing: Self::changing(&doors, made, bare, cx),
       doors,
       changes,
       popup: None,
@@ -61,16 +98,23 @@ impl Shell {
     }
   }
 
-  /// Starts what was left on, then makes the changes as they come.
+  /// Starts what was left on, unless `bare`, then makes the changes as they come.
   fn changing(
     doors: &Arc<Doors>,
     made: async_channel::Receiver<Change>,
+    bare: bool,
     cx: &mut Context<Self>,
   ) -> Task<()> {
     let doors = doors.clone();
     cx.spawn(async move |this, cx| {
       let woken = doors.clone();
-      let failed = cx.background_spawn(async move { woken.wake() }).await;
+      let failed = cx
+        .background_spawn(async move {
+          // A run that could not tidy up left Windows' taskbar hidden.
+          taskbar::put_back();
+          if bare { Vec::new() } else { woken.wake() }
+        })
+        .await;
       for (app, why) in failed {
         let title = format!("{} did not start", app.label());
         this.update(cx, |this, _| this.say(&title, &why)).ok();
@@ -109,8 +153,10 @@ impl Shell {
   }
 
   pub fn heard(&mut self, event: Event, cx: &mut Context<Self>) {
+    let beside = matches!(event, Event::Menu(_));
     let at = match event {
-      Event::Tray(TrayEvent::Open { at } | TrayEvent::Menu { at }) => Some(at),
+      Event::Tray(TrayEvent::Open { at } | TrayEvent::Menu { at }) | Event::Menu(at) => Some(at),
+      Event::Open(app, another) => return self.launch(app, None, another, cx),
       Event::Wish(Wish::Open(app, at)) => return self.launch(app, at, false, cx),
       Event::Wish(_) => desktop::cursor(),
     };
@@ -122,13 +168,14 @@ impl Shell {
       return;
     }
     if let Some(at) = at {
-      self.open(at, cx);
+      self.open(at, beside, cx);
     }
   }
 
   /// Opens the menu at a point of the screen, in physical pixels. Open, it
-  /// closes.
-  pub fn open(&mut self, at: Point<f32>, cx: &mut Context<Self>) {
+  /// closes. `beside`: something is there that stays as it is, and the menu
+  /// goes over it; otherwise the pointer is.
+  pub fn open(&mut self, at: Point<f32>, beside: bool, cx: &mut Context<Self>) {
     if let Some(popup) = self.popup {
       popup.update(cx, |p, _, cx| p.dismiss(cx)).ok();
       return;
@@ -177,7 +224,8 @@ impl Shell {
         .update(cx, |p, window, cx| {
           desktop::activate(window);
           window.focus(&p.focus, cx);
-          p.show(monitor.local(at) - area.origin, found, startup, cx);
+          let at = monitor.local(at) - area.origin;
+          p.show((at, beside), found, startup, cx);
           if lithe::platform::env_flag("WINOXIDE_TRACE") {
             eprintln!("open after {} ms", asked.elapsed().as_millis());
           }
@@ -238,22 +286,29 @@ impl Shell {
     .detach();
   }
 
-  /// `open=x,y` (physical pixels), `key=down`, `shut`; `app=explorer` opens an
+  /// `open=x,y` or `beside=x,y` (physical pixels), `key=down`, `shut`; `app=explorer` opens an
   /// app, `quit` ends it all.
   pub fn demo(&mut self, step: &str, cx: &mut Context<Self>) {
     let (name, arg) = step.split_once('=').unwrap_or((step, ""));
     let popup = self.popup;
     match name {
-      "open" => {
+      "open" | "beside" => {
         if let Some((x, y)) = arg.split_once(',')
           && let (Ok(x), Ok(y)) = (x.parse(), y.parse())
         {
-          self.open(point(x, y), cx);
+          self.open(point(x, y), name == "beside", cx);
         }
       }
       "app" => {
         if let Some(app) = App::of_id(arg) {
           self.launch(app, None, false, cx);
+        }
+      }
+      // `on=shutter`, `off=shutter`.
+      "on" | "off" => {
+        let app = App::ALL.into_iter().find(|a| a.id() == arg);
+        if let Some(app) = app {
+          self.change(Change::Switch(app, name == "on"));
         }
       }
       "quit" => self.quit(cx),

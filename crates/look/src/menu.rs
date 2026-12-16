@@ -15,10 +15,11 @@ use gpui::{
   point, prelude::FluentBuilder as _, px, size,
 };
 use lithe::expansion::{Body, paint, zoom};
+use lithe::platform::elsewhere::Elsewhere;
 use lithe::widgets::icon;
 use lithe::{
-  Cascade, DRAWN_GAP, DrawnOut, Expansion, Host, Key, SpringCfg, aiming, hp, interactive,
-  interactive_in, layer, lerp, mix, press_scale, run_out,
+  Beside, Cascade, DRAWN_GAP, DrawnOut, Emerge, Expansion, Host, Key, Line, SpringCfg, aiming, hp,
+  interactive, interactive_in, layer, lerp, mix, press_scale, run_out,
 };
 
 use crate::Theme;
@@ -30,8 +31,12 @@ const RULE: f32 = 9.0;
 const PAD: f32 = 4.0;
 /// Kept between a menu and the window's edge.
 const EDGE: f32 = 8.0;
-/// Between a control and the menu that comes out of it.
-const BELOW: f32 = 4.0;
+/// Beside a control, which stays as it is.
+const BESIDE: Beside = Beside {
+  line: Line::Start,
+  gap: 4.0,
+  edge: EDGE,
+};
 /// How far a row's words go along with it when it is drawn out.
 const DRAWN: f32 = 7.0;
 /// How much of the other rows stays while one is drawn out.
@@ -57,7 +62,7 @@ pub struct MenuItem<A> {
   pub mark: Mark,
   pub label: SharedString,
   /// The shortcut that does the same.
-  pub hint: &'static str,
+  pub hint: SharedString,
   pub danger: bool,
   pub enabled: bool,
   /// Starts a new group.
@@ -87,7 +92,7 @@ impl<A> MenuItem<A> {
     Self {
       mark: Mark::None,
       label: label.into(),
-      hint: "",
+      hint: SharedString::default(),
       danger: false,
       enabled: true,
       apart: false,
@@ -153,7 +158,8 @@ impl<A> MenuItem<A> {
   }
 
   #[must_use]
-  pub fn hint(self, hint: &'static str) -> Self {
+  pub fn hint(self, hint: impl Into<SharedString>) -> Self {
+    let hint = hint.into();
     Self { hint, ..self }
   }
 
@@ -176,6 +182,12 @@ pub trait MenuHost: Host + Sized {
   fn menus(&mut self) -> &mut Menus<Self::Act>;
   /// Does what was chosen; true keeps the menu open.
   fn chose(&mut self, act: Self::Act, window: &mut Window, cx: &mut Context<Self>) -> bool;
+  /// The user turned to something outside the window: the menu goes.
+  fn turned_away(&mut self, cx: &mut Context<Self>) {
+    if self.menus().shut() {
+      cx.notify();
+    }
+  }
 }
 
 /// The menu itself, or a panel beside one of its rows.
@@ -191,10 +203,13 @@ struct Panel {
   full: Bounds<Pixels>,
   /// Where its rows are: the same, but for the moment its size changes.
   laid: Bounds<Pixels>,
+  /// It comes out from beside a control.
+  beside: Option<Emerge>,
   /// What it looks like this frame, for its shadow.
   now: Bounds<Pixels>,
   lift: f32,
-  /// How much of its content is there.
+  /// How much of its surface is seen, and of its content.
+  seen: f32,
   there: f32,
 }
 
@@ -202,7 +217,7 @@ struct Shown<A> {
   open: bool,
   at: Point<Pixels>,
   /// The control it belongs to, if it isn't the pointer's.
-  under: Option<Bounds<Pixels>>,
+  under: Option<(Bounds<Pixels>, Line)>,
   contents: Contents<A>,
   /// Rows expected to be added, to choose a side that has room for them.
   expected: usize,
@@ -216,12 +231,16 @@ struct Shown<A> {
   way: Option<usize>,
   /// Where the pointer last was on a row with an open panel, and when.
   left: Option<(Point<Pixels>, Instant)>,
+  /// Its window had the focus since it opened.
+  active: bool,
 }
 
 /// The open menu and those folding away.
 pub struct Menus<A> {
   shown: Vec<Shown<A>>,
   next: usize,
+  /// Tells of presses outside the window, while a menu is open.
+  elsewhere: Option<Elsewhere>,
 }
 
 impl<A> Default for Menus<A> {
@@ -229,6 +248,7 @@ impl<A> Default for Menus<A> {
     Self {
       shown: Vec::new(),
       next: 0,
+      elsewhere: None,
     }
   }
 }
@@ -282,19 +302,24 @@ impl<A: Clone> Menus<A> {
         laid: Bounds::default(),
         now: Bounds::default(),
         lift: 0.0,
+        beside: None,
+        seen: 0.0,
         there: 0.0,
       }],
       at_key: None,
       way: None,
       left: None,
+      active: false,
     });
   }
 
-  /// Opens a menu out of a control.
-  pub fn open_under(&mut self, control: Bounds<Pixels>, contents: Contents<A>) {
+  /// Opens a menu beside a control that stays as it is: under it, or over it
+  /// where there is no room. It doesn't grow out of the control, which isn't
+  /// turning into it ([`lithe::emerge`]).
+  pub fn open_beside(&mut self, control: Bounds<Pixels>, line: Line, contents: Contents<A>) {
     self.open(control.origin, contents, 0);
     if let Some(s) = self.shown.last_mut() {
-      s.under = Some(control);
+      s.under = Some((control, line));
     }
   }
 
@@ -402,6 +427,8 @@ impl<A: Clone> Menus<A> {
         laid: Bounds::default(),
         now: Bounds::default(),
         lift: 0.0,
+        beside: None,
+        seen: 0.0,
         there: 0.0,
       });
       self.next = id;
@@ -590,26 +617,30 @@ fn row_bounds<A>(
 }
 
 /// Where a panel goes: at the pointer, or beside its row.
-/// `h` is how tall it is now, `tall` how tall it will be.
+/// `h` is how tall it is now, `tall` how tall it will be. `on` is whether the
+/// panel it comes out of went to the left.
 fn place(
   p: &mut Panel,
-  (at, under): (Point<Pixels>, Option<Bounds<Pixels>>),
+  (at, under): (Point<Pixels>, Option<(Bounds<Pixels>, Line)>),
   (h, tall): (f32, f32),
   reserve: f32,
+  on: Option<bool>,
   screen: Size<Pixels>,
 ) {
   let (sw, sh) = (f32::from(screen.width), f32::from(screen.height));
   let area = Bounds::new(Point::default(), screen);
   let [h, tall] = [h, tall].map(|h| h.min(sh - EDGE * 2.0));
-  let (x, y) = if let Some(control) = under.filter(|_| p.path.is_empty()) {
-    // Wherever the control is now: it may have moved.
+  let (x, y) = if let Some((control, line)) = under.filter(|_| p.path.is_empty()) {
     p.seed = control;
-    let bottom = f32::from(control.bottom()) + BELOW;
-    let (_, up) = *p
-      .turned
-      .get_or_insert((false, bottom + tall > sh - EDGE && bottom > sh / 2.0));
-    let top = f32::from(control.top()) - BELOW - h;
-    (f32::from(control.left()), if up { top } else { bottom })
+    let beside = Beside { line, ..BESIDE };
+    let (_, up) = *p.turned.get_or_insert_with(|| {
+      let placed = beside.place(control, size(px(WIDTH), px(tall)), area, None);
+      (false, placed.up)
+    });
+    let now = beside.place(control, size(px(WIDTH), px(h)), area, Some(up));
+    p.beside = Some(now);
+    let at = now.full.origin.map(f32::from);
+    (at.x, at.y)
   } else if p.path.is_empty() {
     let (left, up) = *p.turned.get_or_insert_with(|| {
       let placed = lithe::at_pointer(at, size(px(WIDTH), px(tall + reserve)), area, EDGE);
@@ -624,9 +655,12 @@ fn place(
     )
   } else {
     let (near, far) = (f32::from(p.seed.origin.x), f32::from(p.seed.right()));
-    let (left, _) = *p
-      .turned
-      .get_or_insert((far + DRAWN_GAP + WIDTH > sw - EDGE, false));
+    let (left, _) = *p.turned.get_or_insert_with(|| {
+      let right = far + DRAWN_GAP + WIDTH <= sw - EDGE;
+      let room = near - DRAWN_GAP - WIDTH >= EDGE;
+      // It goes on the way the last one went, not back over the menu.
+      (!right || on == Some(true) && room, false)
+    });
     (
       if left {
         near - DRAWN_GAP - WIDTH
@@ -653,6 +687,13 @@ fn place(
   p.laid = Bounds::new(point(p.full.origin.x, top), size(px(WIDTH), px(tall)));
 }
 
+/// Whether the panel that another comes out of went to the left.
+fn went_left(before: &[Panel], this: &Panel) -> Option<bool> {
+  let (_, above) = this.path.split_last().filter(|(_, a)| !a.is_empty())?;
+  let from = before.iter().rev().find(|p| p.path == above)?;
+  from.turned.map(|(left, _)| left)
+}
+
 /// The menus there are, oldest first. Call it every frame, and draw what it
 /// returns last.
 pub fn menus<V: MenuHost>(
@@ -662,6 +703,7 @@ pub fn menus<V: MenuHost>(
   cx: &Context<V>,
 ) -> Vec<AnyElement> {
   let mut all = std::mem::take(host.menus());
+  attend(&mut all, window, cx);
   let mut out = Vec::new();
   for s in &mut all.shown {
     for i in 0..s.panels.len() {
@@ -684,6 +726,24 @@ pub fn menus<V: MenuHost>(
   all.shown.retain(|s| !s.panels.is_empty());
   *host.menus() = all;
   out
+}
+
+/// Looks out for the user turning to something else while a menu is open. A
+/// press anywhere tells, also on what never takes the focus; the window
+/// losing the focus does too, also without a press.
+fn attend<V: MenuHost>(all: &mut Menus<V::Act>, window: &Window, cx: &Context<V>) {
+  let active = window.is_window_active();
+  let Some(s) = all.shown.iter_mut().find(|s| s.open) else {
+    all.elsewhere = None;
+    return;
+  };
+  if std::mem::replace(&mut s.active, active) && !active {
+    cx.spawn(async move |this, cx| this.update(cx, V::turned_away).ok())
+      .detach();
+  }
+  all
+    .elsewhere
+    .get_or_insert_with(|| Elsewhere::listen(window, cx, V::turned_away));
 }
 
 /// What a row needs to know of its menu.
@@ -711,18 +771,33 @@ enum Level {
   /// The menu and what it was drawn out into, by how deep it is.
   Joined(usize),
   Join,
+  /// The same for panels, once one of them lies over the menu.
+  Lifted(usize),
+  LiftedJoin,
   /// A panel that had no room beside.
   Over(usize),
 }
 
 fn priority(root: usize, level: Level) -> usize {
-  10 + root * 16
+  10 + root * 32
     + match level {
       Level::Shadows => 0,
       Level::Joined(depth) => 6 - depth.min(5),
       Level::Join => 7,
-      Level::Over(depth) => 8 + depth.min(7),
+      Level::Lifted(depth) => 14 - depth.min(6),
+      Level::LiftedJoin => 15,
+      Level::Over(depth) => 16 + depth.min(15),
     }
+}
+
+/// Whether a panel further on turned back over the menu: to the side there is
+/// room only so many times.
+fn turns_back<A>(s: &Shown<A>) -> bool {
+  let Some((menu, panels)) = s.panels.split_first() else {
+    return false;
+  };
+  let mut further = panels.iter().filter(|p| p.path.len() > 1);
+  further.any(|p| p.full.intersects(&menu.full))
 }
 
 /// The shadows of a menu and its panels, under all of them: one piece casts
@@ -747,7 +822,9 @@ fn shadows<A>(t: &Theme, s: &Shown<A>) -> Option<AnyElement> {
   )
 }
 
-fn shadow(color: gpui::Hsla, lift: f32) -> gpui::BoxShadow {
+/// Under what floats `lift` (0 to 1) high.
+#[must_use]
+pub fn shadow(color: gpui::Hsla, lift: f32) -> gpui::BoxShadow {
   gpui::BoxShadow {
     color: color.opacity(lift),
     offset: point(px(0.), px(8. * lift)),
@@ -755,6 +832,23 @@ fn shadow(color: gpui::Hsla, lift: f32) -> gpui::BoxShadow {
     spread_radius: px(0.),
     inset: false,
   }
+}
+
+/// Beside a row, a panel is that row, drawn out of its menu and unfolded.
+fn drawn_from(all: &[Panel], this: &Panel) -> Option<DrawnOut> {
+  let (_, above) = this.path.split_last()?;
+  let beside = all.iter().rev().find(|p| p.path == above)?;
+  let d = DrawnOut {
+    menu: beside.full,
+    row: this.seed,
+    panel: this.full,
+  };
+  // The menu is zoomed away, a panel folds: what is beside it goes along.
+  Some(if above.is_empty() {
+    d.zoomed(zoom(beside.full, beside.now))
+  } else {
+    d.following(beside.full, beside.now)
+  })
 }
 
 fn panel<V: MenuHost>(
@@ -778,9 +872,14 @@ fn panel<V: MenuHost>(
   let contents = Contents { strip, rows };
   let (id, open) = (shown.panels[i].id, shown.panels[i].open);
   let key = Key::from(("menu", id));
+  let spring = match (root && shown.under.is_some(), open) {
+    (false, _) => SpringCfg::MORPH,
+    (true, true) => SpringCfg::DEFAULT,
+    (true, false) => SpringCfg::SNAPPY,
+  };
   let grown = host
     .motion()
-    .spring_from(key, 0.0, f32::from(u8::from(open)), SpringCfg::MORPH);
+    .spring_from(key, 0.0, f32::from(u8::from(open)), spring);
   // Rows that come late push the far edge out.
   let tall = height(contents.strip.len(), &contents.rows);
   let h = host.motion().px(key.join(":h"), tall, SpringCfg::DEFAULT);
@@ -790,32 +889,21 @@ fn panel<V: MenuHost>(
     0.0
   };
   let from = (shown.at, shown.under);
-  place(&mut shown.panels[i], from, (h, tall), reserve, screen);
+  let on = went_left(&shown.panels[..i], &shown.panels[i]);
+  place(&mut shown.panels[i], from, (h, tall), reserve, on, screen);
   let this = &shown.panels[i];
-  let (full, laid, seed) = (this.full, this.laid, this.seed);
+  let (full, laid, seed, beside) = (this.full, this.laid, this.seed, this.beside);
   let ex = Expansion::at(grown);
   let depth = this.path.len();
-  // Beside a row, the panel is that row, drawn out of its menu and unfolded.
   let menu = &shown.panels[0];
-  let (first, menu_there) = (menu.id, menu.there);
-  let from = this.path.split_last().and_then(|(_, above)| {
-    let beside = shown.panels.iter().rev().find(|p| p.path == above)?;
-    let d = DrawnOut {
-      menu: beside.full,
-      row: seed,
-      panel: full,
-    };
-    // The menu is zoomed away, a panel folds: what is beside it goes along.
-    Some(if above.is_empty() {
-      d.zoomed(zoom(beside.full, beside.now))
-    } else {
-      d.following(beside.full, beside.now)
-    })
-  });
-  let now = from.map_or_else(
-    || lithe::lerp_bounds(seed, full, ex.geometry),
-    |d| d.now(ex.geometry),
-  );
+  let (first, menu_seen, menu_there) = (menu.id, menu.seen, menu.there);
+  let from = drawn_from(&shown.panels, this);
+  let now = match (from, beside) {
+    (Some(d), _) => d.now(ex.geometry),
+    (_, Some(b)) => b.now(grown),
+    _ => lithe::lerp_bounds(seed, full, ex.geometry),
+  };
+  let visible = beside.map_or(ex.fill, |_| Emerge::seen(grown));
   // Opening, the rows' cascade is how the content comes: a fade of all of it
   // would only hide that. It goes as one.
   let going = host.motion().spring(
@@ -823,18 +911,20 @@ fn panel<V: MenuHost>(
     f32::from(u8::from(!open)),
     SpringCfg::SNAPPY,
   );
-  let there = lerp(ex.fill, ex.content_in, going.clamp(0.0, 1.0));
+  let there = match beside {
+    Some(_) => visible,
+    None => lerp(ex.fill, ex.content_in, going.clamp(0.0, 1.0)),
+  };
   let (with_menu, there) = if root {
     (1.0, there)
   } else {
-    let menu = host.motion().value(Key::from(("menu", first)));
-    let shown = Expansion::at(menu.unwrap_or(0.0)).fill;
-    (shown, there * shown.min(menu_there))
+    (menu_seen, there * menu_seen.min(menu_there))
   };
   let joined = from.is_none_or(|d| d.beside());
   shown.panels[i].now = now;
-  shown.panels[i].there = there;
-  shown.panels[i].lift = if joined { ex.lift * with_menu } else { 0.0 };
+  (shown.panels[i].seen, shown.panels[i].there) = (visible, there);
+  let lift = beside.map_or(ex.lift, |_| visible);
+  shown.panels[i].lift = if joined { lift * with_menu } else { 0.0 };
 
   let column = column(host, t, shown, i, &contents, cx);
   // A panel is laid out where it is drawn, or what clips it would lose it.
@@ -862,8 +952,11 @@ fn panel<V: MenuHost>(
   };
   let face = Face {
     ex,
+    visible,
+    radius: beside.map_or(ex.radius(4., 8.), |_| 8.0),
     now,
     from,
+    lifted: !root && turns_back(shown),
     open: open && shown.open,
     with_menu,
   };
@@ -874,9 +967,14 @@ fn panel<V: MenuHost>(
 #[derive(Clone, Copy)]
 struct Face {
   ex: Expansion,
+  /// How much of the surface is seen.
+  visible: f32,
+  radius: f32,
   now: Bounds<Pixels>,
   /// What it was drawn out of, if it is a panel.
   from: Option<DrawnOut>,
+  /// It is over the menu, not beside it.
+  lifted: bool,
   open: bool,
   /// How much of it is left as the menu it belongs to goes.
   with_menu: f32,
@@ -892,24 +990,27 @@ fn surfaces(
 ) -> Vec<AnyElement> {
   let Face {
     ex,
+    visible,
+    radius,
     now,
     from,
+    lifted,
     open,
     with_menu,
   } = face;
   let joined = from.is_none_or(|d| d.beside());
   // The box is on whole pixels and only clips and hits; the body is painted
   // where it is exactly.
-  let edge = t.edge.opacity(ex.fill * with_menu);
+  let edge = t.edge.opacity(visible * with_menu);
   let body = Body {
     fill: if from.is_none() {
-      ex.body(t.raised.opacity(0.0), t.raised)
+      mix(t.raised.opacity(0.0), t.raised, visible)
     } else {
       // The menu's own material, from behind it.
       t.raised.opacity(with_menu)
     },
-    radius: ex.radius(4., 8.),
-    shadow: if joined {
+    radius,
+    shadow: if joined && !(lifted && depth > 1) {
       Vec::new()
     } else {
       vec![shadow(t.shadow, ex.lift * with_menu)]
@@ -929,10 +1030,10 @@ fn surfaces(
   if open {
     surface = surface.occlude();
   }
-  let level = if joined {
-    Level::Joined(depth)
-  } else {
-    Level::Over(depth)
+  let level = match (joined, lifted) {
+    (true, false) => Level::Joined(depth),
+    (true, true) => Level::Lifted(depth),
+    (false, _) => Level::Over(depth),
   };
   let mut out = vec![
     gpui::deferred(surface)
@@ -943,7 +1044,14 @@ fn surfaces(
     let join = d.join(ex.geometry, t.raised.opacity(with_menu), edge);
     out.push(
       gpui::deferred(join.absolute().size_0())
-        .with_priority(priority(first, Level::Join))
+        .with_priority(priority(
+          first,
+          if lifted && depth > 1 {
+            Level::LiftedJoin
+          } else {
+            Level::Join
+          },
+        ))
         .into_any_element(),
     );
   }
@@ -1303,7 +1411,7 @@ fn row<V: MenuHost>(
               .flex_none()
               .text_size(px(12.))
               .text_color(t.faint.opacity(1.0 - pointed))
-              .child(item.hint),
+              .child(item.hint.clone()),
           )
           .children(ways)
           .children(leads.then(|| {
@@ -1532,6 +1640,22 @@ mod tests {
   }
 
   #[test]
+  fn a_panel_that_turned_back_is_over_the_menu() {
+    for root in 0..3 {
+      let at = |level| priority(root, level);
+      // Beside the menu, what comes out of a row is under it.
+      assert!(at(Level::Joined(1)) < at(Level::Joined(0)));
+      assert!(at(Level::Joined(2)) < at(Level::Joined(1)));
+      // Over it, the first of them still covers where the next comes out.
+      let menu = at(Level::Joined(0)).max(at(Level::Join));
+      assert!(at(Level::Lifted(2)) > menu);
+      assert!(at(Level::Lifted(1)) > at(Level::Lifted(2)));
+      assert!(at(Level::LiftedJoin) > at(Level::Lifted(1)));
+      assert!(at(Level::Over(9)) < priority(root + 1, Level::Shadows));
+    }
+  }
+
+  #[test]
   fn a_second_menu_leaves_the_first_where_it_is() {
     let mut m = menu();
     let first = m.shown[0].at;
@@ -1555,13 +1679,14 @@ mod tests {
       let control = Bounds::new(point(px(200.), px(y)), size(px(26.), px(24.)));
       let mut m = menu();
       let contents = m.shown[0].contents.clone();
-      m.open_under(control, contents);
+      m.open_beside(control, Line::Start, contents);
       let s = m.shown.last_mut().expect("just opened");
       place(
         &mut s.panels[0],
         (s.at, s.under),
         (120.0, 120.0),
         0.0,
+        None,
         screen,
       );
       let full = s.panels[0].full;
@@ -1575,13 +1700,41 @@ mod tests {
   }
 
   #[test]
+  fn a_panel_goes_on_the_way_the_last_one_went() {
+    let screen = size(px(1400.), px(800.));
+    for (x, on, left) in [
+      (500., None, false),
+      (500., Some(false), false),
+      (500., Some(true), true),
+      // No room further on: back, and over the menu.
+      (100., Some(true), false),
+      (1200., Some(false), true),
+    ] {
+      let mut m = menu();
+      let p = &mut m.shown[0].panels[0];
+      p.path = vec![2, 0];
+      p.seed = Bounds::new(point(px(x), px(300.)), size(px(WIDTH), px(34.)));
+      let h = (100.0, 100.0);
+      place(p, (Point::default(), None), h, 0.0, on, screen);
+      assert_eq!(p.turned, Some((left, false)), "{x} {on:?}");
+    }
+  }
+
+  #[test]
   fn late_rows_go_to_the_far_end() {
     let screen = size(px(1000.), px(800.));
     for (y, up) in [(100., false), (790., true)] {
       let mut m = menu();
       m.shown[0].at = point(px(500.), px(y));
       let (at, h) = (m.shown[0].at, height(2, &m.shown[0].contents.rows));
-      place(&mut m.shown[0].panels[0], (at, None), (h, h), 0.0, screen);
+      place(
+        &mut m.shown[0].panels[0],
+        (at, None),
+        (h, h),
+        0.0,
+        None,
+        screen,
+      );
       assert_eq!(m.shown[0].panels[0].turned, Some((false, up)));
       m.add(vec![MenuItem::new("a", "late", 9)]);
       let rows = &m.shown[0].contents.rows;

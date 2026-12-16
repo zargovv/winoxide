@@ -1,0 +1,35 @@
+//! Windows.
+
+mod act;
+mod aside;
+mod net;
+mod paper;
+mod status;
+mod tray;
+mod watch;
+
+pub use act::{close, forward, keep_out_of_focus, launch, minimize, open_panel, under_ours};
+pub use aside::{Aside, put_back, put_back_by};
+pub use net::Network;
+pub use paper::{around, paper, papered};
+pub use status::{Sound, now};
+pub use tray::Tray;
+pub use watch::{Watch, watch_tray};
+
+use windows::Win32::Foundation::HWND;
+
+fn hwnd(id: isize) -> HWND {
+  HWND(id as *mut core::ffi::c_void)
+}
+
+fn text(units: &[u16]) -> String {
+  let len = units.iter().position(|u| *u == 0).unwrap_or(units.len());
+  String::from_utf16_lossy(&units[..len])
+}
+
+fn class(h: HWND) -> String {
+  let mut name = [0u16; 128];
+  // SAFETY: the buffer goes with its length. It doesn't ask the window.
+  let len = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(h, &mut name) };
+  text(&name[..len.max(0) as usize])
+}

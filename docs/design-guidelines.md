@@ -144,3 +144,31 @@ the obvious: it opens an app, or turns on what runs in the background. A switch
 changes at once and leaves the menu open. An app that is stuck says "Not
 responding", and "Restart Winoxide" joins the menu at its far end, so that no row
 moves under the pointer.
+
+## Taskbar
+
+**What it is for:** see what is open, get to it, and the time.
+
+**Signature:** one piece that is as wide as what is on it. It parts into two
+when the tray goes to the corner, and shrinks to a handle when a window needs
+the space.
+
+**Rules**
+
+- Apps keep their place. Pins first, then the others in the order they came;
+  a window coming forward moves nothing.
+- The mark under an app says how much is open: a dot (only on another screen), a
+  short line (one window), a longer one (several). In front or wanting
+  attention, it is wide and in the accent.
+- One window: a click brings it forward or puts it away. Several: it asks which.
+- Pointing at it changes nothing on it: what there is to say is in the name above,
+  after a moment. On the way to the next thing the name stays, goes along, and its
+  words dissolve into the next ones.
+- Buttons reach from one to the next and down to the screen's edge. What is seen of
+  them is smaller.
+- A menu or the tray's popup comes out from beside its icon. The icon stays
+  where it is, lit for as long as it is open.
+- What can be moved is dragged: apps among their kind, tray icons between the bar
+  and their popup. The others make room at once.
+- It steps aside by itself only when a window lies over it, and altogether only
+  for full screen.

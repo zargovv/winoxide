@@ -65,6 +65,20 @@ impl Settings {
     value(&self.read(), name) == Some("on")
   }
 
+  #[must_use]
+  pub fn get(&self, name: &str) -> Option<String> {
+    value(&self.read(), name).map(str::to_string)
+  }
+
+  /// Changes one setting and leaves the others.
+  ///
+  /// # Errors
+  /// If it can't be written.
+  pub fn put(&self, name: &str, value: &str) -> io::Result<()> {
+    let _one_at_a_time = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+    write(self.file, &with(&self.read(), name, value))
+  }
+
   /// Changes one setting and leaves the others. `on` is asked when it is its
   /// turn: of several changes at once, the last one stays.
   ///

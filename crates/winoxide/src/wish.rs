@@ -13,6 +13,9 @@ pub const AGAIN: &str = "--again";
 /// Given by a run that the user had restarted, with its process: it still has
 /// to end.
 pub const AFTER: &str = "--after";
+/// Given by the guard after two crashes in a row: without what runs in the
+/// background.
+pub const BARE: &str = "--bare";
 const OPEN: &str = "--open";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +26,8 @@ pub enum Wish {
   Quiet,
   /// Started by the guard.
   Again,
+  /// Started by the guard for the second time.
+  Bare,
   /// Started by the run before, once that process has ended.
   After(u32),
   Open(App, Option<PathBuf>),
@@ -41,6 +46,9 @@ impl Wish {
     if first == AGAIN {
       return Self::Again;
     }
+    if first == BARE {
+      return Self::Bare;
+    }
     if first == AFTER {
       let process = args.get(1).and_then(|a| a.to_str()?.parse().ok());
       return process.map_or(Self::Quiet, Self::After);
@@ -57,7 +65,7 @@ impl Wish {
   pub fn args(&self) -> Option<Vec<OsString>> {
     Some(match self {
       Self::Menu => Vec::new(),
-      Self::Quiet | Self::Again | Self::After(_) => return None,
+      Self::Quiet | Self::Again | Self::Bare | Self::After(_) => return None,
       Self::Open(app, at) => {
         let id = OsString::from(app.id());
         let at = at.as_deref().map(Path::as_os_str).map(OsStr::to_owned);
@@ -81,6 +89,7 @@ mod tests {
     let there = Wish::Open(App::Explorer, Some(at.into()));
     assert_eq!(of(&[]), Wish::Menu);
     assert_eq!(of(&["--startup"]), Wish::Quiet);
+    assert_eq!(of(&["--bare"]), Wish::Bare);
     assert_eq!(of(&["--after", "12"]), Wish::After(12));
     assert_eq!(of(&["--open", "tasks"]), Wish::Open(App::Tasks, None));
     assert_eq!(of(&["--open", "explorer", at]), there);

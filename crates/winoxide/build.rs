@@ -11,6 +11,8 @@ fn main() {
     &[
       (2, "../../assets/app/files.ico"),
       (3, "../../assets/app/tasks.ico"),
+      (4, "../../assets/app/shutter.ico"),
+      (5, "../../assets/app/taskbar.ico"),
     ],
   );
 }

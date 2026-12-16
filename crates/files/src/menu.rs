@@ -158,7 +158,7 @@ impl Explorer {
       rows: rows.collect(),
     };
     self.about = MenuOf::Above;
-    self.menus.open_under(from, contents);
+    self.menus.open_beside(from, lithe::Line::Start, contents);
   }
 
   pub fn above_open(&self) -> bool {
@@ -478,6 +478,11 @@ impl MenuHost for Explorer {
 
   fn menus(&mut self) -> &mut Menus<Do> {
     &mut self.menus
+  }
+
+  fn turned_away(&mut self, cx: &mut Context<Self>) {
+    self.close_menu();
+    cx.notify();
   }
 
   fn chose(&mut self, act: Do, window: &mut Window, cx: &mut Context<Self>) -> bool {

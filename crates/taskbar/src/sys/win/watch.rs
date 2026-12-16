@@ -1,0 +1,524 @@
+//! Tells what windows there are, whenever that changes. Windows says when
+//! (`SetWinEventHook`, from outside); nothing is looked up in between. No
+//! window is asked anything that it would have to answer: one that hangs
+//! can't hold this up.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+use std::thread::JoinHandle;
+
+use async_channel::Sender as Events;
+use gpui::{Bounds, point, size};
+use lithe::platform::desktop;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+  DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+  GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{
+  GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+  QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+  CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, DispatchMessageW,
+  EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
+  EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+  EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EnumWindows, GW_OWNER, GWL_EXSTYLE,
+  GWL_STYLE, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect,
+  GetWindowThreadProcessId, HMENU, InternalGetWindowText, IsIconic, IsWindowVisible, IsZoomed,
+  KillTimer, MSG, OBJID_WINDOW, PostThreadMessageW, RegisterClassW, RegisterShellHookWindow,
+  RegisterWindowMessageW, SetTimer, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_DISPLAYCHANGE,
+  WM_ENDSESSION, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSW,
+  WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+use windows::core::{BOOL, PWSTR, w};
+
+use super::aside::Tell;
+use super::tray::Nudge;
+use crate::model::{Seen, Win, screen_of};
+use crate::sys::Event;
+
+/// How long news are gathered before the windows are looked at again.
+const GATHER: u32 = 50;
+/// What the shell hook says of a window that asks for attention.
+const FLASH: usize = 0x8006;
+
+/// The tray, while there is one.
+static TRAY: Mutex<Option<Nudge>> = Mutex::new(None);
+
+/// Looks after the tray too, from now on, or no more.
+pub fn watch_tray(tray: Option<Nudge>) {
+  *TRAY.lock().unwrap_or_else(PoisonError::into_inner) = tray;
+}
+
+thread_local! {
+  static WATCHER: RefCell<Option<Watcher>> = const { RefCell::new(None) };
+}
+
+/// Watches for as long as it is there.
+pub struct Watch {
+  thread: Option<JoinHandle<()>>,
+  id: u32,
+}
+
+impl Watch {
+  /// # Errors
+  /// If there can be no thread for it.
+  pub fn start(events: Events<Event>, bars: Tell) -> std::io::Result<Self> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new()
+      .name("taskbar-watch".into())
+      .spawn(move || {
+        // SAFETY: the id of this thread.
+        let _ = tx.send(unsafe { GetCurrentThreadId() });
+        serve(events, bars);
+      })?;
+    Ok(Self {
+      thread: Some(thread),
+      id: rx.recv().unwrap_or_default(),
+    })
+  }
+}
+
+impl Drop for Watch {
+  fn drop(&mut self) {
+    let Some(thread) = self.thread.take() else {
+      return;
+    };
+    // It may not have its message queue yet.
+    while !thread.is_finished() {
+      // SAFETY: asks our own thread to end.
+      unsafe {
+        let _ = PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0));
+      }
+      std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let _ = thread.join();
+  }
+}
+
+/// What a window's app is. It doesn't change while the window is there.
+#[derive(Clone)]
+struct Known {
+  process: u32,
+  app: String,
+  program: String,
+}
+
+struct Watcher {
+  events: Events<Event>,
+  bars: Tell,
+  window: HWND,
+  shell_hook: u32,
+  explorer_is_new: u32,
+  /// Something changed and is looked at soon.
+  due: bool,
+  last: Seen,
+  known: HashMap<isize, Known>,
+  wants: Vec<isize>,
+}
+
+fn serve(events: Events<Event>, bars: Tell) {
+  icons::prepare();
+  // SAFETY: an invisible window and hooks of this thread, all gone below.
+  unsafe {
+    let Some(window) = window() else { return };
+    let watcher = Watcher {
+      events,
+      bars,
+      window,
+      shell_hook: RegisterWindowMessageW(w!("SHELLHOOK")),
+      explorer_is_new: RegisterWindowMessageW(w!("TaskbarCreated")),
+      due: false,
+      last: Seen::default(),
+      known: HashMap::new(),
+      wants: Vec::new(),
+    };
+    WATCHER.set(Some(watcher));
+    let _ = RegisterShellHookWindow(window);
+    let hooks = [
+      (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+      (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+      (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+      (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE),
+      (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+    ]
+    .map(|(from, to)| SetWinEventHook(from, to, None, Some(heard), 0, 0, WINEVENT_OUTOFCONTEXT));
+    with(Watcher::look);
+    let mut msg = MSG::default();
+    while GetMessageW(&raw mut msg, None, 0, 0).as_bool() {
+      DispatchMessageW(&raw const msg);
+    }
+    for hook in hooks {
+      let _ = UnhookWinEvent(hook);
+    }
+    let _ = DeregisterShellHookWindow(window);
+    WATCHER.set(None);
+    let _ = DestroyWindow(window);
+  }
+}
+
+fn with(what: impl FnOnce(&mut Watcher)) {
+  WATCHER.with(|w| {
+    // Windows may call back while it is asked something.
+    if let Ok(mut w) = w.try_borrow_mut()
+      && let Some(w) = &mut *w
+    {
+      what(w);
+    }
+  });
+}
+
+/// Not a message-only window: those hear none of the broadcasts.
+///
+/// # Safety
+/// On the thread that will serve it.
+unsafe fn window() -> Option<HWND> {
+  let class = w!("Winoxide.Taskbar.Watch");
+  // SAFETY: registered once, or already there.
+  unsafe {
+    let module = GetModuleHandleW(None).ok()?;
+    RegisterClassW(&WNDCLASSW {
+      lpfnWndProc: Some(proc),
+      hInstance: module.into(),
+      lpszClassName: class,
+      ..WNDCLASSW::default()
+    });
+    CreateWindowExW(
+      WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0),
+      class,
+      w!(""),
+      WS_POPUP,
+      0,
+      0,
+      0,
+      0,
+      None,
+      None::<HMENU>,
+      Some(module.into()),
+      None,
+    )
+    .ok()
+  }
+}
+
+unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+  match msg {
+    WM_TIMER => {
+      // SAFETY: our own timer.
+      let _ = unsafe { KillTimer(Some(h), 1) };
+      with(Watcher::look);
+      return LRESULT(0);
+    }
+    WM_DISPLAYCHANGE => with(|w| {
+      w.say(Event::Screens);
+      w.soon();
+    }),
+    WM_TIMECHANGE | WM_POWERBROADCAST => with(|w| w.say(Event::Time)),
+    WM_SETTINGCHANGE => with(|w| w.say(Event::Look)),
+    // Windows ends, and us with it: Explorer keeps its setting for the next
+    // time, so it has to be the user's.
+    WM_ENDSESSION if wp.0 != 0 => super::put_back(),
+    _ => with(|w| {
+      if msg == w.shell_hook && wp.0 & 0xFFFF == FLASH {
+        w.wants.push(lp.0);
+        w.soon();
+      } else if msg == w.explorer_is_new {
+        w.bars.shown();
+      }
+    }),
+  }
+  // SAFETY: the default for our own window.
+  unsafe { DefWindowProcW(h, msg, wp, lp) }
+}
+
+unsafe extern "system" fn heard(
+  _: HWINEVENTHOOK,
+  event: u32,
+  h: HWND,
+  object: i32,
+  child: i32,
+  _: u32,
+  _: u32,
+) {
+  if object != OBJID_WINDOW.0 || child != 0 || h.is_invalid() {
+    return;
+  }
+  with(|w| {
+    if event == EVENT_OBJECT_SHOW {
+      let name = super::class(h);
+      if name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd" {
+        w.bars.shown();
+        return;
+      }
+    }
+    // Of all that moves and changes its name, only what is on the bar
+    // matters, and what comes forward or goes.
+    let moved = event == EVENT_OBJECT_LOCATIONCHANGE || event == EVENT_OBJECT_NAMECHANGE;
+    if !moved || w.known.contains_key(&(h.0 as isize)) {
+      w.soon();
+    }
+  });
+}
+
+impl Watcher {
+  fn say(&self, event: Event) {
+    let _ = self.events.send_blocking(event);
+  }
+
+  fn soon(&mut self) {
+    if !std::mem::replace(&mut self.due, true) {
+      // SAFETY: a timer of our own window.
+      unsafe {
+        SetTimer(Some(self.window), 1, GATHER, None);
+      }
+    }
+  }
+
+  fn look(&mut self) {
+    self.due = false;
+    // A new Explorer is in front of it, and what has ended may have had an
+    // icon.
+    if let Some(tray) = *TRAY.lock().unwrap_or_else(PoisonError::into_inner) {
+      tray.check();
+    }
+    let seen = self.seen();
+    if seen != self.last {
+      if lithe::platform::env_flag("TASKBAR_TRACE") {
+        let (front, ours) = (seen.front, seen.ours);
+        eprintln!("seen: front {front:?} ours {ours} filled {:?}", seen.filled);
+      }
+      self.last = seen.clone();
+      self.say(Event::Seen(seen));
+    }
+  }
+
+  fn seen(&mut self) -> Seen {
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only adds to `all`.
+    let front = unsafe {
+      let _ = EnumWindows(Some(each), LPARAM(&raw mut all as isize));
+      GetForegroundWindow()
+    };
+    all.retain(|h| belongs(*h));
+    self
+      .known
+      .retain(|id, _| all.iter().any(|h| h.0 as isize == *id));
+    let screens: Vec<Bounds<f32>> = desktop::monitors().iter().map(|m| m.rect).collect();
+    let front_id = front.0 as isize;
+    self.wants.retain(|id| *id != front_id);
+    let windows: Vec<Win> = all
+      .iter()
+      .filter_map(|h| self.window(*h, &screens))
+      .collect();
+    let owner = process_of(front);
+    // Our own menus and bars come in front without being it.
+    let ours = owner == std::process::id() && windows.iter().all(|w| w.id != front_id);
+    // While one window hands over to the next, none is: nothing has changed.
+    let between = front.is_invalid();
+    let keeps = ours || between;
+    let program = if ours { String::new() } else { program(owner) };
+    let name = program.rsplit('\\').next().unwrap_or_default();
+    let start = ["StartMenuExperienceHost.exe", "SearchHost.exe"];
+    Seen {
+      ours: ours || between && self.last.ours,
+      front: if keeps {
+        self.last.front
+      } else {
+        Some(front_id)
+      },
+      start: between && self.last.start || start.iter().any(|s| name.eq_ignore_ascii_case(s)),
+      filled: if keeps {
+        self.last.filled
+      } else {
+        filled(front, &screens)
+      },
+      windows,
+    }
+  }
+
+  fn window(&mut self, h: HWND, screens: &[Bounds<f32>]) -> Option<Win> {
+    let id = h.0 as isize;
+    let process = process_of(h);
+    let known = if let Some(known) = self.known.get(&id).filter(|k| k.process == process) {
+      known.clone()
+    } else {
+      let program = program(process);
+      let app = app_id(h).unwrap_or_else(|| program.to_lowercase());
+      let known = Known {
+        process,
+        app,
+        program,
+      };
+      self.known.insert(id, known.clone());
+      known
+    };
+    if known.app.is_empty() {
+      return None;
+    }
+    let mut title = [0u16; 256];
+    // SAFETY: the buffer goes with its length; reads what Windows remembers
+    // without asking the window.
+    let (len, minimized, maximized) = unsafe {
+      (
+        InternalGetWindowText(h, &mut title),
+        IsIconic(h).as_bool(),
+        IsZoomed(h).as_bool(),
+      )
+    };
+    let rect = frame(h);
+    Some(Win {
+      id,
+      app: known.app,
+      program: known.program,
+      title: super::text(&title[..len.max(0) as usize]),
+      screen: monitor(h).and_then(|m| screen_of(m, screens)).unwrap_or(0),
+      rect,
+      minimized,
+      maximized,
+      wants: self.wants.contains(&id),
+    })
+  }
+}
+
+unsafe extern "system" fn each(h: HWND, data: LPARAM) -> BOOL {
+  // SAFETY: `data` is the `Vec` in `seen`, alive for the whole enumeration.
+  let all = unsafe { &mut *(data.0 as *mut Vec<HWND>) };
+  all.push(h);
+  BOOL(1)
+}
+
+/// The rule of Windows' own taskbar, as far as it is documented: visible
+/// windows without an owner, unless they say otherwise.
+fn belongs(h: HWND) -> bool {
+  // SAFETY: plain queries.
+  unsafe {
+    if !IsWindowVisible(h).as_bool() {
+      return false;
+    }
+    let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+    if ex & WS_EX_APPWINDOW.0 == 0 {
+      let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+      if owned || ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 {
+        return false;
+      }
+    }
+    // On another virtual desktop, or an app from the Store that sleeps.
+    let mut cloaked = 0u32;
+    let asked = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+    if asked.is_ok() && cloaked != 0 {
+      return false;
+    }
+  }
+  !matches!(super::class(h).as_str(), "Progman" | "WorkerW")
+}
+
+pub(super) fn process_of(h: HWND) -> u32 {
+  let mut process = 0;
+  // SAFETY: writes one number.
+  unsafe {
+    GetWindowThreadProcessId(h, Some(&raw mut process));
+  }
+  process
+}
+
+pub(super) fn program(process: u32) -> String {
+  let mut path = [0u16; 1024];
+  let mut len = path.len() as u32;
+  // SAFETY: the handle is closed here; the buffer goes with its length.
+  unsafe {
+    let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) else {
+      return String::new();
+    };
+    let read = QueryFullProcessImageNameW(
+      handle,
+      PROCESS_NAME_WIN32,
+      PWSTR(path.as_mut_ptr()),
+      &raw mut len,
+    );
+    let _ = CloseHandle(handle);
+    if read.is_err() {
+      return String::new();
+    }
+  }
+  super::text(&path[..len as usize])
+}
+
+/// The id an app gave its window for the taskbar. Kept by Windows.
+fn app_id(h: HWND) -> Option<String> {
+  // SAFETY: the text handed out is freed here.
+  unsafe {
+    let store: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
+    let key = PKEY_AppUserModel_ID;
+    let value = store.GetValue(&raw const key).ok()?;
+    let text = PropVariantToStringAlloc(&raw const value).ok()?;
+    let id = text.to_string().unwrap_or_default();
+    CoTaskMemFree(Some(text.as_ptr().cast()));
+    (!id.is_empty()).then_some(id)
+  }
+}
+
+fn bounds(r: RECT) -> Bounds<f32> {
+  Bounds::new(
+    point(r.left as f32, r.top as f32),
+    size((r.right - r.left) as f32, (r.bottom - r.top) as f32),
+  )
+}
+
+/// Where a window is seen: without the invisible edges it is resized by.
+fn frame(h: HWND) -> Bounds<f32> {
+  let mut r = RECT::default();
+  // SAFETY: writes one rectangle.
+  unsafe {
+    let size = size_of::<RECT>() as u32;
+    let seen = DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size);
+    if seen.is_err() {
+      let _ = GetWindowRect(h, &raw mut r);
+    }
+  }
+  bounds(r)
+}
+
+fn monitor(h: HWND) -> Option<Bounds<f32>> {
+  let mut info = MONITORINFO {
+    cbSize: size_of::<MONITORINFO>() as u32,
+    ..MONITORINFO::default()
+  };
+  // SAFETY: writes one record of the stated size.
+  let known = unsafe {
+    let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+    GetMonitorInfoW(monitor, &raw mut info).as_bool()
+  };
+  known.then(|| bounds(info.rcMonitor))
+}
+
+/// The monitor a window fills to the last pixel, which a maximized one with a
+/// title bar doesn't count as.
+fn filled(h: HWND, screens: &[Bounds<f32>]) -> Option<usize> {
+  if h.is_invalid() || matches!(super::class(h).as_str(), "Progman" | "WorkerW") {
+    return None;
+  }
+  // SAFETY: plain queries.
+  let framed = unsafe {
+    let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+    !IsWindowVisible(h).as_bool() || IsZoomed(h).as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0
+  };
+  let (is, all) = (frame(h), monitor(h)?);
+  let fills = is.left() <= all.left()
+    && is.top() <= all.top()
+    && is.right() >= all.right()
+    && is.bottom() >= all.bottom();
+  if framed || !fills {
+    return None;
+  }
+  screen_of(all, screens)
+}

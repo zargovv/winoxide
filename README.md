@@ -2,7 +2,8 @@
 
 Responsive companions to Windows' own tools, built on lithe. They run beside
 the stock ones and disable nothing: a Task Manager and an Explorer in one
-program, `winoxide.exe`, which sits in the tray.
+program, `winoxide.exe`, which sits in the tray. Screenshots and a floating
+taskbar can be switched on in its menu.
 
 | Path | What |
 | --- | --- |
@@ -12,6 +13,8 @@ program, `winoxide.exe`, which sits in the tray.
 | `crates/files` | The Explorer |
 | `crates/winoxide` | The program: the tray icon, its menu, and the guard that restarts it after a crash |
 | `crates/plugin` | How it runs an app: on a window thread of its own |
+| `crates/shutter`, `crates/shutter-core` | Screenshots |
+| `crates/taskbar` | The floating taskbar, and Windows' own put aside while it runs |
 | `crates/look` | What they share on screen: colors, buttons, menus |
 | `crates/icons` | Icons of programs and file types |
 | `docs/decisions.md` | How they stay responsive and safe |
@@ -42,6 +45,23 @@ Explorer's "Show hidden files". If an app stops responding, the menu says so and
 offers to restart Winoxide. Quitting closes the apps' windows too. "Start
 with Windows" is off until it is chosen.
 
+**Shutter** takes pictures of the screen: `Print Screen` frames something,
+`Ctrl+Print Screen` takes the screen, `Shift+Print Screen` the same area again.
+It is off until its row in the menu is ticked; what it does, its recent
+pictures and its settings are beside that row. If you have the older Shutter,
+quit it first.
+
+**Taskbar** (first version) floats at the lower edge of each screen, as wide as
+what is on it. It is off until its row in the menu is ticked. While it is on,
+Windows' own is hidden; that comes back as it was when you switch it off, quit,
+or after a crash. A click brings a window forward or minimizes it, a right click has the
+rest, a middle click opens one more, and dragging puts it elsewhere; scroll over
+the volume to change it. The arrow opens the other programs' tray icons: drag
+them onto the bar to keep them in sight, or back. "Each screen shows apps" in its settings
+chooses between a screen's own windows and all of them. "Tray icons" there
+leaves them to Windows' own bar instead. If Windows' bar is ever missing:
+`winoxide.exe --restore`.
+
 **Command line:** `winoxide.exe` opens the menu at the pointer if it runs
 already; `--open explorer [folder]` and `--open tasks` open an app, and a folder
 alone opens the Explorer there.
@@ -49,6 +69,8 @@ alone opens the Explorer there.
 For checks: `TASKS_DEMO` / `FILES_DEMO` run scripted steps and `TASKS_TRACE` /
 `FILES_TRACE` print frame times. `tasks-core`'s example `probe` prints what the
 sampler sees. `files-core`'s example `stuck` is a drop target that hangs;
-`FILES_REHEARSE_DRAG` drags onto it without a mouse. `WINOXIDE_STATE` names another
+`FILES_REHEARSE_DRAG` drags onto it without a mouse. `SHUTTER_DEMO` scripts Shutter
+(its own pictures folder, the clipboard left alone), `TASKBAR_DEMO` the taskbar;
+`WINOXIDE_TASKBAR=leave` keeps Windows' own where it is. `WINOXIDE_STATE` names another
 folder for what is remembered. `WINOXIDE_APART=<name>` makes a run of its own beside the
 one in use.

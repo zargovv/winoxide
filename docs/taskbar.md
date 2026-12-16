@@ -1,7 +1,10 @@
-# The floating taskbar (proposal)
+# The floating taskbar
 
 A bar with round corners in the middle of the screen's lower edge, as wide as
-what is on it. A background plugin: off until the user turns it on.
+what is on it. A background plugin (`crates/taskbar`): off until the user turns
+it on. The first version is built and ran once for 80 s on a real desktop (see
+"The first version, tried"); what came after that only on a desktop that isn't
+shown ("Since then"). What is missing is under "Not yet".
 
 *Seen* = checked on Windows 26300.10248 or in other projects' source, December
 2026. *To try* = expected, not tested.
@@ -35,6 +38,20 @@ what is on it. A background plugin: off until the user turns it on.
 3. If Winoxide crashes, the guard does (see plugins.md).
 4. If both are gone: the next start, `winoxide.exe --restore`, or by hand in
    Settings > Personalization > Taskbar. With B also a restart of Explorer.
+
+How it is built (`sys/win/aside.rs`, the only file that touches Windows' bar):
+
+- A thread of its own asks Explorer, and waits for it. The state found goes to
+  `taskbar-was.txt` with the id of the process that changed it.
+- It hides the bars 1.8 s after the setting was changed, looks whether they are
+  gone, and tries twice more. Then it puts all back and says so.
+- `SetWinEventHook` tells when a bar is shown, `TaskbarCreated` when Explorer is
+  new: they are hidden again. More than 12 times in 10 s means that Windows
+  wants its bar, and it gets it.
+- Back it goes when switched off, at the end of `winoxide.exe`, when Windows
+  ends the session, by the guard (only what its own process changed), and at
+  the next start. `--restore` does it by hand: the file is gone then, which the
+  running bar takes as the user's word and switches itself off.
 
 ## The space beside it
 
@@ -74,6 +91,9 @@ like a drop and flows back, on springs.
 | Windows+1..9 | - | keeps following Windows' own pins |
 | Closing windows of admin apps | one admin prompt | as in Task Manager |
 
+**Each screen shows apps**: *Open on that screen* (default; a pin with windows
+elsewhere has a dot) or *Open on any screen*: every bar has all windows.
+
 ## Other programs' tray icons
 
 The hardest part. There is no official list of them.
@@ -84,11 +104,35 @@ The hardest part. There is no official list of them.
    icons with name and click while the taskbar is shown, and **nothing at all
    while it is hidden**. So it is of no use with B, except for reading the
    icons at a moment when the old bar is out anyway.
-3. **A window that poses as the taskbar** to receive what programs send it, and
+3. **A window in the taskbar's place** to receive what programs send it, and
    passes it on. Complete, pictures and menus included; RetroBar does it. But it
-   sits between every program and Windows. Against our rules; only as an
-   explicit choice, if at all.
+   sits between every program and Windows. **Built**, as the user asked for a
+   popup of our own, and a setting: "Tray icons: In this taskbar / In Windows'
+   own taskbar", which is way 1.
 4. A DLL in Explorer (YASB, Seelen UI). No.
+
+How way 3 is built (`sys/win/tray.rs`, and `notice.rs` for what is sent):
+
+- The window is there only while the bar is on and Windows' own is aside. A
+  thread of its own serves it and does nothing else, as programs wait for it.
+- Everything goes on to Explorer, which gets a second at most and is given up
+  on at once if it hangs. Its tray stays complete and it shows the
+  notifications. If ours is gone, also by a crash, programs find Explorer's.
+- It has to be the first of its class. That is looked at when windows change,
+  not on a timer.
+- When it comes, programs are told that there is a new taskbar, as Explorer
+  does: they add their icons again. A program that doesn't listen to that is
+  missing until it is restarted; Windows' own bar has it.
+- An icon is remembered by its id, or else by its program and number, in
+  `taskbar-tray.txt`: on the bar or in the popup, and in which order. New ones
+  go to the popup.
+- Windows doesn't let us tell a program that runs as administrator of a click.
+  It says so; "Windows' taskbar for a moment" in the bar's menu has its icon.
+- Winoxide's own icon is left out: it has a button.
+
+## Not yet
+
+Live previews and the copies in progress. An app that is ended by its menu is asked to close, nothing more.
 
 ## Ideas
 
@@ -97,7 +141,6 @@ The hardest part. There is no official list of them.
 - **Copies in progress** as a small pill beside the bar.
 - **Drop on it**: files held over an app bring it forward; dropped on Explorer's
   button they offer the pinned folders.
-- **Each screen shows its own windows**, with the choice of all on each.
 - **Scroll** over the volume, middle click for a new window.
 - **Shutter's** roll of recent captures.
 - Later: what is playing, unread counts for apps that offer them officially.
@@ -111,8 +154,10 @@ The hardest part. There is no official list of them.
   it asks of other programs may be waited for.
 - **Three screens**: one window each; screens come and go, scales differ.
 - **Keyboard and screen readers** have to reach it like the real one.
-- **Glass.** Whether Windows can blur behind a round shape that changes size is
-  to try; otherwise it is solid.
+- **Glass.** Windows' own covers whole windows, so the bar draws Mica itself: the
+  wallpaper, blurred (`mica.rs`). It shows no windows behind the bar, as Mica
+  never does. Each point has a share of the whole wallpaper's color: with a dark
+  corner behind it, the separated tray was plain gray.
 
 ## The trial
 
@@ -148,3 +193,46 @@ that a bar was shown.
 Still open: Start, quick settings and notifications without the old bar; the
 pointer at the edge; hours of use, sleep, screens coming and going, full-screen
 games, and Explorer restarting. These come with the first version, used by hand.
+
+## The first version, tried
+
+One run of 80 s on the same three screens, used by hand, ended by its own quit.
+A script noted which bars were visible and the class of the window in front.
+
+| Question | Seen |
+| --- | --- |
+| Does the old bar go away? | Yes. Side screens after about 2 s, the main one a second later: Explorer brought it out once more. Then not again by itself. |
+| The tray arrow? | Used three times. Windows' bar came out each time, **on all three screens**, though only the main one is asked for, and went again in about a second once it was left (once it stayed some seconds with another window in front; why isn't known). |
+| Quick settings, Start, notifications? | Quick settings opened. So did one of Windows' own panels, three times; which one can't be told from its class. Where they appear wasn't noted. |
+| Is it put back? | Yes, at the quit: all three bars, the state, and the setting Windows stores. |
+
+Not tried for real: an end by force, `--restore`, full-screen games, sleep,
+screens coming and going, hours of use.
+
+## Since then
+
+Checked on a desktop that isn't shown and has no Explorer, with a program that
+shows seven icons the usual way:
+
+| Question | Seen |
+| --- | --- |
+| Do icons come, change and go? | Yes, also again after the bar was switched off and on, and after Winoxide was ended by force. |
+| Do clicks arrive? | Left, right, double, and the pointer over it, each at the right icon. |
+| Does what is dragged stay? | On the bar and in the popup, and after a new start. |
+| Does Winoxide's menu disturb the bar? | It isn't drawn once while the menu opens and closes. |
+
+**The flicker** seen on a real desktop when Winoxide's menu opens did not show
+there. For a moment no window is in front while the menu takes over, and the bar
+took that for a change: the mark of the app in front went out, and the bar could
+tuck away. It no longer does. Whether that was all of it is to be seen on a real
+desktop.
+
+**Menus under the bar.** Switched on from Winoxide's own menu, the bar was
+placed after that menu and so over it, submenus included. A new bar goes under
+what is open of ours now, and the menu comes on top again with each panel it
+opens. A press on the bar raised it, too, as gpui activates any window that is
+pressed; lithe's copy no longer does that to a window that isn't to be activated.
+
+To try for real: closing menus by a press outside (a hidden desktop has no
+mouse), passing icons on to Explorer, menus of programs opened from our
+tray, programs that run as administrator, two densities at once.

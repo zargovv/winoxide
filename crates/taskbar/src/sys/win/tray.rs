@@ -1,0 +1,373 @@
+//! Receives the icons other programs show in the tray.
+//!
+//! Programs send them to the first window of a certain class, which is
+//! Explorer's. While the bar is on, a window of ours with that class is in
+//! front of it. Everything is passed on to Explorer, so that its own tray is
+//! complete at any moment: ours gone, for whatever reason, programs find
+//! Explorer's again and nothing has to be put back.
+//!
+//! Programs wait for the answer. So this thread does nothing else, and waits
+//! for Explorer only for a moment.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use async_channel::Sender as Events;
+use gpui::{Bounds, Point};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+  AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
+  DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, GetWindowRect, HMENU, HWND_BROADCAST,
+  HWND_TOPMOST, IsWindow, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW,
+  RegisterWindowMessageW, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+  SendMessageTimeoutW, SendNotifyMessageW, SetWindowPos, WM_APP, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
+  WM_USER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+use windows::core::{PCWSTR, w};
+
+use super::aside;
+use crate::notice::{Press, Table, Wire};
+use crate::sys::Event;
+
+/// Look whether we are still first, and which programs are gone.
+const CHECK: u32 = WM_APP + 61;
+/// So long Explorer may take for its part, while a program waits.
+const EXPLORER: u32 = 1000;
+
+struct Shared {
+  table: Mutex<Table>,
+  /// Where the icon pressed last is on the screen: programs ask, to put
+  /// something beside it.
+  place: Mutex<Bounds<f32>>,
+  events: Events<Event>,
+}
+
+/// The one there is. The window's procedure has no other way to it.
+static SHARED: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
+
+fn shared() -> Option<Arc<Shared>> {
+  SHARED
+    .lock()
+    .unwrap_or_else(PoisonError::into_inner)
+    .clone()
+}
+
+/// The tray, for as long as this is there.
+pub struct Tray {
+  shared: Arc<Shared>,
+  window: isize,
+  thread: Option<JoinHandle<()>>,
+}
+
+/// Asks it to look after itself.
+#[derive(Clone, Copy)]
+pub struct Nudge(isize);
+
+impl Nudge {
+  pub fn check(self) {
+    // SAFETY: only leaves a message for our own window.
+    unsafe {
+      let _ = PostMessageW(Some(super::hwnd(self.0)), CHECK, WPARAM(0), LPARAM(0));
+    }
+  }
+}
+
+impl Tray {
+  /// # Errors
+  /// If there can be no thread or window for it.
+  pub fn start(events: Events<Event>) -> std::io::Result<Self> {
+    let shared = Arc::new(Shared {
+      table: Mutex::default(),
+      place: Mutex::default(),
+      events,
+    });
+    *SHARED.lock().unwrap_or_else(PoisonError::into_inner) = Some(shared.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new()
+      .name("taskbar-tray".into())
+      .spawn(move || serve(&tx))?;
+    let window = rx.recv().ok().flatten();
+    Ok(Self {
+      shared,
+      window: window.ok_or(std::io::ErrorKind::Other)?,
+      thread: Some(thread),
+    })
+  }
+
+  #[must_use]
+  pub fn nudge(&self) -> Nudge {
+    Nudge(self.window)
+  }
+
+  /// Tells an icon's program that it was pressed. `place` is where the icon
+  /// is, `at` the pointer.
+  ///
+  /// # Errors
+  /// In words for the user, if Windows doesn't let us.
+  pub fn press(
+    &self,
+    id: u64,
+    press: Press,
+    at: Point<f32>,
+    place: Bounds<f32>,
+  ) -> Result<(), String> {
+    let table = self.shared.table.lock();
+    let table = table.unwrap_or_else(PoisonError::into_inner);
+    let Some(entry) = table.all.iter().find(|e| e.id == id) else {
+      return Ok(());
+    };
+    *self
+      .shared
+      .place
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner) = place;
+    let window = HWND(entry.window as usize as *mut core::ffi::c_void);
+    if entry.callback == 0 {
+      return Ok(());
+    }
+    // SAFETY: only leaves messages; a window that is gone is an error.
+    unsafe {
+      if press != Press::Over {
+        // Its menu has to come in front, or it wouldn't close again.
+        let _ = AllowSetForegroundWindow(super::watch::process_of(window));
+      }
+      for (wp, lp) in entry.messages(press, (at.x as i32, at.y as i32)) {
+        let said = PostMessageW(Some(window), entry.callback, WPARAM(wp), LPARAM(lp));
+        if said.is_err_and(|e| e.code() == ERROR_ACCESS_DENIED.to_hresult()) {
+          return Err("It runs as administrator. Use its icon in Windows' own taskbar.".into());
+        }
+      }
+    }
+    Ok(())
+  }
+}
+
+impl Drop for Tray {
+  fn drop(&mut self) {
+    // SAFETY: only leaves a message for our own window.
+    unsafe {
+      let _ = PostMessageW(
+        Some(super::hwnd(self.window)),
+        WM_CLOSE,
+        WPARAM(0),
+        LPARAM(0),
+      );
+    }
+    if let Some(thread) = self.thread.take() {
+      // It may wait for Explorer, but not for long.
+      for _ in 0..300 {
+        if thread.is_finished() {
+          let _ = thread.join();
+          break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+      }
+    }
+    let mut one = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    // Switched on again meanwhile, it is the next one's.
+    one.take_if(|s| Arc::ptr_eq(s, &self.shared));
+  }
+}
+
+fn serve(ready: &std::sync::mpsc::Sender<Option<isize>>) {
+  // SAFETY: a window of this thread, gone when it ends.
+  unsafe {
+    let window = window();
+    let _ = ready.send(window.map(|w| w.0 as isize));
+    let Some(window) = window else { return };
+    // Programs with fewer rights than ours send their icons too.
+    let _ = ChangeWindowMessageFilterEx(window, WM_COPYDATA, MSGFLT_ALLOW, None);
+    come_first(window);
+    // As Explorer does when it is new: programs add their icons again.
+    let created = RegisterWindowMessageW(w!("TaskbarCreated"));
+    let _ = SendNotifyMessageW(HWND_BROADCAST, created, WPARAM(0), LPARAM(0));
+    let mut msg = MSG::default();
+    while GetMessageW(&raw mut msg, None, 0, 0).as_bool() {
+      DispatchMessageW(&raw const msg);
+    }
+    let _ = DestroyWindow(window);
+  }
+}
+
+/// Never shown. It is where Explorer's is, for programs that ask.
+///
+/// # Safety
+/// On the thread that will serve it.
+unsafe fn window() -> Option<HWND> {
+  let class = w!("Shell_TrayWnd");
+  // SAFETY: registered once for this program, or already there.
+  unsafe {
+    let module = GetModuleHandleW(None).ok()?;
+    RegisterClassW(&WNDCLASSW {
+      lpfnWndProc: Some(proc),
+      hInstance: module.into(),
+      lpszClassName: class,
+      ..WNDCLASSW::default()
+    });
+    let mut r = RECT::default();
+    if let Some(real) = aside::main_bar() {
+      let _ = GetWindowRect(real, &raw mut r);
+    }
+    CreateWindowExW(
+      WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+      class,
+      w!(""),
+      WS_POPUP,
+      r.left,
+      r.top,
+      r.right - r.left,
+      r.bottom - r.top,
+      None,
+      None::<HMENU>,
+      Some(module.into()),
+      None,
+    )
+    .ok()
+  }
+}
+
+/// Programs look for the first window of this class.
+fn come_first(window: HWND) {
+  // SAFETY: the order of our own window; it isn't shown by this.
+  unsafe {
+    let first = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null());
+    if first.is_ok_and(|f| f == window) {
+      return;
+    }
+    let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, keep);
+  }
+}
+
+unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+  match msg {
+    // SAFETY: Windows hands over a whole structure for the call's time.
+    WM_COPYDATA => return unsafe { sent(wp, lp) },
+    CHECK => {
+      come_first(h);
+      prune();
+      return LRESULT(0);
+    }
+    // SAFETY: ends this thread's loop.
+    WM_CLOSE => unsafe {
+      PostQuitMessage(0);
+      return LRESULT(0);
+    },
+    WM_DESTROY => return LRESULT(0),
+    // What else programs say to the taskbar is Explorer's.
+    // Numbers above these are broadcast, and it hears those itself.
+    _ if (WM_USER..0xC000).contains(&msg) => return pass_on(msg, wp, lp),
+    _ => {}
+  }
+  // SAFETY: the default for our own window.
+  unsafe { DefWindowProcW(h, msg, wp, lp) }
+}
+
+/// # Safety
+/// `lp` is what came with `WM_COPYDATA`.
+unsafe fn sent(wp: WPARAM, lp: LPARAM) -> LRESULT {
+  // SAFETY: as promised above; the data is as long as it says.
+  let (kind, bytes) = unsafe {
+    let Some(data) = (lp.0 as *const COPYDATASTRUCT).as_ref() else {
+      return LRESULT(0);
+    };
+    if data.lpData.is_null() {
+      return pass_on(WM_COPYDATA, wp, lp);
+    }
+    let len = data.cbData as usize;
+    (
+      data.dwData,
+      std::slice::from_raw_parts(data.lpData.cast::<u8>(), len),
+    )
+  };
+  let Some(shared) = shared() else {
+    return pass_on(WM_COPYDATA, wp, lp);
+  };
+  match kind {
+    // An icon.
+    1 => {
+      let Some(wire) = Wire::read(bytes) else {
+        return pass_on(WM_COPYDATA, wp, lp);
+      };
+      // Winoxide has its own button on the bar.
+      let handle = |h: u32| HWND(h as usize as *mut core::ffi::c_void);
+      if super::watch::process_of(handle(wire.window)) == std::process::id() {
+        return pass_on(WM_COPYDATA, wp, lp);
+      }
+      let taken = {
+        let mut table = shared.table.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = table.shown();
+        let taken = table.heard(
+          &wire,
+          |icon| icons::of_handle(icon as usize as isize),
+          |window| super::watch::program(super::watch::process_of(handle(window))),
+        );
+        let now = table.shown();
+        if now != before {
+          let _ = shared.events.try_send(Event::Tray(now));
+        }
+        taken
+      };
+      // Its own list stays complete, and it shows the notifications.
+      pass_on(WM_COPYDATA, wp, lp);
+      LRESULT(isize::from(taken))
+    }
+    // Where an icon is: its corners, in two questions.
+    3 => {
+      let word = |at: usize| {
+        let four = bytes.get(at..at + 4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(four))
+      };
+      let (which, window, uid) = (word(4), word(16), word(20));
+      let known = {
+        let table = shared.table.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = table.all.iter();
+        all.any(|e| Some(e.window) == window && (Some(e.uid) == uid || e.guid.is_some()))
+      };
+      let place = *shared.place.lock().unwrap_or_else(PoisonError::into_inner);
+      if !known || place.size.width < 1.0 {
+        return pass_on(WM_COPYDATA, wp, lp);
+      }
+      let at = if which == Some(2) {
+        place.bottom_right()
+      } else {
+        place.origin
+      };
+      let (x, y) = (at.x as i32 & 0xFFFF, at.y as i32 & 0xFFFF);
+      LRESULT((x | y << 16) as isize)
+    }
+    _ => pass_on(WM_COPYDATA, wp, lp),
+  }
+}
+
+/// Explorer's part, and its answer.
+fn pass_on(msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+  let Some(real) = aside::main_bar() else {
+    return LRESULT(1);
+  };
+  let mut answer = 0usize;
+  // SAFETY: what `lp` points to lives until we answer; we wait no longer.
+  unsafe {
+    let flags = SMTO_ABORTIFHUNG;
+    SendMessageTimeoutW(real, msg, wp, lp, flags, EXPLORER, Some(&raw mut answer));
+  }
+  LRESULT(answer as isize)
+}
+
+/// Programs that were ended take no leave.
+fn prune() {
+  let Some(shared) = shared() else { return };
+  let mut table = shared.table.lock().unwrap_or_else(PoisonError::into_inner);
+  let before = table.all.len();
+  table.all.retain(|e| {
+    let window = HWND(e.window as usize as *mut core::ffi::c_void);
+    // SAFETY: a plain query.
+    unsafe { IsWindow(Some(window)) }.as_bool()
+  });
+  if table.all.len() != before {
+    let _ = shared.events.try_send(Event::Tray(table.shown()));
+  }
+}

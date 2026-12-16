@@ -1,0 +1,122 @@
+//! Elsewhere there is no taskbar to replace: the bar can be built and its
+//! parts tested, and that is all.
+
+use async_channel::Sender as Events;
+use gpui::{Bounds, Point};
+
+use super::{Event, Now, Panel};
+use crate::mica::Paper;
+use crate::notice::Press;
+
+pub struct Aside;
+
+#[derive(Clone)]
+pub struct Tell;
+
+impl Aside {
+  pub fn put(_events: Events<Event>) -> std::io::Result<Self> {
+    Ok(Self)
+  }
+  pub fn tell(&self) -> Tell {
+    Tell
+  }
+  pub fn lend(&self) {}
+  pub fn reserve(&self, _places: Vec<(isize, Bounds<f32>)>) {}
+  pub fn end(self) {}
+}
+
+pub fn put_back() {}
+pub fn put_back_by(_process: u32) {}
+
+pub struct Watch;
+
+impl Drop for Watch {
+  fn drop(&mut self) {}
+}
+
+impl Watch {
+  pub fn start(_events: Events<Event>, _bars: Tell) -> std::io::Result<Self> {
+    Ok(Self)
+  }
+}
+
+pub struct Sound;
+
+impl Sound {
+  pub fn start(_events: Events<Event>) -> std::io::Result<Self> {
+    Ok(Self)
+  }
+  pub fn step(&self, _by: f32) {}
+  pub fn mute(&self) {}
+}
+
+#[must_use]
+pub fn now() -> Now {
+  Now::default()
+}
+
+pub fn keep_out_of_focus(_id: isize) {}
+pub fn under_ours(_id: isize, _bars: &[isize]) {}
+pub fn forward(_id: isize) {}
+pub fn minimize(_id: isize) {}
+
+pub fn close(_id: isize) -> Result<(), String> {
+  Ok(())
+}
+
+pub fn launch(_app: &str, _program: &str) -> Result<(), String> {
+  Ok(())
+}
+
+pub fn open_panel(_panel: Panel) {}
+
+#[must_use]
+pub fn paper(_screen: Bounds<f32>, _all: Bounds<f32>) -> Option<Paper> {
+  None
+}
+
+#[must_use]
+pub fn around(screens: &[Bounds<f32>]) -> Bounds<f32> {
+  screens.first().copied().unwrap_or_default()
+}
+
+pub struct Network;
+
+impl Network {
+  #[must_use]
+  pub fn start(_events: Events<Event>) -> Self {
+    Self
+  }
+}
+
+#[derive(Clone, Copy)]
+pub struct Nudge;
+
+pub fn watch_tray(_tray: Option<Nudge>) {}
+
+pub struct Tray;
+
+impl Tray {
+  pub fn start(_events: Events<Event>) -> std::io::Result<Self> {
+    Ok(Self)
+  }
+  pub fn nudge(&self) -> Nudge {
+    Nudge
+  }
+  pub fn press(&self, _: u64, _: Press, _: Point<f32>, _: Bounds<f32>) -> Result<(), String> {
+    Ok(())
+  }
+}
+
+#[must_use]
+pub fn papered() -> Option<std::time::SystemTime> {
+  None
+}
+
+// Dropping them means something on Windows.
+impl Drop for Network {
+  fn drop(&mut self) {}
+}
+impl Drop for Tray {
+  fn drop(&mut self) {}
+}

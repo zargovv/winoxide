@@ -111,8 +111,7 @@ pub(crate) fn serve(
       }
       Order::Ping => shared.pulse.answer(),
       // The next window finds it as it was remembered.
-      Order::Set(..) => {}
-      Order::Stop => return,
+      Order::Set(..) | Order::Start | Order::Stop => {}
     }
   }
 }
@@ -172,7 +171,7 @@ fn live(
             }
             Order::Set(control, value) => cx.update(|cx| app.told(control, value, cx)),
             Order::Ping => pulse.answer(),
-            Order::Stop => {}
+            Order::Start | Order::Stop => {}
           }
           order = orders.recv().await;
         }

@@ -24,14 +24,33 @@ use lithe::platform::tray::Tray;
 use shell::{Event, Shell};
 use wish::Wish;
 
-const ICONS: lithe::assets::Files = lithe::embed!(
-  "../../../assets/icons/",
-  "chevron.svg",
-  "close.svg",
-  "program.svg",
-  "newwindow.svg",
-  "restart.svg",
+/// What the menu draws: our own glyphs, and those of the plugins' controls.
+macro_rules! glyphs {
+  ($($name:literal in $dir:literal),* $(,)?) => {
+    &[$((
+      concat!($name, ".svg"),
+      include_bytes!(concat!("../../../assets/", $dir, "/", $name, ".svg")),
+    )),*]
+  };
+}
+
+const ICONS: lithe::assets::Files = glyphs!(
+  "chevron" in "icons",
+  "close" in "icons",
+  "program" in "icons",
+  "newwindow" in "icons",
+  "restart" in "icons",
+  "aperture" in "shutter/icons",
+  "screen" in "shutter/icons",
+  "repeat" in "shutter/icons",
+  "timer" in "shutter/icons",
+  "roll" in "shutter/icons",
+  "folder" in "shutter/icons",
+  "settings" in "shutter/icons",
 );
+
+/// Puts Windows' own taskbar back, whatever happened to us.
+const RESTORE: &str = "--restore";
 
 /// The jobs of a process that isn't Winoxide itself.
 fn helper(args: &[OsString]) -> Option<ExitCode> {
@@ -43,6 +62,7 @@ fn helper(args: &[OsString]) -> Option<ExitCode> {
     files_core::helper::FLAG => files_core::helper::serve(),
     tasks_core::action::FLAG => return Some(tasks::perform(&text())),
     guard::FLAG => guard::serve(&text()),
+    RESTORE => taskbar::put_back(),
     _ => return None,
   }
   Some(ExitCode::SUCCESS)
@@ -59,13 +79,15 @@ fn main() -> ExitCode {
   }
   let (tx, events) = async_channel::unbounded();
   let again = tx.clone();
+  let asked = tx.clone();
   let only = sys::claim_single_run(wish.args().as_deref(), move |args| {
     let _ = again.send_blocking(Event::Wish(Wish::of(&args)));
   });
   if !only {
     return ExitCode::SUCCESS;
   }
-  guard::post(wish == Wish::Again);
+  guard::post(&wish);
+  let bare = wish == Wish::Bare;
   gpui_platform::application()
     .with_assets(lithe::Assets::new(ICONS))
     .with_quit_mode(QuitMode::Explicit)
@@ -74,7 +96,7 @@ fn main() -> ExitCode {
       let tray = Tray::start("Winoxide", "Winoxide", move |e| {
         let _ = tx.send_blocking(Event::Tray(e));
       });
-      let shell = cx.new(|cx| Shell::new(tray, cx));
+      let shell = cx.new(|cx| Shell::new(tray, asked, bare, cx));
       if let Ok(script) = std::env::var("WINOXIDE_DEMO") {
         lithe::script::run(shell.downgrade(), &script, cx, Shell::demo);
       }
@@ -84,17 +106,20 @@ fn main() -> ExitCode {
         match wish {
           Wish::Open(..) => shell.update(cx, |s, cx| s.heard(Event::Wish(wish), cx)),
           Wish::Quiet | Wish::After(_) => {}
-          Wish::Menu | Wish::Again => {
+          Wish::Menu | Wish::Again | Wish::Bare => {
             // Not before the icon is there.
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            let (title, body) = if wish == Wish::Again {
-              ("Winoxide stopped unexpectedly", "It was started again.")
-            } else {
+            let (title, body) = match wish {
+              Wish::Again => ("Winoxide stopped unexpectedly", "It was started again."),
+              Wish::Bare => (
+                "Winoxide kept stopping",
+                "What runs in the background, such as Shutter or the taskbar, was left off this time. Its menu turns it on.",
+              ),
               // Windows 11 keeps new icons behind the arrow: say where it is.
-              (
+              _ => (
                 "Winoxide is in the tray",
                 "Click its icon to open the Explorer or the Task Manager.",
-              )
+              ),
             };
             shell.update(cx, |s, _| s.say(title, body));
           }
@@ -105,5 +130,7 @@ fn main() -> ExitCode {
       })
       .detach();
     });
+  // The taskbar has no time to end by itself when all of it ends.
+  taskbar::put_back_by(std::process::id());
   ExitCode::SUCCESS
 }

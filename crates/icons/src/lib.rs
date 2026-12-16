@@ -20,7 +20,9 @@ pub struct Kind {
 #[cfg(target_os = "windows")]
 mod win;
 #[cfg(target_os = "windows")]
-pub use win::{of_kind, of_program, ours, prepare};
+pub use win::{
+  description, of_app, of_handle, of_kind, of_program, of_program_at, ours, ours_at, prepare,
+};
 
 #[cfg(not(target_os = "windows"))]
 mod other {
@@ -44,9 +46,36 @@ mod other {
   }
 
   #[must_use]
+  pub fn of_program_at(_path: &str, _side: u32) -> Option<Icon> {
+    None
+  }
+
+  #[must_use]
+  pub fn of_handle(_handle: isize) -> Option<Icon> {
+    None
+  }
+
+  #[must_use]
+  pub fn ours_at(_number: u16, _side: u32) -> Option<Icon> {
+    None
+  }
+
+  #[must_use]
+  pub fn of_app(_id: &str, _side: u32) -> Option<(Option<Icon>, String)> {
+    None
+  }
+
+  #[must_use]
+  pub fn description(_path: &str) -> Option<String> {
+    None
+  }
+
+  #[must_use]
   pub fn ours(_number: u16) -> Option<Icon> {
     None
   }
 }
 #[cfg(not(target_os = "windows"))]
-pub use other::{of_kind, of_program, ours, prepare};
+pub use other::{
+  description, of_app, of_handle, of_kind, of_program, of_program_at, ours, ours_at, prepare,
+};

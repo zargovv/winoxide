@@ -7,9 +7,23 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 use async_channel::{Receiver, Sender};
+use gpui::{Bounds, Point};
 
 use crate::pulse::Pulse;
 use crate::{About, Control, Kind, Plugin, Value, host};
+
+/// What a plugin can have from Winoxide, on any thread.
+pub trait Home: Send + Sync {
+  /// A quiet notification.
+  fn say(&self, title: &str, body: &str);
+  /// Where Winoxide's icon is, in physical pixels of the screen.
+  fn icon(&self) -> Option<Bounds<f32>>;
+  /// Opens Winoxide's menu over something that is there and stays as it is,
+  /// in physical pixels of the screen.
+  fn menu(&self, at: Point<f32>);
+  /// Opens an app of Winoxide's, or one more window of it.
+  fn open(&self, app: &str, another: bool);
+}
 
 /// What an app is asked for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -27,6 +41,8 @@ pub(crate) enum Order {
   Set(&'static str, Value),
   /// To be answered, as a sign of life.
   Ping,
+  /// A background plugin is switched on, or off.
+  Start,
   Stop,
 }
 
@@ -58,14 +74,16 @@ struct Thread {
 /// The way to a plugin. It costs nothing until the plugin is needed.
 pub struct Door {
   plugin: &'static dyn Plugin,
+  home: Arc<dyn Home>,
   thread: Mutex<Option<Thread>>,
 }
 
 impl Door {
   #[must_use]
-  pub fn new(plugin: &'static dyn Plugin) -> Self {
+  pub fn new(plugin: &'static dyn Plugin, home: Arc<dyn Home>) -> Self {
     Self {
       plugin,
+      home,
       thread: Mutex::default(),
     }
   }
@@ -150,28 +168,27 @@ impl Door {
       return Ok(());
     }
     if !on {
-      if let Some(t) = &mut *self.thread() {
+      if let Some(t) = &*self.thread() {
         let _ = t.orders.try_send(Order::Stop);
-        t.orders.close();
-        t.shared.clear();
+        t.shared.on.store(false, Ordering::SeqCst);
       }
       return Ok(());
     }
-    self.order(Order::Ping, |orders, _, shared, before| {
-      shared.on.store(true, Ordering::SeqCst);
-      // If the last run never ends, this one is stuck too.
-      shared.pulse.ask();
+    // One run after the other, on a thread that stays: two at once would
+    // fight over the same keys or places.
+    self.order(Order::Start, |orders, _, shared, before| {
+      let home = self.home.clone();
       self.spawn(move |plugin| {
-        // Two at once would fight over the same keys or places.
         join(before);
-        let _gone = Gone(&shared);
-        let link = Link {
-          orders,
-          pulse: shared.pulse.clone(),
-        };
-        plugin.run(&link);
+        attend(plugin, &orders, &shared, &home);
       })
-    })
+    })?;
+    if let Some(t) = &*self.thread() {
+      t.shared.on.store(true, Ordering::SeqCst);
+    }
+    // It will tell whether it got going.
+    self.ping();
+    Ok(())
   }
 
   fn spawn(
@@ -235,13 +252,86 @@ impl Drop for Gone<'_> {
   }
 }
 
+/// A background plugin's thread, for as long as Winoxide runs.
+fn attend(
+  plugin: &'static dyn Plugin,
+  orders: &Receiver<Order>,
+  shared: &Shared,
+  home: &Arc<dyn Home>,
+) {
+  let _gone = Gone(shared);
+  while let Ok(order) = orders.recv_blocking() {
+    match order {
+      Order::Start => {
+        let run = Run {
+          name: plugin.about().name,
+          told: Arc::default(),
+          why: Arc::default(),
+          shared,
+          home,
+        };
+        plugin.run(Link {
+          orders: orders.clone(),
+          pulse: shared.pulse.clone(),
+          told: run.told.clone(),
+          why: run.why.clone(),
+          home: home.clone(),
+        });
+      }
+      Order::Ping => shared.pulse.answer(),
+      // It finds the new value when it starts.
+      Order::Set(..) | Order::Stop | Order::Window(_) => {}
+    }
+  }
+}
+
+/// One run of a background plugin. Its end is told if nobody asked for it.
+struct Run<'a> {
+  name: &'static str,
+  told: Arc<AtomicBool>,
+  why: Arc<Mutex<Option<String>>>,
+  shared: &'a Shared,
+  home: &'a Arc<dyn Home>,
+}
+
+impl Drop for Run<'_> {
+  fn drop(&mut self) {
+    if !self.told.load(Ordering::SeqCst) {
+      self.shared.on.store(false, Ordering::SeqCst);
+      let why = self.why.lock().unwrap_or_else(PoisonError::into_inner);
+      if let Some(why) = &*why {
+        return self.home.say(&format!("{} is off", self.name), why);
+      }
+      let title = format!("{} stopped unexpectedly", self.name);
+      self
+        .home
+        .say(&title, "Turn it on again in Winoxide's menu.");
+    }
+  }
+}
+
 /// A background plugin's end of the line.
 pub struct Link {
   orders: Receiver<Order>,
   pulse: Pulse,
+  /// It was told to stop.
+  told: Arc<AtomicBool>,
+  why: Arc<Mutex<Option<String>>>,
+  home: Arc<dyn Home>,
 }
 
 impl Link {
+  #[must_use]
+  pub fn home(&self) -> Arc<dyn Home> {
+    self.home.clone()
+  }
+
+  /// Says why the plugin can't go on, in words for the user. It ends itself
+  /// next.
+  pub fn give_up(&self, why: &str) {
+    *self.why.lock().unwrap_or_else(PoisonError::into_inner) = Some(why.into());
+  }
+
   /// The next control the user touched. `None` says to stop, soon: the next
   /// run waits for this one to end.
   ///
@@ -252,8 +342,11 @@ impl Link {
       match self.orders.recv().await {
         Ok(Order::Set(control, value)) => return Some((control, value)),
         Ok(Order::Ping) => self.pulse.answer(),
-        Ok(Order::Window(_)) => {}
-        Ok(Order::Stop) | Err(_) => return None,
+        Ok(Order::Window(_) | Order::Start) => {}
+        Ok(Order::Stop) | Err(_) => {
+          self.told.store(true, Ordering::SeqCst);
+          return None;
+        }
       }
     }
   }
@@ -278,15 +371,31 @@ mod tests {
     fn about(&self) -> About {
       About::background("counting", "Counting", 1)
     }
-    fn run(&self, link: &Link) {
+    fn run(&self, link: Link) {
       assert!(!self.1.swap(true, Ordering::SeqCst), "two at once");
-      while let Some((_, value)) = gpui::block_on(link.next()) {
+      while let Some((control, value)) = gpui::block_on(link.next()) {
         assert_eq!(value, Value::Done);
+        if control == "end" {
+          break;
+        }
         self.0.fetch_add(1, Ordering::SeqCst);
       }
       std::thread::sleep(Duration::from_millis(30));
       self.1.store(false, Ordering::SeqCst);
     }
+  }
+
+  #[derive(Default)]
+  struct Quiet(AtomicUsize);
+  impl Home for Quiet {
+    fn say(&self, _: &str, _: &str) {
+      self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    fn icon(&self) -> Option<Bounds<f32>> {
+      None
+    }
+    fn menu(&self, _: Point<f32>) {}
+    fn open(&self, _: &str, _: bool) {}
   }
 
   fn until(what: impl Fn() -> bool) {
@@ -299,7 +408,7 @@ mod tests {
 
   #[test]
   fn an_app_that_died_is_started_again() {
-    let door = Door::new(&Nothing);
+    let door = Door::new(&Nothing, Arc::new(Quiet::default()));
     let window = |another| Order::Window(Ask { at: None, another });
     let idle = || Ok(std::thread::spawn(|| ()));
     let mut first = None;
@@ -337,7 +446,8 @@ mod tests {
   #[test]
   fn a_background_plugin_runs_while_it_is_on() {
     static IT: Counting = Counting(AtomicUsize::new(0), AtomicBool::new(false));
-    let door = Door::new(&IT);
+    let home = Arc::new(Quiet::default());
+    let door = Door::new(&IT, home.clone());
     let told = || IT.0.load(Ordering::SeqCst);
     door.set("act", Value::Done).expect("kept");
     assert!(!door.is_at_work(), "a control doesn't start it");
@@ -353,6 +463,9 @@ mod tests {
     assert!(door.is_at_work(), "the first run's end isn't the second's");
     door.ping();
     until(|| !door.is_stuck());
-    door.switch(false).expect("stopped");
+    assert_eq!(home.0.load(Ordering::SeqCst), 0, "it ended when told to");
+    door.set("end", Value::Done).expect("kept");
+    until(|| !door.is_at_work());
+    assert_eq!(home.0.load(Ordering::SeqCst), 1, "it ended by itself");
   }
 }

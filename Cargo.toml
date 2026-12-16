@@ -18,6 +18,9 @@ plugin = { path = "crates/plugin" }
 settings = { path = "crates/settings" }
 files = { path = "crates/files" }
 tasks = { path = "crates/tasks" }
+shutter = { path = "crates/shutter" }
+shutter-core = { path = "crates/shutter-core" }
+taskbar = { path = "crates/taskbar" }
 
 # Motion and graphics toolkit, a sibling repo; it also carries gpui.
 lithe = { path = "../lithe" }
@@ -28,6 +31,10 @@ gpui_platform = { path = "../lithe/vendor/gpui/crates/gpui_platform" }
 async-channel = "2"
 image = { version = "0.25", default-features = false }
 smallvec = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny-skia = "0.11"
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 
 # LLVM for every crate in dev: the user-level dev profile uses cranelift,
 # which mixed with LLVM crates corrupts small float-struct returns on Windows.
@@ -58,6 +65,15 @@ codegen-backend = "llvm"
 codegen-backend = "llvm"
 
 [profile.dev.package.settings]
+codegen-backend = "llvm"
+
+[profile.dev.package.shutter]
+codegen-backend = "llvm"
+
+[profile.dev.package.shutter-core]
+codegen-backend = "llvm"
+
+[profile.dev.package.taskbar]
 codegen-backend = "llvm"
 
 [profile.dev.package.winoxide]

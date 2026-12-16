@@ -1,4 +1,4 @@
-# Winoxide and its plugins (steps 1 and 2 done)
+# Winoxide and its plugins (steps 1 to 4 built)
 
 One program, `winoxide.exe`, replaces `launcher.exe`, `files.exe` and
 `tasks.exe`. What it can do comes as plugins: crates of one shape, built in.
@@ -29,9 +29,8 @@ per app. What it means:
 - A crash ends everything. So a small **guard**, `winoxide.exe --guard`, waits
   for the main process and does nothing else. If that dies, the guard puts
   Windows' taskbar back and starts Winoxide again; after two crashes in a row,
-  without the plugin that was at work. (So far it restarts, and gives up after
-  two in a row. Leaving one out comes with Shutter, the first that runs by
-  itself.)
+  without the plugin that was at work. (Built: as it was after the first crash, without
+  anything in the background after the second, then not at all.)
 - gpui isn't built to run several applications in a process. It worked for
   seconds in the test; a long run, with windows opened and closed many times,
   comes first in step 1.
@@ -59,7 +58,7 @@ pub trait Plugin: Sync {
   fn told(&self, control: &'static str, value: Value, cx: &mut App);
 
   // A background plugin: its life, on the thread it was given.
-  fn run(&self, link: &Link);
+  fn run(&self, link: Link);
 }
 
 /// `App`: has windows, runs while they are open. Explorer, Task Manager.
@@ -76,7 +75,10 @@ pub enum What { Act(glyph), Switch(bool), Choice(names, which) }
   told afterwards. A plugin that is off or stuck can still be set.
 - **`Link::next`** gives a background plugin what the user touched, and says
   when to stop. It also answers for the plugin, so it is awaited all the time.
-  Switched off and on at once, the next run waits for the last one to end.
+  Its thread stays, and switched off and on at once, the next run waits for
+  the last one to end. One that ends by itself is told to the user.
+- **`Home`** is what a plugin has from Winoxide: a notification, where the icon
+  is, its menu at a point, and its apps. Plugins have no tray icons of their own.
 - **A plugin that stops answering** for 2 s after it was asked (the menu
   opening, or a window wanted) is named: in the menu, which then offers to
   restart Winoxide, or in a notification. Nothing asks while nobody looks.
@@ -92,9 +94,16 @@ that is slow to answer delays every key typed in Windows.
 1. **One program.** Done: the launcher is `winoxide.exe`, the apps are
    libraries, and the helpers work as they did. See decisions 14 to 20.
 2. **The plugin shape.** Done: Explorer's "Show hidden files" is the first
-   control. No background plugin exists yet: that part is covered by tests only.
-3. **Shutter** moves in, then its interface is revised.
-4. **Taskbar.** Switched on, the tray icon goes and its menu moves there.
+   control.
+3. **Shutter.** Moved in (`crates/shutter`, from commit `7608789` of its own
+   repository), off until it is switched on. Its own
+   menu is gone: Winoxide's has its actions with their keys, and "Recent
+   pictures" and "Settings" are panels in Winoxide's look.
+4. **Taskbar.** Built (`crates/taskbar`), off until it is switched on, and tried
+   once for 80 s on a real desktop; tray icons, Mica and dragging came after that.
+   Winoxide's menu opens from the bar too. The tray
+   icon stays: it is hidden with Windows' bar, and needed for notifications and
+   the moment the bar is off.
 
 ## Opening and closing, many times
 
@@ -121,6 +130,36 @@ drawn on a screen.
   window: loops that were detached, and performance counters never closed.
 
 Not tried: days of use, sleep, a lost GPU, screens coming and going.
+
+## Shutter, switched on and off
+
+Release build, on a Windows desktop that isn't shown, with a test picture
+instead of the screen.
+
+| | Before | While on | Off again after 25 to 30 rounds |
+| --- | --- | --- | --- |
+| Private memory | 57 MB | 120 to 140 MB | 66 MB |
+| Threads | 20 | about 48 | 24 |
+
+- Opening the overlay took 15 to 35 ms.
+- **Open question:** from the third time it was switched on, the first overlay
+  waited 2 s. The thread was inside Windows' text input service (`MSCTF`), which
+  probably isn't there on a hidden desktop. Not yet tried on the real one.
+- Not tried: the real keys, real screens, sleep, screens coming and going.
+
+## The taskbar, switched on and off
+
+Release build, on a Windows desktop that isn't shown, with three screens and
+one Explorer window open.
+
+| | On | Off | On | Off |
+| --- | --- | --- | --- | --- |
+| Private memory | 226 MB | 215 MB | 230 MB | 209 MB |
+| Threads | 88 | 54 | 88 | 54 |
+
+- Its four helper threads end every time. The memory of a first run mostly
+  stays for the next.
+- Ended by force, Winoxide and the bar are back.
 
 ## Known limits of what comes later
 
