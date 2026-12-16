@@ -1,6 +1,7 @@
 //! What a helper process is asked to do, and what it answers.
 
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
@@ -34,6 +35,20 @@ pub enum Job {
     cut: bool,
   },
   Paste(PathBuf),
+  /// Asks which program opens it.
+  OpenWith(PathBuf),
+  /// Windows' own sheet about them.
+  Properties(Vec<PathBuf>),
+  /// A command line there.
+  Terminal(PathBuf),
+  /// What other programs offer to do with `paths`, or with the folder itself
+  /// if there are none. `all` adds what Windows offers. The helper then waits
+  /// to be told which one (see [`crate::helper::Running::choose`]).
+  Offers {
+    within: PathBuf,
+    paths: Vec<PathBuf>,
+    all: bool,
+  },
 }
 
 /// More than any selection needs; a guard against nonsense.
@@ -80,6 +95,13 @@ impl Job {
       Job::Reveal(path) => ("reveal", vec![path.as_os_str()]),
       Job::Keep { paths, cut } => (if *cut { "cut" } else { "keep" }, refs(None, paths)),
       Job::Paste(to) => ("paste", vec![to.as_os_str()]),
+      Job::OpenWith(path) => ("with", vec![path.as_os_str()]),
+      Job::Properties(paths) => ("properties", refs(None, paths)),
+      Job::Terminal(path) => ("terminal", vec![path.as_os_str()]),
+      Job::Offers { within, paths, all } => (
+        if *all { "all" } else { "offers" },
+        refs(Some(within), paths),
+      ),
     }
   }
 
@@ -113,6 +135,14 @@ impl Job {
       "open" => Job::Open(next()?.into()),
       "reveal" => Job::Reveal(next()?.into()),
       "paste" => Job::Paste(next()?.into()),
+      "with" => Job::OpenWith(next()?.into()),
+      "terminal" => Job::Terminal(next()?.into()),
+      "properties" => Job::Properties(parts.map(PathBuf::from).collect()),
+      kind @ ("offers" | "all") => Job::Offers {
+        within: next()?.into(),
+        paths: parts.map(PathBuf::from).collect(),
+        all: kind == "all",
+      },
       "rename" => Job::Rename {
         path: next()?.into(),
         name: next()?,
@@ -149,11 +179,78 @@ fn refs<'a>(first: Option<&'a PathBuf>, paths: &'a [PathBuf]) -> Vec<&'a OsStr> 
     .collect()
 }
 
+/// Something another program offers to do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Offer {
+  /// How deep in submenus; what follows one level deeper belongs to it.
+  pub depth: usize,
+  /// What to choose it by.
+  pub id: u32,
+  pub label: String,
+  pub enabled: bool,
+  /// Starts a new group.
+  pub apart: bool,
+  /// The side of its picture, and the picture: blue, green, red, alpha.
+  pub picture: Option<(u32, Vec<u8>)>,
+}
+
+impl Offer {
+  fn line(&self) -> String {
+    let (side, bytes) = self
+      .picture
+      .as_ref()
+      .map_or((0, &[][..]), |(s, b)| (*s, b.as_slice()));
+    let mut out = format!(
+      "offer {} {} {} {} {side} ",
+      self.depth,
+      self.id,
+      u8::from(self.enabled),
+      u8::from(self.apart)
+    );
+    for b in bytes {
+      // Writing to text can't fail.
+      let _ = write!(out, "{b:02x}");
+    }
+    out.push(' ');
+    out.push_str(&one_line(&self.label));
+    out
+  }
+
+  fn parse(rest: &str) -> Option<Self> {
+    let mut parts = rest.splitn(7, ' ');
+    let depth = parts.next()?.parse().ok()?;
+    let id = parts.next()?.parse().ok()?;
+    let [enabled, apart] = [parts.next()?, parts.next()?].map(|f| f == "1");
+    let side: u32 = parts.next()?.parse().ok()?;
+    let hex = parts.next()?.as_bytes();
+    let bytes: Option<Vec<u8>> = hex
+      .chunks(2)
+      .map(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())
+      .collect();
+    let whole = side > 0 && side <= 256 && hex.len() == (side * side * 8) as usize;
+    Some(Self {
+      depth,
+      id,
+      enabled,
+      apart,
+      picture: bytes.filter(|_| whole).map(|b| (side, b)),
+      label: parts.next()?.into(),
+    })
+  }
+}
+
+fn one_line(s: &str) -> String {
+  s.replace(['\r', '\n'], " ")
+}
+
 /// A line a helper writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Word {
   /// The button is up, but this program hasn't answered yet.
   Waiting(String),
+  Offer(Offer),
+  /// That was all of them.
+  Offered,
   Done,
   Failed(String),
 }
@@ -161,9 +258,10 @@ pub enum Word {
 impl Word {
   #[must_use]
   pub fn line(&self) -> String {
-    let one_line = |s: &str| s.replace(['\r', '\n'], " ");
     match self {
       Word::Waiting(who) => format!("waiting {}", one_line(who)),
+      Word::Offer(o) => o.line(),
+      Word::Offered => "offered".into(),
       Word::Done => "done".into(),
       Word::Failed(why) => format!("failed {}", one_line(why)),
     }
@@ -174,6 +272,8 @@ impl Word {
     let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
     match word {
       "waiting" => Some(Word::Waiting(rest.into())),
+      "offer" => Offer::parse(rest).map(Word::Offer),
+      "offered" => Some(Word::Offered),
       "done" => Some(Word::Done),
       "failed" => Some(Word::Failed(rest.into())),
       _ => None,
@@ -215,7 +315,20 @@ mod tests {
         cut: true,
       },
       Job::Keep { paths, cut: false },
-      Job::Paste(to),
+      Job::Paste(to.clone()),
+      Job::OpenWith(to.clone()),
+      Job::Terminal(to.clone()),
+      Job::Properties(vec![to.clone()]),
+      Job::Offers {
+        within: to.clone(),
+        paths: Vec::new(),
+        all: true,
+      },
+      Job::Offers {
+        within: to.clone(),
+        paths: vec![to],
+        all: false,
+      },
     ] {
       let mut wire = Vec::new();
       job.write(&mut wire).expect("writes to memory");
@@ -240,6 +353,16 @@ mod tests {
     for w in [
       Word::Waiting("Paint - a b".into()),
       Word::Done,
+      Word::Offered,
+      Word::Offer(Offer::default()),
+      Word::Offer(Offer {
+        depth: 1,
+        id: 70_000,
+        label: "Add to \"a b.rar\"".into(),
+        enabled: true,
+        apart: true,
+        picture: Some((1, vec![0, 9, 255, 16])),
+      }),
       Word::Failed("no".into()),
     ] {
       assert_eq!(Word::parse(&w.line()), Some(w));

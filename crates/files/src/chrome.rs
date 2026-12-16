@@ -1,25 +1,27 @@
-//! What surrounds the folder: title bar with the path, places, footer, menu.
+//! What surrounds the folder: the path, the places, the footer.
 
 use std::path::Path;
 
-use files_core::format;
-use files_core::job::Job;
 use files_core::path::crumbs;
+use files_core::{Place, format};
 use gpui::{
-  AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-  StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div,
-  prelude::FluentBuilder as _, px,
+  AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, MouseButton,
+  MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+  div, prelude::FluentBuilder as _, px,
 };
-use lithe::widgets::{CaptionStyle, caption_buttons, caption_width, icon};
-use lithe::{SpringCfg, hp, interactive, layer, mix, press_scale, scroll_area};
-use look::{Face, Menu, MenuItem, Tone};
+use lithe::widgets::icon;
+use lithe::{Key, SpringCfg, hp, interactive, layer, mix, press_scale, scroll_area};
+use look::{Face, Tone};
 
-use crate::app::{Explorer, MenuOf, on_press};
+use crate::app::{Explorer, on_press};
 use crate::drag::title;
+use crate::menu::MenuOf;
 
-const SIDEBAR: f32 = 200.0;
-const TITLE_BAR: f32 = 44.0;
+pub const SIDEBAR: f32 = 200.0;
+const TOOLBAR: f32 = 42.0;
 const PLACE: f32 = 34.0;
+const DRIVE: f32 = 52.0;
+const GAP: f32 = 2.0;
 /// Deeper paths start with a "…" that leads to the rest.
 const CRUMBS: usize = 5;
 
@@ -48,7 +50,7 @@ impl Explorer {
       .items_center()
       .justify_center()
       .occlude()
-      .bg(t.hover.opacity(t.hover.a * 2.0 * hover));
+      .bg(t.row.opacity(hover));
     let button = if enabled {
       interactive(key, button, cx).on_click(on_press(cx, act))
     } else {
@@ -59,17 +61,8 @@ impl Explorer {
       .into_any_element()
   }
 
-  pub fn title_bar(&mut self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+  pub fn toolbar(&mut self, cx: &Context<Self>) -> impl IntoElement + use<> {
     let t = self.theme;
-    let captions = cfg!(target_os = "windows").then(|| {
-      let style = CaptionStyle {
-        fg: t.dim,
-        fg_hover: t.text,
-        hover: t.hover,
-        close: t.danger,
-      };
-      caption_buttons(self, style, window, cx)
-    });
     let (back, forward) = (!self.back.is_empty(), !self.forward.is_empty());
     let up = self.path.parent().is_some();
     let steps = div()
@@ -80,44 +73,29 @@ impl Explorer {
       .child(self.icon_button("up", up, Self::go_up, cx));
     let address = self.address(cx);
     div()
-      .relative()
       .flex_none()
-      .h(px(TITLE_BAR))
+      .h(px(TOOLBAR))
+      .pl(px(12.))
+      .pr(px(16.))
+      .flex()
+      .items_center()
+      .child(div().flex_none().w(px(SIDEBAR - 12.)).child(steps))
+      .child(address)
       .child(
         div()
-          .absolute()
-          .inset_0()
-          .window_control_area(WindowControlArea::Drag),
-      )
-      .child(
-        div()
-          .absolute()
-          .left(px(12.))
-          .right(px(caption_width() + 16.0))
-          .top_0()
-          .bottom_0()
+          .flex_none()
+          .ml(px(10.))
+          .w(px(230.))
+          .h(px(30.))
+          .px(px(10.))
           .flex()
           .items_center()
-          .child(div().flex_none().w(px(SIDEBAR - 12.)).child(steps))
-          .child(address)
-          .child(
-            div()
-              .flex_none()
-              .ml(px(10.))
-              .w(px(210.))
-              .h(px(30.))
-              .px(px(10.))
-              .flex()
-              .items_center()
-              .gap(px(8.))
-              .rounded(px(8.))
-              .bg(t.field)
-              .occlude()
-              .child(icon("search", 15.0, t.dim))
-              .child(div().flex_1().min_w_0().child(self.search.clone())),
-          ),
+          .gap(px(8.))
+          .rounded(px(8.))
+          .bg(t.field)
+          .child(icon("search", 15.0, t.dim))
+          .child(div().flex_1().min_w_0().child(self.search.clone())),
       )
-      .children(captions)
   }
 
   /// The path: every part opens and takes files; the rest of the field is
@@ -185,7 +163,7 @@ impl Explorer {
           .bg(if aimed {
             t.selected
           } else {
-            t.hover.opacity(t.hover.a * 2.0 * hover)
+            t.row.opacity(hover)
           })
           .text_color(if here {
             t.text
@@ -207,31 +185,119 @@ impl Explorer {
     .into_any_element()
   }
 
+  /// What is pinned, then the disks. A place keeps its line while others
+  /// come, go or move: they glide, it fades.
   pub fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
     let t = self.theme;
-    let mut column = div().px(px(8.)).pt(px(4.)).pb(px(14.)).flex().flex_col();
+    let mut content = div().relative();
+    let mut y = 4.0;
     for place in self.places.clone() {
-      let glyph = match place.name.as_str() {
-        "Desktop" => "desktop",
-        "Downloads" => "downloads",
-        "Documents" => "documents",
-        "Pictures" => "pictures",
-        "Music" => "music",
-        "Videos" => "videos",
-        _ => "home",
-      };
-      column = column.child(self.place(glyph, place.name, &place.path, None, cx));
+      // Pinned again while it was on its way out.
+      self.leaving.retain(|l| l.path != place.path);
+      let el = self.pin(&place, cx);
+      content = content.child(self.settle(&place.path, y, PLACE, true, el));
+      y += PLACE + GAP;
     }
-    column = column.child(div().h(px(1.)).mx(px(10.)).my(px(8.)).bg(t.line));
+    for place in std::mem::take(&mut self.leaving) {
+      let key = side_key(&place.path);
+      let at = self.m.value(key).unwrap_or(0.0);
+      let el = self.pin(&place, cx);
+      content = content.child(self.settle(&place.path, at, PLACE, false, el));
+      if self.m.value(key.join(":in")).is_some_and(|v| v > 0.01) {
+        self.leaving.push(place);
+      } else {
+        self.m.forget(key);
+        self.m.forget(key.join(":in"));
+      }
+    }
+    if self.places.is_empty() {
+      content = content.child(
+        div()
+          .absolute()
+          .top(px(y + 4.0))
+          .left(px(12.))
+          .right(px(12.))
+          .text_size(px(12.))
+          .text_color(t.faint)
+          .child("Right-click a folder to pin it here"),
+      );
+      y += 40.0;
+    }
+    let rule = self.m.px("side-rule", y, SpringCfg::DEFAULT);
+    content = content.child(
+      layer(
+        div()
+          .absolute()
+          .top(px(rule.floor() + 7.0))
+          .left(px(10.))
+          .right(px(10.))
+          .h(px(1.))
+          .bg(t.line),
+      )
+      .offset(0.0, rule - rule.floor()),
+    );
+    y += 16.0;
     for d in self.drives.clone() {
       let letter = title(&d.root);
       let glyph = if d.network { "network" } else { "disk" };
       let name = format!("{} ({letter})", d.label);
-      column = column.child(self.place(glyph, name, &d.root, d.space, cx));
+      let tall = if d.space.is_some() { DRIVE } else { PLACE };
+      let el = self.place(glyph, name, &d.root, d.space, cx);
+      content = content.child(self.settle(&d.root, y, tall, true, el));
+      y += tall + GAP;
     }
+    let content = content.h(px(y + 14.0)).mx(px(8.));
     let (handle, bars, style) = (self.side.clone(), self.bars.clone(), t.bars());
-    let content = scroll_area(self, "side", &handle, &bars, &style, cx, column);
-    div().flex_none().w(px(SIDEBAR)).child(content)
+    let content = scroll_area(self, "side", &handle, &bars, &style, cx, content);
+    div()
+      .id("sidebar")
+      .flex_none()
+      .w(px(SIDEBAR))
+      .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+          this.open_menu(MenuOf::Side, e.position, cx);
+        }),
+      )
+      .child(content)
+  }
+
+  fn pin(&mut self, place: &Place, cx: &Context<Self>) -> AnyElement {
+    let glyph = match place.name.as_str() {
+      "Home" => "home",
+      "Desktop" => "desktop",
+      "Downloads" => "downloads",
+      "Documents" => "documents",
+      "Pictures" => "pictures",
+      "Music" => "music",
+      "Videos" => "videos",
+      _ => "folder",
+    };
+    self.place(glyph, place.name.clone(), &place.path, None, cx)
+  }
+
+  /// Puts a line of the sidebar at `y`, gliding there if it was elsewhere.
+  fn settle(&mut self, path: &Path, y: f32, tall: f32, stays: bool, el: AnyElement) -> AnyElement {
+    let key = side_key(path);
+    let at = self.m.px(key, y, SpringCfg::DEFAULT);
+    let shown = self.m.spring_from(
+      key.join(":in"),
+      0.0,
+      f32::from(u8::from(stays)),
+      SpringCfg::SNAPPY,
+    );
+    let line = div()
+      .absolute()
+      .top(px(at.round()))
+      .left_0()
+      .right_0()
+      .h(px(tall))
+      .child(
+        layer(el)
+          .offset((shown - 1.0) * 10.0, at - at.round())
+          .opacity(shown.clamp(0.0, 1.0)),
+      );
+    line.into_any_element()
   }
 
   fn place(
@@ -253,12 +319,12 @@ impl Explorer {
     let aimed = self.aim.as_ref().is_some_and(|a| a.to == *path);
     let pill = lithe::distinct(t.page, t.base, t.base, 1.15).fill;
     let ink = mix(t.dim, t.text, here.max(hover));
-    let rest = mix(t.hover.opacity(t.hover.a * hover), pill, here);
+    let rest = mix(t.hover.opacity(hover), pill, here);
     let full = space
       .filter(|(total, _)| *total > 0)
       .map(|(total, free)| 1.0 - free as f32 / total as f32);
     let free = space.map(|(_, free)| format!("{} free", format::size(free)));
-    let to = path.to_path_buf();
+    let [to, middle, menu] = [(); 3].map(|()| path.to_path_buf());
     let label = div()
       .flex_1()
       .min_w_0()
@@ -285,8 +351,7 @@ impl Explorer {
           .id(SharedString::from(key.clone()))
           .relative()
           .flex_none()
-          .h(px(if space.is_some() { 52. } else { PLACE }))
-          .mb(px(2.))
+          .h(px(if space.is_some() { DRIVE } else { PLACE }))
           .px(px(12.))
           .rounded(px(7.))
           .bg(if aimed { t.selected } else { rest }),
@@ -296,7 +361,24 @@ impl Explorer {
       None,
       cx,
     )
-    .on_click(on_press(cx, move |this, cx| this.go(to.clone(), cx)))
+    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+      if e.modifiers().control {
+        this.open_tab(to.clone(), false, cx);
+      } else {
+        this.go(to.clone(), cx);
+      }
+    }))
+    .on_mouse_down(
+      MouseButton::Middle,
+      cx.listener(move |this, _, _, cx| this.open_tab(middle.clone(), false, cx)),
+    )
+    .on_mouse_down(
+      MouseButton::Right,
+      cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+        cx.stop_propagation();
+        this.open_menu(MenuOf::Place(menu.clone()), e.position, cx);
+      }),
+    )
     .child(
       div()
         .absolute()
@@ -399,55 +481,8 @@ impl Explorer {
       format!("{picked}  ·  {}", format::size(size))
     }
   }
+}
 
-  pub fn context_menu(&mut self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-    // While it folds away it is still about the same.
-    let of = self.menu.unwrap_or(self.menu_was);
-    let hide = if self.hidden {
-      "Hide hidden files"
-    } else {
-      "Show hidden files"
-    };
-    let items = match of {
-      MenuOf::Selection => vec![
-        MenuItem::new("open", "Open"),
-        MenuItem::new("cut", "Cut").apart(),
-        MenuItem::new("copy", "Copy"),
-        MenuItem::new("rename", "Rename"),
-        MenuItem::new("trash", "Delete"),
-        MenuItem::new("window", "Show in Windows Explorer").apart(),
-      ],
-      MenuOf::Folder => vec![
-        MenuItem::new("paste", "Paste"),
-        MenuItem::new("newfolder", "New folder"),
-        MenuItem::new("hidden", hide).apart(),
-        MenuItem::new("window", "Open in Windows Explorer"),
-      ],
-    };
-    let menu = Menu {
-      open: self.menu.is_some(),
-      at: self.menu_at,
-      track: self.anchors.track("menu").into_any_element(),
-    };
-    let t = self.theme;
-    look::menu(self, &t, menu, &items, window, cx, |this, i, window, cx| {
-      let Some(of) = this.menu.take() else { return };
-      match (of, i) {
-        (MenuOf::Selection, 0) => this.open_selected(cx),
-        (MenuOf::Selection, 1) => this.keep(true, cx),
-        (MenuOf::Selection, 2) => this.keep(false, cx),
-        (MenuOf::Selection, 3) => this.rename(window, cx),
-        (MenuOf::Selection, 4) => this.recycle(cx),
-        (MenuOf::Selection, _) => {
-          if let Some(path) = this.paths.first().cloned() {
-            this.start(Job::Reveal(path), cx);
-          }
-        }
-        (MenuOf::Folder, 0) => this.paste(cx),
-        (MenuOf::Folder, 1) => this.new_folder(cx),
-        (MenuOf::Folder, 2) => this.toggle_hidden(cx),
-        (MenuOf::Folder, _) => this.start(Job::Open(this.path.clone()), cx),
-      }
-    })
-  }
+fn side_key(path: &Path) -> Key {
+  Key::new("side:").join(&path.to_string_lossy())
 }

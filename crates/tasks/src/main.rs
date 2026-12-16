@@ -71,6 +71,7 @@ fn main() -> ExitCode {
     .with_assets(lithe::Assets::new(ICONS))
     .run(move |cx: &mut App| {
       lithe::text_field::bind_keys(cx);
+      lithe::platform::steady_text(cx);
       let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
           None,
@@ -83,6 +84,7 @@ fn main() -> ExitCode {
           traffic_light_position: None,
         }),
         window_min_size: Some(size(px(820.), px(480.))),
+        window_background: lithe::platform::mica(),
         app_id: Some("winoxide.tasks".into()),
         ..Default::default()
       };

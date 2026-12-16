@@ -9,7 +9,9 @@ mod app;
 mod chrome;
 mod drag;
 mod list;
+mod menu;
 mod pictures;
+mod tabs;
 
 use std::path::PathBuf;
 
@@ -29,21 +31,33 @@ const ICONS: lithe::assets::Files = lithe::embed!(
   "desktop.svg",
   "disk.svg",
   "documents.svg",
+  "down.svg",
   "downloads.svg",
   "file.svg",
   "folder.svg",
   "forward.svg",
   "hidden.svg",
   "home.svg",
+  "info.svg",
+  "link.svg",
+  "more.svg",
   "music.svg",
   "network.svg",
   "newfolder.svg",
   "open.svg",
   "paste.svg",
   "pictures.svg",
+  "pin.svg",
+  "plus.svg",
   "rename.svg",
+  "reset.svg",
+  "restart.svg",
   "search.svg",
+  "sort.svg",
+  "tab.svg",
+  "terminal.svg",
   "trash.svg",
+  "unpin.svg",
   "up.svg",
   "videos.svg",
   "window.svg",
@@ -61,6 +75,7 @@ fn main() {
     .with_assets(lithe::Assets::new(ICONS))
     .run(move |cx: &mut App| {
       lithe::text_field::bind_keys(cx);
+      lithe::platform::steady_text(cx);
       let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
           None,
@@ -73,6 +88,7 @@ fn main() {
           traffic_light_position: None,
         }),
         window_min_size: Some(size(px(760.), px(420.))),
+        window_background: lithe::platform::mica(),
         app_id: Some("winoxide.files".into()),
         ..Default::default()
       };

@@ -2,7 +2,7 @@
 //! drag is taken over within a frame or two.
 
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_channel::{Receiver, Sender};
@@ -26,6 +26,8 @@ fn spawn() -> std::io::Result<Child> {
 #[derive(Default)]
 struct Slot {
   child: Option<Child>,
+  /// Open while the helper waits to be told what to choose.
+  input: Option<ChildStdin>,
   given_up: bool,
 }
 
@@ -41,6 +43,18 @@ impl Running {
     if let Some(child) = &mut slot.child {
       // Fails only if it has just ended by itself.
       let _ = child.kill();
+    }
+  }
+
+  /// Has one of the offers of a [`Job::Offers`] carried out.
+  pub fn choose(&self, id: u32) {
+    let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(child) = &slot.child {
+      sys::let_lead(child.id());
+    }
+    if let Some(mut input) = slot.input.take() {
+      // If the helper is gone, its last word says why.
+      let _ = input.write_all(&id.to_le_bytes());
     }
   }
 }
@@ -94,9 +108,9 @@ impl Helpers {
     // Its windows may come to the front, as ours would.
     sys::let_lead(child.id());
     let output = child.stdout.take();
-    if let Some(mut input) = child.stdin.take() {
-      job.write(&mut input)?;
-      input.flush()?;
+    let mut input = child.stdin.take();
+    if let Some(input) = &mut input {
+      job.write(input)?;
     }
     {
       let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
@@ -104,12 +118,13 @@ impl Helpers {
         let _ = child.kill();
       }
       slot.child = Some(child);
+      slot.input = input.filter(|_| matches!(job, Job::Offers { .. }));
     }
     self.warm();
     let mut last = Word::Failed("The helper stopped unexpectedly".into());
     for line in output.into_iter().flat_map(|o| BufReader::new(o).lines()) {
       match Word::parse(&line?) {
-        Some(w @ Word::Waiting(_)) => {
+        Some(w @ (Word::Waiting(_) | Word::Offer(_) | Word::Offered)) => {
           let _ = tx.send_blocking(w);
         }
         Some(w) => last = w,

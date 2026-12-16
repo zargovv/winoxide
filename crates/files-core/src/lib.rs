@@ -8,6 +8,7 @@ pub mod helper;
 pub mod job;
 pub mod order;
 pub mod path;
+pub mod pins;
 pub mod selection;
 pub mod sys;
 

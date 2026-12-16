@@ -203,11 +203,12 @@ impl Tasks {
     let (hover, press) = hp(self, &key);
     let chosen = s.resource == self.resource;
     let resource = s.resource.clone();
-    let body = if chosen {
-      t.selected
-    } else {
-      t.hover.opacity(t.hover.a * hover)
-    };
+    let lit = self.m.spring(
+      lithe::Key::new("lit:").join(&key),
+      f32::from(u8::from(chosen)),
+      lithe::SpringCfg::SNAPPY,
+    );
+    let body = look::row_fill(&t, lit, hover);
     let card = interactive(
       &key,
       div()

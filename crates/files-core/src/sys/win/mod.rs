@@ -1,6 +1,8 @@
 //! Windows.
 
 mod drag;
+mod linger;
+mod offers;
 mod ops;
 mod places;
 mod watch;
@@ -63,6 +65,7 @@ pub fn prepare_helper() {
 pub fn perform(job: &Job) -> Result<(), String> {
   match job {
     Job::Drag(paths) => drag::out(paths),
+    Job::Offers { within, paths, all } => offers::serve(within, paths, *all),
     other => ops::perform(other),
   }
   .or_else(|e| {
@@ -92,6 +95,12 @@ fn explain(e: &Error) -> String {
   } else {
     text.to_string()
   }
+}
+
+/// Where programs keep what is only about this machine.
+#[must_use]
+pub fn state_folder() -> Option<std::path::PathBuf> {
+  std::env::var_os("LOCALAPPDATA").map(Into::into)
 }
 
 /// The keys that change what a drop does, as they are now.

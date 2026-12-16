@@ -23,13 +23,16 @@ the stock ones and disable nothing: a Task Manager and an Explorer.
 ```
 
 **Task Manager keys:** arrows choose and unfold, `Delete` ends, `Ctrl+F`
-searches, `Ctrl+1`…`4` change the page, `Esc` backs out.
+searches, `Ctrl+1`…`4` change the page, the menu key or `Shift+F10` opens the
+menu, `Esc` backs out.
 
 **Explorer keys:** as in Windows: `Enter`, `F2`, `Delete`, `F5`, `Ctrl+C/X/V`,
 `Ctrl+A`, `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+L`, `Alt+←/→/↑`. Typing jumps to a
-name; `Ctrl+H` shows hidden files.
+name; `Ctrl+H` shows hidden files. Tabs: `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`,
+`Ctrl+1`…`9`, and `Ctrl+Shift+T` brings back the last one closed.
 
 For checks: `TASKS_DEMO` / `FILES_DEMO` run scripted steps and `TASKS_TRACE` /
 `FILES_TRACE` print frame times. `tasks-core`'s example `probe` prints what the
 sampler sees. `files-core`'s example `stuck` is a drop target that hangs;
-`FILES_REHEARSE_DRAG` drags onto it without a mouse.
+`FILES_REHEARSE_DRAG` drags onto it without a mouse. `FILES_STATE` names another
+folder for the pins.

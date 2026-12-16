@@ -13,8 +13,9 @@ use lithe::widgets::icon;
 use lithe::{Key, SpringCfg, hp, interactive, layer, scroll_area};
 use look::{Face, Tone};
 
-use crate::app::{Explorer, MenuOf, PATIENCE, State, on_press};
+use crate::app::{Explorer, PATIENCE, State, on_press};
 use crate::drag::{Dragged, Ghost, describe, title};
+use crate::menu::MenuOf;
 
 pub const ROW: f32 = 32.0;
 const HEAD: f32 = 34.0;
@@ -29,13 +30,6 @@ impl Explorer {
     let heading = self.heading(cx);
     let heads = self.column_heads(cx);
     let list = self.rows(cx);
-    // A new folder settles in; a refresh of the same one doesn't.
-    let p = self.m.spring_from(
-      Key::from(("visit", self.visit as usize)),
-      0.0,
-      1.0,
-      SpringCfg::DEFAULT,
-    );
     let aimed = self.aim.as_ref().is_some_and(|a| a.to == self.path);
     let t = self.theme;
     let body = Self::takes(
@@ -66,11 +60,7 @@ impl Explorer {
         this.open_menu(MenuOf::Folder, e.position, cx);
       }),
     )
-    .child(
-      layer(div().absolute().inset_0().child(list))
-        .opacity(p)
-        .offset(0.0, (1.0 - p) * 6.0),
-    )
+    .child(div().absolute().inset_0().child(list))
     .when(aimed, |d| {
       d.child(
         div()
@@ -216,13 +206,23 @@ impl Explorer {
   fn rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
     let t = self.theme;
     if let Some(text) = self.instead() {
-      return div()
+      let said = !text.is_empty();
+      let p = self.m.spring_from(
+        Key::from(("said", self.visit as usize)),
+        0.0,
+        f32::from(u8::from(said)),
+        SpringCfg::DEFAULT,
+      );
+      let line = div()
         .size_full()
         .flex()
         .items_center()
         .justify_center()
         .text_color(t.dim)
-        .child(text)
+        .child(text);
+      return layer(line)
+        .opacity(p)
+        .offset(0.0, (1.0 - p) * 6.0)
         .into_any_element();
     }
     let view = f32::from(self.list.bounds().size.height).max(720.0);
@@ -235,10 +235,13 @@ impl Explorer {
       // Room below to press on nothing.
       .h(px(self.shown.len() as f32 * ROW + 40.0));
     let entries = self.entries.clone();
+    let wave = std::mem::take(&mut self.wave);
     for i in first.min(last)..last {
       let Some(entry) = self.shown.get(i).and_then(|e| entries.get(*e)) else {
         break;
       };
+      let row = self.row(entry, cx);
+      let row = wave.carry(self, i - first, row);
       content = content.child(
         div()
           .absolute()
@@ -246,9 +249,19 @@ impl Explorer {
           .left(px(8.))
           .right(px(8.))
           .h(px(ROW))
-          .child(self.row(entry, cx)),
+          .child(row),
       );
     }
+    self.wave = wave;
+    // One mark for the one chosen, which slides to the next.
+    let one = (self.picked.len() == 1)
+      .then(|| self.picked.lead())
+      .flatten();
+    let one = one.and_then(|n| self.shown.iter().position(|i| entries[*i].name == n));
+    let glide = self.marked == (self.visit, self.sort, entries.len());
+    self.marked = (self.visit, self.sort, entries.len());
+    let mark = look::marker(self, &t, one.map(|i| i as f32 * ROW), ROW, glide);
+    content = content.child(div().absolute().top(px(4.)).left(px(8.)).children(mark));
     let (handle, bars, style) = (self.list.clone(), self.bars.clone(), t.bars());
     scroll_area(self, "files", &handle, &bars, &style, cx, content)
   }
@@ -259,6 +272,11 @@ impl Explorer {
     let key = format!("file:{}", entry.label);
     let (hover, _) = hp(self, &key);
     let picked = self.picked.has(&entry.name);
+    let lit = self.m.spring(
+      Key::from(("lit", self.visit as usize)).join(&entry.label),
+      f32::from(u8::from(picked)),
+      SpringCfg::SNAPPY,
+    );
     let aimed = self.aim.as_ref().is_some_and(|a| a.to == path);
     let (picture, kind) = self.pictures.of(entry, &path);
     let picture = picture.map_or_else(
@@ -295,11 +313,7 @@ impl Explorer {
         .rounded(px(6.))
         .border_1()
         .border_color(t.accent.opacity(f32::from(u8::from(aimed))))
-        .bg(if picked || aimed {
-          t.selected
-        } else {
-          t.hover.opacity(t.hover.a * hover)
-        }),
+        .bg(look::row_fill(&t, if aimed { 1.0 } else { lit }, hover)),
       cx,
     )
     .child(
@@ -337,6 +351,7 @@ impl Explorer {
     cx: &Context<Self>,
   ) -> AnyElement {
     let [down, up, menu] = [(); 3].map(|()| entry.name.clone());
+    let tab = entry.folder.then(|| path.clone());
     let carried = if picked {
       self.paths.clone()
     } else {
@@ -344,6 +359,12 @@ impl Explorer {
     };
     let theme = self.theme;
     row
+      .when_some(tab, |row, to| {
+        row.on_mouse_down(
+          MouseButton::Middle,
+          cx.listener(move |this, _, _, cx| this.open_tab(to.clone(), false, cx)),
+        )
+      })
       .on_mouse_down(
         MouseButton::Left,
         cx.listener(move |this, e: &MouseDownEvent, _, cx| {

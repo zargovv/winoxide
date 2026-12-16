@@ -6,12 +6,12 @@ use gpui::{
   prelude::FluentBuilder as _, px,
 };
 use lithe::widgets::icon;
-use lithe::{Key, SpringCfg, hp, interactive, layer, scroll_area};
+use lithe::{Key, SpringCfg, hp, interactive, scroll_area};
 use look::{Face, Tone};
 use tasks_core::format;
-use tasks_core::tree::{Column, Kind, Row, Usage};
+use tasks_core::tree::{self, Column, Kind, Row, Usage};
 
-use crate::app::{Tasks, on_press};
+use crate::app::{Fold, Tasks, on_press};
 
 pub const ROW: f32 = 32.0;
 const CELL: f32 = 92.0;
@@ -208,12 +208,7 @@ impl Tasks {
       d.flex_1().min_w_0().pl(px(20.)).pb(px(6.)).justify_end()
     })
     .on_click(on_press(cx, move |this, cx| this.sort_by(column, cx)))
-    .child(
-      div()
-        .absolute()
-        .inset_0()
-        .bg(t.hover.opacity(t.hover.a * hover)),
-    )
+    .child(div().absolute().inset_0().bg(t.hover.opacity(hover)))
     .when(numeric, |d| d.child(div().text_size(px(15.)).child(figure)))
     .child(label)
     .into_any_element()
@@ -221,7 +216,9 @@ impl Tasks {
 
   fn list(&mut self, cx: &mut Context<Self>) -> AnyElement {
     let t = self.theme;
-    if self.rows.is_empty() {
+    let unfolding = self.unfolding();
+    let rows = self.drawn_rows(&unfolding);
+    if rows.is_empty() {
       let text = if self.snapshot.is_none() {
         String::new()
       } else {
@@ -238,15 +235,29 @@ impl Tasks {
     }
     let view = f32::from(self.list.bounds().size.height).max(720.0);
     let scrolled = -f32::from(self.list.offset().y);
-    let first = ((scrolled / ROW).floor().max(0.0) as usize).saturating_sub(4);
-    let last = (((scrolled + view) / ROW).ceil().max(0.0) as usize + 4).min(self.rows.len());
-    let mut content = div()
-      .relative()
-      .w_full()
-      .h(px(self.rows.len() as f32 * ROW + 12.0));
-    for i in first..last {
-      let row = self.rows[i];
-      let y = i as f32 * ROW;
+    let (places, height) = tree::places(&rows, ROW, |row| {
+      let fold = match row {
+        Row::Section(k) => Some(Fold::Section(k)),
+        Row::Group(g) => self.groups.get(g).map(|g| Fold::Group(g.id)),
+        Row::Member(..) => None,
+      };
+      fold.and_then(|f| unfolding.get(&f).copied()).unwrap_or(1.0)
+    });
+    let mut content = div().relative().w_full().h(px(height + 12.0));
+    let chosen = self.chosen.and_then(|c| {
+      places
+        .iter()
+        .find(|p| p.y < p.end && self.chosen_at(p.row) == Some(c))
+        .map(|p| (self.row_key(p.row), p.y))
+    });
+    let seen = (scrolled - 4.0 * ROW)..(scrolled + view + 4.0 * ROW);
+    let near = places
+      .into_iter()
+      .filter(|p| seen.contains(&p.y) && p.y < p.end);
+    let before = self.before.take().unwrap_or_default();
+    self.drawn.clear();
+    for (i, p) in near.enumerate() {
+      let (row, y) = (p.row, p.y);
       let el = match row {
         Row::Section(kind) => self.section(kind, cx),
         _ => match self.line(row) {
@@ -254,26 +265,36 @@ impl Tasks {
           None => continue,
         },
       };
-      // On whole pixels by layout, so that clicks follow, the rest as a layer.
-      let key = self.row_key(row);
-      let at = if self.glides() {
-        self.m.px(key, y, SpringCfg::DEFAULT)
+      // From where it was before the sort to where it is now, whatever folds
+      // meanwhile: only the way that is left is on a spring.
+      let way = self.row_key(row);
+      if let Some(was) = before.get(&way) {
+        self.m.set(way, was - y);
+      }
+      let at = y + self.m.px(way, 0.0, SpringCfg::DEFAULT);
+      self.drawn.insert(way, at);
+      let el = if self.arriving() {
+        self.wave_in(i, el)
       } else {
-        self.m.set(key, y);
-        y
+        el
       };
-      content = content.child(
-        div()
-          .absolute()
-          .top(px(at.round()))
-          .left_0()
-          .right_0()
-          .h(px(ROW))
-          .child(layer(el).offset(0.0, at - at.round())),
-      );
+      content = content.child(look::uncover(el, at, ROW, p.end));
     }
+    // The mark slides when another line is chosen, and rides on its line
+    // when that moves.
+    let mark = chosen.map(|(key, y)| self.drawn.get(&key).copied().unwrap_or(y));
+    let slides = self.slides();
+    content = content.children(look::marker(self, &t, mark, ROW, slides));
     let (handle, bars, style) = (self.list.clone(), self.bars.clone(), t.bars());
     scroll_area(self, "processes", &handle, &bars, &style, cx, content)
+  }
+
+  /// Lets a line come in after those above it, on a page just opened.
+  pub fn wave_in(&mut self, i: usize, el: AnyElement) -> AnyElement {
+    let wave = std::mem::take(&mut self.wave);
+    let el = wave.carry(self, i, el);
+    self.wave = wave;
+    el
   }
 
   /// A row's identity for motion: the process, not the place.
@@ -457,6 +478,11 @@ impl Tasks {
     let chosen = self.chosen_at(row);
     let is_chosen = chosen.is_some() && chosen == self.chosen;
     let (hover, _) = hp(self, &line.key);
+    let lit = self.m.spring(
+      Key::new("lit:").join(&line.key),
+      f32::from(u8::from(is_chosen)),
+      SpringCfg::SNAPPY,
+    );
     let total = self.snapshot.as_ref().map_or(0, |s| s.memory.total);
     let usage = line.usage;
     let key = line.key.clone();
@@ -472,7 +498,7 @@ impl Tasks {
       cx,
     )
     .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
-      this.chosen = chosen;
+      this.choose(chosen);
       window.focus(&this.focus, cx);
       if e.click_count() == 2 {
         this.fold(row, cx);
@@ -482,10 +508,9 @@ impl Tasks {
     .on_mouse_down(
       MouseButton::Right,
       cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
-        this.chosen = chosen;
-        this.menu = chosen;
-        this.menu_at = e.position;
-        cx.notify();
+        if let Some(c) = chosen {
+          this.ask(c, e.position, cx);
+        }
       }),
     )
     .child(name);
@@ -510,19 +535,7 @@ impl Tasks {
       div()
         .absolute()
         .inset_0()
-        .when(is_chosen, |d| {
-          d.bg(t.selected).child(
-            div()
-              .absolute()
-              .left_0()
-              .top(px(8.))
-              .w(px(3.))
-              .h(px(16.))
-              .rounded_full()
-              .bg(t.accent),
-          )
-        })
-        .when(!is_chosen, |d| d.bg(t.hover.opacity(t.hover.a * hover))),
+        .bg(look::row_fill(&t, lit, hover)),
     )
     .into_any_element()
   }

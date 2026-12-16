@@ -39,10 +39,24 @@ so a stuck target holds the source's UI thread.
    another window, the drop is canceled rather than landing there.
 9. **A thread per folder read.** A disk that sleeps or a share that is gone
    blocks only its own thread; the answer is dropped if the user moved on.
-10. **No shell extensions in our processes' window.** Icons come from the
-    file type or the program's own resources.
+10. **No shell extensions in our window's process.** Icons come from the
+    file type or the program's own resources. Menu entries of other programs
+    (WinRAR, Git) are asked for by a helper, after our own menu is up, and
+    join it at its far end. An extension that crashes or hangs costs its
+    entries, never the window.
+    - Each extension is loaded by itself and Windows' own are skipped: ours
+      covers them, and the whole menu takes seconds. It is one click away
+      ("Show more options"). Extensions the user blocked stay blocked.
+    - What an extension was told about outlives it (`offers::About`). WinRAR
+      keeps the selection without a reference and crashes without it.
 11. **Drops in are accepted at once**: the list of paths is taken and the
     work starts afterwards.
+
+12. **Only the tab in front works.** The others keep their place, selection
+    and history, but read, watch and draw nothing until they are shown.
+13. **Pins are ours.** The sidebar's places are a text file of our own
+    (`%LOCALAPPDATA%\winoxide\places.txt`); Windows' Quick access is
+    neither read nor changed.
 
 Acceptance test (`examples/stuck.rs`): a drop target that sleeps in
 `DragOver` or `Drop`. Our window must keep drawing and opening folders.

@@ -70,7 +70,7 @@ impl Tasks {
           .flex()
           .items_center()
           .justify_center()
-          .bg(t.hover.opacity(t.hover.a * 2.0 * clear_hover)),
+          .bg(t.row.opacity(clear_hover)),
         cx,
       )
       .on_click(cx.listener(|this, _, _, cx| this.clear_search(cx)))
@@ -177,7 +177,7 @@ impl Tasks {
             .h(px(NAV))
             .px(px(12.))
             .rounded(px(7.))
-            .bg(t.hover.opacity(t.hover.a * hover * (1.0 - here))),
+            .bg(t.hover.opacity(hover * (1.0 - here))),
           cx,
         )
         .on_click(on_press(cx, move |this, cx| this.go(page, cx)))

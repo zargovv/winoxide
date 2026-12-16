@@ -11,6 +11,7 @@ use files_core::helper::{Helpers, Running};
 use files_core::job::{Job, Word};
 use files_core::order::{self, Column, Sort};
 use files_core::path::{bad_name, typed};
+use files_core::pins::{self, Edit};
 use files_core::selection::{Reach, Selection};
 use files_core::{Drive, Entry, Place, sys};
 use gpui::{
@@ -20,11 +21,13 @@ use gpui::{
   Task, Window, div, point, px,
 };
 use lithe::{Anchors, Host, Motion, Pointer, Scrollbars, TextField, TextFieldEvent};
-use look::{FONT, Theme};
+use look::{FONT, MICA, Menus, Pressed, Theme, Wave};
 
 use crate::drag::{Aim, describe, title};
 use crate::list::ROW;
+use crate::menu::{Do, MenuOf, Offered};
 use crate::pictures::Pictures;
+use crate::tabs::Tabs;
 
 /// How far the folder has answered.
 pub enum State {
@@ -33,16 +36,9 @@ pub enum State {
   Failed(SharedString),
 }
 
-/// What the context menu is about.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum MenuOf {
-  Selection,
-  Folder,
-}
-
 /// A job under way.
 pub struct Under {
-  id: u64,
+  pub id: u64,
   pub job: Job,
   /// The program that hasn't answered.
   pub waiting: Option<String>,
@@ -55,12 +51,14 @@ pub struct Notice {
 }
 
 /// Asked for where there was no window at hand; done with the next frame.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 enum Wish {
   Rename,
   Address,
   /// Pressed outside what was being typed in.
   Settle,
+  Choose(Do),
+  CloseTab,
 }
 
 pub struct Renaming {
@@ -73,6 +71,12 @@ pub struct Address {
   pub field: Entity<TextField>,
   _sub: Subscription,
 }
+
+/// How a folder is listed at first.
+pub const SORT: Sort = Sort {
+  column: Column::Name,
+  descending: false,
+};
 
 /// How soon a folder that doesn't answer is mentioned.
 pub const PATIENCE: Duration = Duration::from_millis(400);
@@ -103,10 +107,15 @@ pub struct Explorer {
   /// The paths of what is selected, ready for a drag.
   pub paths: Arc<Vec<PathBuf>>,
   /// To be selected once it turns up, and whether to rename it then.
-  expected: Option<(OsString, bool)>,
+  pub expected: Option<(OsString, bool)>,
   typed: (String, Instant),
 
+  /// What is pinned to the sidebar.
   pub places: Vec<Place>,
+  /// What is pinned unless the user decides otherwise.
+  usual: Vec<Place>,
+  /// Unpinned, still fading away.
+  pub leaving: Vec<Place>,
   pub drives: Vec<Drive>,
   pub pictures: Pictures,
 
@@ -115,9 +124,19 @@ pub struct Explorer {
   next_job: u64,
   pub notice: Option<Notice>,
   pub aim: Option<Aim>,
-  pub menu: Option<MenuOf>,
-  pub menu_was: MenuOf,
+  pub tabs: Tabs,
+  pub menus: Menus<Do>,
+  pub about: MenuOf,
   pub menu_at: Point<Pixels>,
+  pub offered: Offered,
+  pub wave: Wave,
+  /// What the rows were when the mark was last drawn: in another order, it
+  /// doesn't slide.
+  pub marked: (u64, Sort, usize),
+  /// The rows of the folder just opened haven't been shown yet.
+  fresh: bool,
+  /// How much of the window's material shows.
+  pub mica: f32,
   pub renaming: Option<Renaming>,
   wish: Option<Wish>,
   /// The folder the window's title names.
@@ -129,8 +148,8 @@ pub struct Explorer {
   /// Until the first full frame was reported.
   began: Option<Instant>,
   trace: bool,
-  reader: Task<()>,
-  sorter: Task<()>,
+  pub reader: Task<()>,
+  pub sorter: Task<()>,
   _subs: Vec<Subscription>,
 }
 
@@ -165,6 +184,7 @@ impl Explorer {
       cx.observe_window_appearance(window, |this, window, cx| {
         this.set_theme(&Theme::of(window.appearance()), cx);
       }),
+      cx.observe_window_activation(window, |_, _, cx| cx.notify()),
     ];
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
@@ -184,9 +204,10 @@ impl Explorer {
       }
     })
     .detach();
-    let places = sys::places();
+    let usual = sys::places();
+    let places = pins::load(&usual);
     let start = start
-      .or_else(|| places.first().map(|p| p.path.clone()))
+      .or_else(|| usual.first().map(|p| p.path.clone()))
       .unwrap_or_else(|| PathBuf::from("/"));
     let helpers = Helpers::default();
     helpers.warm();
@@ -207,16 +228,15 @@ impl Explorer {
       state: State::Ready,
       entries: Arc::default(),
       shown: Vec::new(),
-      sort: Sort {
-        column: Column::Name,
-        descending: false,
-      },
+      sort: SORT,
       hidden: false,
       picked: Selection::default(),
       paths: Arc::default(),
       expected: None,
       typed: (String::new(), began),
       places,
+      usual,
+      leaving: Vec::new(),
       drives: Vec::new(),
       pictures,
       helpers,
@@ -224,9 +244,15 @@ impl Explorer {
       next_job: 0,
       notice: None,
       aim: None,
-      menu: None,
-      menu_was: MenuOf::Folder,
+      tabs: Tabs::default(),
+      menus: Menus::default(),
+      about: MenuOf::Folder,
       menu_at: Point::default(),
+      offered: Offered::default(),
+      wave: Wave::default(),
+      marked: (0, SORT, 0),
+      fresh: true,
+      mica: 0.0,
       renaming: None,
       wish: None,
       titled: PathBuf::new(),
@@ -299,6 +325,31 @@ impl Explorer {
     .detach();
   }
 
+  /// Pins, unpins or moves a place: shown at once, written meanwhile.
+  pub fn edit_places(&mut self, edit: Edit, cx: &mut Context<Self>) {
+    let usual = self.usual.clone();
+    let done = cx.background_spawn(async move { pins::change(&usual, &edit) });
+    cx.spawn(async move |this, cx| {
+      let (places, written) = done.await;
+      let _ = this.update(cx, |this, cx| {
+        let before = std::mem::replace(&mut this.places, places);
+        let gone = before
+          .into_iter()
+          .filter(|b| !this.places.iter().any(|p| p.path == b.path));
+        this.leaving.extend(gone);
+        if let Err(e) = written {
+          this.tell(format!("Not remembered for next time: {e}"), cx);
+        }
+        cx.notify();
+      });
+    })
+    .detach();
+  }
+
+  pub fn is_pinned(&self, path: &Path) -> bool {
+    self.places.iter().any(|p| p.path == path)
+  }
+
   /// Opens a folder and remembers the one we leave.
   pub fn go(&mut self, to: PathBuf, cx: &mut Context<Self>) {
     if to == self.path {
@@ -336,7 +387,13 @@ impl Explorer {
     }
   }
 
-  fn enter(&mut self, to: PathBuf, cx: &mut Context<Self>) {
+  /// What is listed is complete already: its rows come in now.
+  pub fn arrived(&mut self) {
+    self.fresh = false;
+    self.wave.begin();
+  }
+
+  pub fn enter(&mut self, to: PathBuf, cx: &mut Context<Self>) {
     if let Some(drive) = self.drives.iter().find(|d| to.starts_with(&d.root)) {
       Self::ask_drive(drive.clone(), cx);
     }
@@ -347,7 +404,8 @@ impl Explorer {
     self.shown.clear();
     self.picked.clear();
     self.paths = Arc::default();
-    self.menu = None;
+    self.close_menu();
+    self.fresh = true;
     self.renaming = None;
     self.address = None;
     self.sorter = Task::ready(());
@@ -363,7 +421,7 @@ impl Explorer {
     self.read(cx);
   }
 
-  fn read(&mut self, cx: &mut Context<Self>) {
+  pub fn read(&mut self, cx: &mut Context<Self>) {
     self.state = State::Reading(Instant::now());
     let news = folder::open(self.path.clone());
     // Replacing the task drops the one before, and with it its thread's ear.
@@ -409,6 +467,10 @@ impl Explorer {
       let _ = this.update(cx, |this, cx| {
         this.entries = Arc::new(entries);
         this.state = State::Ready;
+        // A new folder's rows come in one by one; a refresh changes in place.
+        if std::mem::take(&mut this.fresh) {
+          this.wave.begin();
+        }
         this.refilter();
         this.meet_expected(cx);
         cx.notify();
@@ -443,7 +505,7 @@ impl Explorer {
     cx.notify();
   }
 
-  fn refilter(&mut self) {
+  pub fn refilter(&mut self) {
     self.shown = order::shown(&self.entries, &self.query, self.hidden);
     let entries = self.entries.clone();
     self.picked.keep(&names(&entries, &self.shown));
@@ -503,7 +565,7 @@ impl Explorer {
     f32::from(self.list.bounds().size.height)
   }
 
-  fn show_row(&mut self, row: usize) {
+  pub fn show_row(&mut self, row: usize) {
     let (top, view) = (row as f32 * ROW, self.view_height());
     let at = -f32::from(self.list.offset().y);
     if top < at {
@@ -570,7 +632,7 @@ impl Explorer {
   }
 
   /// Hands a job to a helper process and listens for its answer.
-  pub fn start(&mut self, job: Job, cx: &mut Context<Self>) {
+  pub fn start(&mut self, job: Job, cx: &mut Context<Self>) -> u64 {
     let (running, words) = self.helpers.start(job.clone());
     let id = self.next_job;
     self.next_job += 1;
@@ -587,6 +649,7 @@ impl Explorer {
     })
     .detach();
     cx.notify();
+    id
   }
 
   fn heard(&mut self, id: u64, word: Word, cx: &mut Context<Self>) {
@@ -595,18 +658,33 @@ impl Explorer {
     };
     match word {
       Word::Waiting(who) => self.jobs[at].waiting = Some(who),
+      Word::Offer(offer) => self.offered.take(id, offer),
+      Word::Offered => self.show_offers(id, cx),
       Word::Done => {
         let Under { job, .. } = self.jobs.remove(at);
         // Where Windows can't tell us of changes, as on some shares.
         if !matches!(
           job,
-          Job::Drag(_) | Job::Open(_) | Job::Reveal(_) | Job::Keep { .. }
+          Job::Drag(_)
+            | Job::Open(_)
+            | Job::OpenWith(_)
+            | Job::Terminal(_)
+            | Job::Reveal(_)
+            | Job::Properties(_)
+            | Job::Keep { .. }
+            // Asked for with every menu, and seldom chosen from.
+            | Job::Offers { .. }
         ) {
           self.reload(cx);
         }
       }
       Word::Failed(why) => {
         let Under { job, .. } = self.jobs.remove(at);
+        // A menu without them is what one gets then.
+        if matches!(job, Job::Offers { .. }) && !self.offered.chose(id) {
+          self.offers_failed(id);
+          return;
+        }
         self.expected = None;
         self.tell(format!("{}: {why}", about(&job)), cx);
       }
@@ -755,10 +833,10 @@ impl Explorer {
     cx.notify();
   }
 
-  /// Another window, at the same folder.
-  fn new_window(&mut self, cx: &mut Context<Self>) {
-    let opened = std::env::current_exe()
-      .and_then(|exe| std::process::Command::new(exe).arg(&self.path).spawn());
+  /// Another window, at this folder.
+  pub fn new_window(&mut self, at: &Path, cx: &mut Context<Self>) {
+    let opened =
+      std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(at).spawn());
     if let Err(e) = opened {
       self.tell(format!("No new window: {e}"), cx);
     }
@@ -773,11 +851,24 @@ impl Explorer {
         self.refresh_paths();
         cx.notify();
       }
+      "c" if shift => self.copy_paths(cx),
       "c" => self.keep(false, cx),
       "x" => self.keep(true, cx),
       "v" => self.paste(cx),
       "n" if shift => self.new_folder(cx),
-      "n" => self.new_window(cx),
+      "n" => self.new_window(&self.path.clone(), cx),
+      "t" if shift => self.reopen_tab(cx),
+      "t" => self.open_tab(self.path.clone(), true, cx),
+      "w" => self.close_tab(self.tabs.at, window, cx),
+      "tab" => self.turn_tab(if shift { -1 } else { 1 }, cx),
+      n @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
+        // The last one for 9, however many there are.
+        let last = self.tabs.len() - 1;
+        let at = n.parse::<usize>().unwrap_or(1) - 1;
+        if n == "9" || at <= last {
+          self.show_tab(at.min(last), cx);
+        }
+      }
       "h" => self.toggle_hidden(cx),
       "r" => self.reload(cx),
       "l" => self.edit_address(window, cx),
@@ -792,6 +883,16 @@ impl Explorer {
 
   fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     let k = &e.keystroke;
+    match self.menus.key(&k.key) {
+      Pressed::Ignored => {}
+      Pressed::Taken => {
+        if !self.menus.is_open() {
+          self.close_menu();
+        }
+        return cx.notify();
+      }
+      Pressed::Chose(act) => return look::choose(self, act, window, cx),
+    }
     if k.key == "escape" {
       self.escape(window, cx);
       return;
@@ -805,6 +906,7 @@ impl Explorer {
         "left" => self.go_back(cx),
         "right" => self.go_forward(cx),
         "up" => self.go_up(cx),
+        "enter" => self.show_properties(cx),
         _ => {}
       }
       return;
@@ -828,6 +930,8 @@ impl Explorer {
       "pageup" => self.step(-page, reach, cx),
       "pagedown" => self.step(page, reach, cx),
       "enter" => self.open_selected(cx),
+      "menu" => self.menu_by_key(false, cx),
+      "f10" if k.modifiers.shift => self.menu_by_key(true, cx),
       "f5" => self.reload(cx),
       "f4" => self.edit_address(window, cx),
       "f2" => self.rename(window, cx),
@@ -849,7 +953,7 @@ impl Explorer {
       self.finish_rename(false, window, cx);
     } else if self.address.take().is_some() {
       window.focus(&self.focus, cx);
-    } else if self.menu.take().is_none() {
+    } else {
       if self.query.is_empty() {
         self.picked.clear();
         self.refresh_paths();
@@ -884,16 +988,59 @@ impl Explorer {
     }
   }
 
-  pub fn open_menu(&mut self, of: MenuOf, at: Point<Pixels>, cx: &mut Context<Self>) {
-    self.menu = Some(of);
-    self.menu_was = of;
-    self.menu_at = at;
-    cx.notify();
+  /// Scripted steps for menus and tabs. Whether it was one.
+  fn demo_menu(&mut self, name: &str, arg: &str, cx: &mut Context<Self>) -> bool {
+    let at = || {
+      let (x, y) = arg.split_once(',').unwrap_or(("520", "300"));
+      let n = |n: &str| px(n.parse().unwrap_or(300.0));
+      point(n(x), n(y))
+    };
+    match name {
+      "menu" => self.open_menu(MenuOf::Selection, at(), cx),
+      "foldermenu" => self.open_menu(MenuOf::Folder, at(), cx),
+      "placemenu" => {
+        let path = self.places.first().map(|p| p.path.clone());
+        if let Some(path) = path {
+          self.open_menu(MenuOf::Place(path), at(), cx);
+        }
+      }
+      "key" => {
+        if let Pressed::Chose(act) = self.menus.key(arg) {
+          self.wish = Some(Wish::Choose(act));
+        }
+      }
+      // By what the row says.
+      "choose" => {
+        if let Some(act) = self.act_called(arg) {
+          self.wish = Some(Wish::Choose(act));
+        } else {
+          eprintln!("not in the menu: {arg}");
+        }
+      }
+      "shut" => self.close_menu(),
+      "tab" => self.open_tab(self.path.join(arg), true, cx),
+      "show" => self.show_tab(arg.parse().unwrap_or(0), cx),
+      "closetab" => self.wish = Some(Wish::CloseTab),
+      "reopen" => self.reopen_tab(cx),
+      "pin" => self.edit_places(Edit::Pin(self.path.join(arg)), cx),
+      "unpin" => {
+        let found = self.places.iter().find(|p| p.name == arg);
+        if let Some(path) = found.map(|p| p.path.clone()) {
+          self.edit_places(Edit::Unpin(path), cx);
+        }
+      }
+      _ => return false,
+    }
+    true
   }
 
   /// Scripted steps (`FILES_DEMO`), to check the app without a mouse.
   pub fn demo(&mut self, action: &str, cx: &mut Context<Self>) {
     let (name, arg) = action.split_once('=').unwrap_or((action, ""));
+    if self.demo_menu(name, arg, cx) {
+      cx.notify();
+      return;
+    }
     match name {
       "go" => self.go(PathBuf::from(arg), cx),
       "back" => self.go_back(cx),
@@ -902,11 +1049,6 @@ impl Explorer {
       "more" => self.step(1, Reach::Range, cx),
       "pick" => self.pick(OsStr::new(arg), Reach::Only, cx),
       "open" => self.open_selected(cx),
-      "menu" => self.open_menu(MenuOf::Selection, point(px(520.), px(300.)), cx),
-      "shut" => {
-        self.menu = None;
-        cx.notify();
-      }
       "sort" => self.sort_by(
         match arg {
           "modified" => Column::Modified,
@@ -958,8 +1100,8 @@ impl Explorer {
   }
 
   fn pressed(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-    if self.menu.is_some() && !self.anchors.contains("menu", at) {
-      self.menu = None;
+    if self.menus.is_open() && !self.menus.contains(at) {
+      self.close_menu();
       cx.notify();
     }
     if (self.renaming.is_some() && !self.anchors.contains("rename", at))
@@ -985,9 +1127,13 @@ fn about(job: &Job) -> String {
     Job::Recycle(p) => format!("{} not deleted", describe(p)),
     Job::Rename { path, .. } => format!("{} not renamed", title(path)),
     Job::NewFolder { .. } => "No new folder".into(),
-    Job::Open(p) | Job::Reveal(p) => format!("{} not opened", title(p)),
+    Job::Open(p) | Job::OpenWith(p) | Job::Reveal(p) | Job::Terminal(p) => {
+      format!("{} not opened", title(p))
+    }
     Job::Keep { paths, .. } => format!("{} not on the clipboard", describe(paths)),
     Job::Paste(_) => "Not pasted".into(),
+    Job::Properties(p) => format!("No properties of {}", describe(p)),
+    Job::Offers { .. } => "Not done".into(),
   }
 }
 
@@ -1003,6 +1149,8 @@ impl Render for Explorer {
           window.focus(&self.focus, cx);
         }
       }
+      Some(Wish::Choose(act)) => look::choose(self, act, window, cx),
+      Some(Wish::CloseTab) => self.close_tab(self.tabs.at, window, cx),
       None => {}
     }
     if !cx.has_active_drag() {
@@ -1013,19 +1161,24 @@ impl Render for Explorer {
       self.titled.clone_from(&self.path);
     }
     self.m.begin_frame();
+    self.mica = self
+      .m
+      .spring("mica", lithe::platform::mica_shown(window), MICA);
     let t = self.theme;
-    let title_bar = self.title_bar(window, cx);
+    let (base, on_page) = t.over_mica(self.mica);
+    let tab_bar = self.tab_bar(window, cx);
+    let toolbar = self.toolbar(cx);
     let sidebar = self.sidebar(cx);
     let page = self.page(cx);
     let footer = self.footer(cx);
-    let menu = self.context_menu(window, cx);
+    let menus = look::menus(self, &t, window, cx);
     let root = div()
       .id("root")
       .relative()
       .size_full()
       .flex()
       .flex_col()
-      .bg(t.base)
+      .bg(base)
       .text_color(t.text)
       .font_family(FONT)
       .text_size(px(13.))
@@ -1045,7 +1198,8 @@ impl Render for Explorer {
       }))
       .child(lithe::press_guard(cx))
       .child(div().size_0().track_focus(&self.focus))
-      .child(title_bar)
+      .child(tab_bar)
+      .child(toolbar)
       .child(
         div().flex_1().min_h_0().flex().child(sidebar).child(
           div()
@@ -1055,12 +1209,12 @@ impl Render for Explorer {
             .flex_col()
             .rounded_tl(px(10.))
             .overflow_hidden()
-            .bg(t.page)
+            .bg(on_page)
             .child(div().relative().flex_1().min_h_0().child(page))
             .child(footer),
         ),
       )
-      .children(menu);
+      .children(menus);
     self.m.end_frame(window);
     if self.trace {
       eprintln!(

@@ -2,6 +2,23 @@
 
 Follows the house design language; this file adds what is Winoxide's own.
 
+## Both
+
+- **Menus** follow Windows 11's: icon actions in a strip nearest the pointer,
+  groups, shortcuts on the right. They open right and down from the pointer
+  and turn only at the window's edge. Every opening is a menu of its own: a
+  second one grows where it was asked for while the first folds where it was.
+- **Rows cascade** when a page or folder arrives: 18 ms apart, the visible
+  ones only, at most 14 steps. New data never replays it.
+- **The chosen row** has a tint and an accent mark that slides to the next.
+- **Folding uncovers.** The rows below slide away and the ones inside are
+  revealed by them, at the same speed; nothing appears or goes at once.
+- **Mica** behind the title bar and the sidebar, lighter under the page. It
+  fades out when the window loses focus. Menus are solid: blurring what is
+  behind them would redraw that area for every frame they are open.
+- `Hsla::opacity` multiplies the alpha a color has already. Pass the share
+  (`t.row.opacity(hover)`), not `alpha * hover`, or the tint vanishes.
+
 ## Task Manager
 
 **What it is for:** see what is using the machine, and stop it.
@@ -54,7 +71,8 @@ words, its shortcuts, its dialogs for conflicts and progress.
 **Signature: the path.** The address is where the user is and a row of drop
 targets: every part of it opens and takes files.
 
-**Structure:** one window, one folder. The search field filters this folder.
+**Structure:** tabs, each one folder. The search field filters this folder.
+The sidebar holds the places the user pinned, then the drives.
 
 **Rules**
 

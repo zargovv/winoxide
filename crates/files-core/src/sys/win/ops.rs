@@ -2,6 +2,7 @@
 //! progress dialogs, its Recycle Bin, its admin prompt.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
@@ -21,17 +22,17 @@ use windows::Win32::UI::Shell::{
   FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING, FOFX_ADDUNDORECORD,
   FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT, FileOperation, IFileOperation, ILFree,
   IShellItem, IShellItemArray, SEE_MASK_NOASYNC, SHCreateItemFromParsingName,
-  SHCreateShellItemArrayFromIDLists, SHELLEXECUTEINFOW, SHOpenFolderAndSelectItems,
-  SHParseDisplayName, ShellExecuteExW,
+  SHCreateShellItemArrayFromIDLists, SHELLEXECUTEINFOW, SHMultiFileProperties, SHOP_FILEPATH,
+  SHObjectProperties, SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{Interface as _, PCWSTR, Result};
+use windows::core::{Error, Interface as _, PCWSTR, Result, w};
 
-use super::wide;
+use super::{linger, wide};
 use crate::job::Job;
 
 /// Shell ids of paths, freed with it.
-struct Ids(Vec<*mut ITEMIDLIST>);
+pub struct Ids(pub Vec<*mut ITEMIDLIST>);
 
 impl Drop for Ids {
   fn drop(&mut self) {
@@ -43,7 +44,7 @@ impl Drop for Ids {
 }
 
 impl Ids {
-  fn of(paths: &[PathBuf]) -> Result<Self> {
+  pub fn of(paths: &[PathBuf]) -> Result<Self> {
     let mut ids = Self(Vec::with_capacity(paths.len()));
     for p in paths {
       let mut id = std::ptr::null_mut();
@@ -109,7 +110,7 @@ pub fn perform(job: &Job) -> Result<()> {
   // SAFETY: COM calls on live objects, with text that outlives them.
   unsafe {
     match job {
-      Job::Drag(_) => Ok(()),
+      Job::Drag(_) | Job::Offers { .. } => Ok(()),
       Job::Copy { paths, to } => {
         let (items, dest) = (Ids::of(paths)?.items()?, item(to)?);
         with_engine(collisions(paths, to), |e| e.CopyItems(&items, &dest))
@@ -138,7 +139,10 @@ pub fn perform(job: &Job) -> Result<()> {
           )
         })
       }
-      Job::Open(path) => open(path),
+      Job::Open(path) => open(path, PCWSTR::null()),
+      Job::OpenWith(path) => open(path, w!("openas")),
+      Job::Properties(paths) => properties(paths),
+      Job::Terminal(path) => terminal(path),
       Job::Reveal(path) => {
         let ids = Ids::of(std::slice::from_ref(path))?;
         ids
@@ -152,13 +156,44 @@ pub fn perform(job: &Job) -> Result<()> {
   }
 }
 
-fn open(path: &Path) -> Result<()> {
+/// The sheet belongs to this process, which therefore stays as long as it.
+fn properties(paths: &[PathBuf]) -> Result<()> {
+  // SAFETY: the path or the data outlives the call.
+  unsafe {
+    if let [one] = paths {
+      if !SHObjectProperties(None, SHOP_FILEPATH, &wide(one), PCWSTR::null()).as_bool() {
+        return Err(Error::from_win32());
+      }
+    } else {
+      SHMultiFileProperties(&data(paths)?, 0)?;
+    }
+  }
+  linger::until_closed(Duration::from_secs(10), || false);
+  Ok(())
+}
+
+/// Windows Terminal where there is one, else PowerShell.
+fn terminal(path: &Path) -> Result<()> {
+  let start = |program: &str, args: &[&str]| {
+    std::process::Command::new(program)
+      .args(args)
+      .current_dir(path)
+      .spawn()
+  };
+  start("wt.exe", &["-d", "."])
+    .or_else(|_| start("powershell.exe", &[]))
+    .map(drop)
+    .map_err(Error::from)
+}
+
+fn open(path: &Path, verb: PCWSTR) -> Result<()> {
   let file = wide(path);
   let within = path.parent().map(wide).unwrap_or_default();
   let mut info = SHELLEXECUTEINFOW {
     cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
     // This process ends right after.
     fMask: SEE_MASK_NOASYNC,
+    lpVerb: verb,
     lpFile: PCWSTR(file.as_ptr()),
     lpDirectory: PCWSTR(within.as_ptr()),
     nShow: SW_SHOWNORMAL.0,

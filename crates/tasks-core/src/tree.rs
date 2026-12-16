@@ -385,6 +385,67 @@ pub fn rows<S: BuildHasher>(
   out
 }
 
+/// Where a line goes while what it belongs to folds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+  pub row: Row,
+  pub y: f32,
+  /// Nothing of the line shows below this.
+  pub end: f32,
+}
+
+/// The place of every one of `rows`, each `height` tall, and the height of
+/// them all. `unfolded` says how much of what a section or a group holds
+/// shows, from 0 to 1.
+pub fn places(
+  rows: &[Row],
+  height: f32,
+  mut unfolded: impl FnMut(Row) -> f32,
+) -> (Vec<Place>, f32) {
+  /// Ends a block at what shows of it and returns where that is.
+  fn shut(out: &mut [Place], (first, top, shown): (usize, f32, f32), y: f32) -> f32 {
+    if shown >= 1.0 {
+      return y;
+    }
+    let end = top + (y - top) * shown.max(0.0);
+    for p in &mut out[first..] {
+      p.end = p.end.min(end);
+    }
+    end
+  }
+  let mut out: Vec<Place> = Vec::with_capacity(rows.len());
+  let (mut section, mut group) = (None, None);
+  let mut y = 0.0;
+  for row in rows {
+    if !matches!(row, Row::Member(..))
+      && let Some(block) = group.take()
+    {
+      y = shut(&mut out, block, y);
+    }
+    if matches!(row, Row::Section(_))
+      && let Some(block) = section.take()
+    {
+      y = shut(&mut out, block, y);
+    }
+    out.push(Place {
+      row: *row,
+      y,
+      end: f32::INFINITY,
+    });
+    y += height;
+    let block = |shown| Some((out.len(), y, shown));
+    match row {
+      Row::Section(_) => section = block(unfolded(*row)),
+      Row::Group(_) => group = block(unfolded(*row)),
+      Row::Member(..) => {}
+    }
+  }
+  for block in [group, section].into_iter().flatten() {
+    y = shut(&mut out, block, y);
+  }
+  (out, y)
+}
+
 /// Whether a chosen line, a process and if it stands for its whole group, is
 /// among `rows`. Nothing chosen counts as shown.
 #[must_use]
@@ -625,5 +686,28 @@ mod tests {
     arrange(&mut g, CPU, None);
     assert_eq!(busiest(&g, 70.0, 10.0), "hog is using the most CPU, 60%.");
     assert_eq!(busiest(&g, 5.0, 10.0), "Nothing is under pressure.");
+  }
+
+  #[test]
+  fn folding_uncovers_members_and_moves_what_is_below() {
+    let rows = [
+      Row::Section(Kind::ALL[0]),
+      Row::Group(0),
+      Row::Member(0, 0),
+      Row::Member(0, 1),
+      Row::Group(1),
+      Row::Section(Kind::ALL[1]),
+      Row::Group(2),
+    ];
+    let ys = |p: &[Place]| p.iter().map(|p| p.y as i32).collect::<Vec<_>>();
+    let (at, all) = places(&rows, 10.0, |_| 1.0);
+    assert_eq!((ys(&at), all as i32), (vec![0, 10, 20, 30, 40, 50, 60], 70));
+    let half = |r| if r == Row::Group(0) { 0.5 } else { 1.0 };
+    let (at, all) = places(&rows, 10.0, half);
+    assert_eq!((ys(&at), all as i32), (vec![0, 10, 20, 30, 30, 40, 50], 60));
+    assert_eq!((at[3].end as i32, at[4].end.is_finite()), (30, false));
+    let (at, all) = places(&rows, 10.0, |r| if r == rows[0] { 0.0 } else { half(r) });
+    assert_eq!((at[5].y as i32, all as i32), (10, 30));
+    assert!(at[1..5].iter().all(|p| p.end as i32 == 10));
   }
 }

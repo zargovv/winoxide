@@ -11,14 +11,15 @@ use gpui::{
   InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Point, Render,
   RenderImage, ScrollHandle, SharedString, Styled as _, Subscription, Window, div, point, px,
 };
-use lithe::{Anchors, Host, Motion, Pointer, Scrollbars, TextField, TextFieldEvent, layer};
-use look::{FONT, Theme, picture};
+use lithe::{Host, Key, Motion, Pointer, Scrollbars, TextField, TextFieldEvent, layer};
+use look::{FONT, MICA, Menus, Pressed, Theme, Wave, picture};
 use tasks_core::action::{Action, Failure};
 use tasks_core::history::History;
 use tasks_core::startup::StartupItem;
 use tasks_core::tree::{self, Column, Group, Kind, Order, Row, Sort};
 use tasks_core::{Counters, Machine, ProcId, Service, Snapshot, Update, sys};
 
+use crate::menu::Do;
 use crate::processes::ROW;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +65,22 @@ pub struct Chosen {
   pub whole: bool,
 }
 
+/// Something in the process list that folds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Fold {
+  Section(Kind),
+  Group(ProcId),
+}
+
+impl Fold {
+  pub fn key(self) -> Key {
+    match self {
+      Fold::Section(k) => Key::new("fold:").join(k.title()),
+      Fold::Group(id) => Key::from(("fold", id.pid as usize)),
+    }
+  }
+}
+
 /// What the Performance page can show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Resource {
@@ -93,13 +110,18 @@ pub struct Past {
   pub gpus: BTreeMap<String, History>,
 }
 
+/// What a fold's spring goes to: far enough that its precision is below a
+/// pixel for hundreds of lines.
+const UNFOLDED: f32 = 4000.0;
+/// No overshoot: there is nothing beyond open to show.
+const FOLD: lithe::SpringCfg = lithe::SpringCfg::new(0.4, 1.0);
+
 /// How long a second press has to confirm.
 const CONFIRM: Duration = Duration::from_secs(4);
 
 pub struct Tasks {
   pub m: Motion,
   pub ptr: Pointer,
-  pub anchors: Anchors,
   pub bars: Scrollbars,
   pub theme: Theme,
   pub focus: FocusHandle,
@@ -129,8 +151,18 @@ pub struct Tasks {
   /// Ending this was asked for once and waits for the second press.
   armed: Option<(Chosen, Instant)>,
   pub notice: Option<Notice>,
-  pub menu: Option<Chosen>,
-  pub menu_at: Point<Pixels>,
+  pub menus: Menus<Do>,
+  /// What the menu is about.
+  pub about: Option<Chosen>,
+  /// What is folding open or shut now; its lines stay until it has.
+  pub folding: HashSet<Fold>,
+  pub wave: Wave,
+  /// The page being drawn, which may be one on its way out.
+  drawing: Page,
+  /// How much of the window's material shows.
+  pub mica: f32,
+  /// Until when the mark of the chosen line slides to it.
+  slide: Instant,
 
   pub resource: Resource,
   pub each_core: bool,
@@ -142,9 +174,11 @@ pub struct Tasks {
   pub cards: ScrollHandle,
   /// When the program began, until the first full frame was reported.
   began: Option<Instant>,
-  /// Until when lines glide to their places: after the user moved them, not
-  /// when a new sample did.
-  glide: Instant,
+  /// Where lines were last drawn.
+  pub drawn: HashMap<Key, f32>,
+  /// Where they were before the user sorted: they glide from there. When a
+  /// new sample moves them, they don't.
+  pub before: Option<HashMap<Key, f32>>,
   trace: bool,
   _subs: Vec<Subscription>,
 }
@@ -182,6 +216,7 @@ impl Tasks {
         this.search.update(cx, |s, cx| s.set_style(style, cx));
         cx.notify();
       }),
+      cx.observe_window_activation(window, |_, _, cx| cx.notify()),
     ];
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
@@ -204,7 +239,6 @@ impl Tasks {
     Self {
       m,
       ptr: Pointer::default(),
-      anchors: Anchors::default(),
       bars: Scrollbars::default(),
       theme,
       focus,
@@ -233,8 +267,13 @@ impl Tasks {
       over_list: false,
       armed: None,
       notice: None,
-      menu: None,
-      menu_at: Point::default(),
+      menus: Menus::default(),
+      about: None,
+      folding: HashSet::new(),
+      wave: Wave::default(),
+      drawing: Page::Processes,
+      mica: 0.0,
+      slide: began,
       resource: Resource::Cpu,
       each_core: false,
       working: HashSet::new(),
@@ -242,7 +281,8 @@ impl Tasks {
       lists: [ScrollHandle::new(), ScrollHandle::new()],
       cards: ScrollHandle::new(),
       began: Some(began),
-      glide: began,
+      drawn: HashMap::new(),
+      before: None,
       trace: std::env::var("TASKS_TRACE").is_ok_and(|v| !v.is_empty()),
       _subs: subs,
     }
@@ -275,7 +315,9 @@ impl Tasks {
         for (past, now) in self.past.cores.iter_mut().zip(&s.cores) {
           past.push(*now);
         }
-        self.snapshot = Some(s);
+        if self.snapshot.replace(s).is_none() {
+          self.wave.begin();
+        }
         self.regroup();
       }
     }
@@ -316,7 +358,7 @@ impl Tasks {
   }
 
   pub fn holds_order(&self) -> bool {
-    self.over_list || self.menu.is_some()
+    self.over_list || self.menus.is_open()
   }
 
   /// Groups and orders the latest snapshot again.
@@ -343,15 +385,6 @@ impl Tasks {
     self.refold();
   }
 
-  /// Lines glide for as long as a spring takes to settle.
-  fn let_glide(&mut self) {
-    self.glide = Instant::now() + Duration::from_secs(1);
-  }
-
-  pub fn glides(&self) -> bool {
-    Instant::now() < self.glide
-  }
-
   fn refold(&mut self) {
     self.rows = tree::rows(&self.groups, &self.open, &self.closed, &self.query);
     // Only what can be seen can be chosen, or End task would end something
@@ -363,7 +396,7 @@ impl Tasks {
     );
     if !chosen {
       self.chosen = None;
-      self.menu = None;
+      self.menus.shut();
       self.armed = None;
     }
   }
@@ -379,8 +412,11 @@ impl Tasks {
   }
 
   pub fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+    if self.page != page {
+      self.wave.begin();
+    }
     self.page = page;
-    self.menu = None;
+    self.menus.shut();
     cx.notify();
   }
 
@@ -396,7 +432,7 @@ impl Tasks {
         descending: column != Column::Name,
       }
     };
-    self.let_glide();
+    self.before = Some(std::mem::take(&mut self.drawn));
     self.rearrange(false);
     cx.notify();
   }
@@ -412,23 +448,98 @@ impl Tasks {
   pub fn fold(&mut self, row: Row, cx: &mut Context<Self>) {
     match row {
       Row::Section(kind) => {
-        if !self.closed.remove(&kind) {
-          self.closed.insert(kind);
-        }
+        let open = self.closed.contains(&kind);
+        self.set_fold(Fold::Section(kind), open, cx);
       }
       Row::Group(g) => {
         if let Some(g) = self.groups.get(g)
           && g.members.len() > 1
-          && !self.open.remove(&g.id)
         {
-          self.open.insert(g.id);
+          let open = !self.open.contains(&g.id);
+          self.set_fold(Fold::Group(g.id), open, cx);
         }
       }
       Row::Member(..) => {}
     }
-    self.let_glide();
+  }
+
+  /// Folds something open or shut, from wherever it is.
+  pub fn set_fold(&mut self, fold: Fold, open: bool, cx: &mut Context<Self>) {
+    let changed = match (fold, open) {
+      (Fold::Section(k), true) => self.closed.remove(&k),
+      (Fold::Section(k), false) => self.closed.insert(k),
+      (Fold::Group(id), true) => self.open.insert(id),
+      (Fold::Group(id), false) => self.open.remove(&id),
+    };
+    if changed && self.folding.insert(fold) {
+      self.m.set(fold.key(), if open { 0.0 } else { UNFOLDED });
+    }
     self.refold();
     cx.notify();
+  }
+
+  /// The page being drawn is the one that stays.
+  pub fn arriving(&self) -> bool {
+    self.drawing == self.page
+  }
+
+  fn is_unfolded(&self, fold: Fold) -> bool {
+    match fold {
+      Fold::Section(k) => !self.closed.contains(&k),
+      Fold::Group(id) => self.open.contains(&id),
+    }
+  }
+
+  /// How much of what is folding shows now. What has folded is let go.
+  pub fn unfolding(&mut self) -> HashMap<Fold, f32> {
+    let now: Vec<Fold> = self.folding.iter().copied().collect();
+    let mut out = HashMap::new();
+    for fold in now {
+      let target = if self.is_unfolded(fold) {
+        UNFOLDED
+      } else {
+        0.0
+      };
+      let at = self.m.px(fold.key(), target, FOLD);
+      if self.m.is_settled(fold.key()) {
+        self.folding.remove(&fold);
+        self.m.forget(fold.key());
+      } else {
+        out.insert(fold, (at / UNFOLDED).clamp(0.0, 1.0));
+      }
+    }
+    out
+  }
+
+  /// The lines to draw: what folds shut is still there while it does.
+  pub fn drawn_rows(&self, unfolding: &HashMap<Fold, f32>) -> Vec<Row> {
+    if unfolding.is_empty() {
+      return self.rows.clone();
+    }
+    let (mut open, mut closed) = (self.open.clone(), self.closed.clone());
+    for fold in unfolding.keys() {
+      match fold {
+        Fold::Section(k) => {
+          closed.remove(k);
+        }
+        Fold::Group(id) => {
+          open.insert(*id);
+        }
+      }
+    }
+    tree::rows(&self.groups, &open, &closed, &self.query)
+  }
+
+  /// Chooses a line; the mark slides there.
+  pub fn choose(&mut self, chosen: Option<Chosen>) {
+    if self.chosen != chosen {
+      self.chosen = chosen;
+      self.slide = Instant::now() + Duration::from_secs(1);
+    }
+  }
+
+  pub fn slides(&self) -> bool {
+    Instant::now() < self.slide
   }
 
   pub fn group_of(&self, c: Chosen) -> Option<&Group> {
@@ -571,8 +682,13 @@ impl Tasks {
     let path = self.path_of(c).unwrap_or_default();
     let text = format!("{name}\nPID {}\n{path}", c.id.pid);
     cx.write_to_clipboard(ClipboardItem::new_string(text.trim_end().to_string()));
+    self.say("Name, PID and path copied", cx);
+  }
+
+  /// Says in the footer that something went well.
+  pub fn say(&mut self, text: &'static str, cx: &mut Context<Self>) {
     self.notice = Some(Notice {
-      text: "Name, PID and path copied".into(),
+      text: text.into(),
       retry: None,
       bad: false,
       until: Instant::now() + Duration::from_secs(3),
@@ -598,8 +714,9 @@ impl Tasks {
     let Some((row, chosen)) = lines.get(next) else {
       return;
     };
-    self.chosen = Some(*chosen);
-    let (top, view) = (*row as f32 * ROW, f32::from(self.list.bounds().size.height));
+    let (row, chosen) = (*row, *chosen);
+    self.choose(Some(chosen));
+    let (top, view) = (row as f32 * ROW, f32::from(self.list.bounds().size.height));
     let at = -f32::from(self.list.offset().y);
     if top < at {
       self.bars.scroll_to("processes", top);
@@ -628,8 +745,13 @@ impl Tasks {
       }
       return;
     }
+    match self.menus.key(&k.key) {
+      Pressed::Ignored => {}
+      Pressed::Taken => return cx.notify(),
+      Pressed::Chose(act) => return look::choose(self, act, window, cx),
+    }
     if k.key == "escape" {
-      if self.menu.take().is_none() && self.armed.take().is_none() {
+      if self.armed.take().is_none() {
         self.search.update(cx, |s, cx| s.set_text("", cx));
         self.searched(cx);
         window.focus(&self.focus, cx);
@@ -642,6 +764,13 @@ impl Tasks {
     }
     let chosen = self.chosen;
     match k.key.as_str() {
+      // The menu key, or what stands for it.
+      "menu" | "f10" if k.key == "menu" || k.modifiers.shift => {
+        if let Some(c) = chosen {
+          let at = self.line_at(c);
+          self.ask(c, at, cx);
+        }
+      }
       "up" => self.step(-1, cx),
       "down" => self.step(1, cx),
       // In the search field these belong to its text.
@@ -655,15 +784,10 @@ impl Tasks {
         let Some(id) = self.group_of(c).map(|g| g.id) else {
           return;
         };
-        if key == "right" {
-          self.open.insert(id);
-        } else {
-          self.open.remove(&id);
-          self.chosen = Some(Chosen { id, whole: true });
+        if key == "left" {
+          self.choose(Some(Chosen { id, whole: true }));
         }
-        self.let_glide();
-        self.refold();
-        cx.notify();
+        self.set_fold(Fold::Group(id), key == "right", cx);
       }
       _ => {}
     }
@@ -692,18 +816,24 @@ impl Tasks {
       "down" => self.step(1, cx),
       "open" => {
         if let Some(c) = self.chosen {
-          self.open.insert(c.id);
-          self.refold();
-          cx.notify();
+          let open = !self.open.contains(&c.id);
+          self.set_fold(Fold::Group(c.id), open, cx);
         }
       }
+      "section" => self.fold(Row::Section(Kind::ALL[0]), cx),
       "menu" => {
-        self.menu = self.chosen;
-        self.menu_at = point(px(420.), px(260.));
+        let (x, y) = arg.split_once(',').unwrap_or(("420", "260"));
+        let at = |n: &str| px(n.parse().unwrap_or(300.0));
+        if let Some(c) = self.chosen {
+          self.ask(c, point(at(x), at(y)), cx);
+        }
+      }
+      "key" => {
+        self.menus.key(arg);
         cx.notify();
       }
       "shut" => {
-        self.menu = None;
+        self.menus.shut();
         cx.notify();
       }
       "cores" => {
@@ -729,6 +859,18 @@ impl Tasks {
     }
   }
 
+  /// Where a line of the list is in the window.
+  fn line_at(&self, c: Chosen) -> Point<Pixels> {
+    let row = self
+      .rows
+      .iter()
+      .position(|r| self.chosen_at(*r) == Some(c))
+      .unwrap_or(0);
+    let list = self.list.bounds().origin;
+    let y = (row as f32 + 0.5) * ROW;
+    point(list.x + px(60.), list.y + px(y) + self.list.offset().y)
+  }
+
   fn pages(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
     let reduced = self.m.reduced();
     let layers = self.m.swap("page", self.page as u64);
@@ -740,6 +882,7 @@ impl Tasks {
           .get(l.id as usize)
           .copied()
           .unwrap_or(Page::Processes);
+        self.drawing = page;
         let content = match page {
           Page::Processes => self.processes(cx),
           Page::Performance => self.performance(cx),
@@ -760,26 +903,29 @@ impl Render for Tasks {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let drawing = Instant::now();
     self.m.begin_frame();
+    self.mica = self
+      .m
+      .spring("mica", lithe::platform::mica_shown(window), MICA);
     let t = self.theme;
+    let (base, page) = t.over_mica(self.mica);
     let pages = self.pages(cx);
     let sidebar = self.sidebar(cx);
     let title_bar = self.title_bar(window, cx);
     let footer = self.footer(cx);
-    let menu = self.context_menu(window, cx);
+    let menus = look::menus(self, &t, window, cx);
     let root = div()
       .id("root")
       .relative()
       .size_full()
       .flex()
       .flex_col()
-      .bg(t.base)
+      .bg(base)
       .text_color(t.text)
       .font_family(FONT)
       .text_size(px(13.))
       .on_key_down(cx.listener(Self::key))
       .child(lithe::any_press(cx, |this, e, cx| {
-        if this.menu.is_some() && !this.anchors.contains("menu", e.position) {
-          this.menu = None;
+        if !this.menus.contains(e.position) && this.menus.shut() {
           cx.notify();
         }
       }))
@@ -795,12 +941,12 @@ impl Render for Tasks {
             .flex_col()
             .rounded_tl(px(10.))
             .overflow_hidden()
-            .bg(t.page)
+            .bg(page)
             .child(div().relative().flex_1().min_h_0().children(pages))
             .child(footer),
         ),
       )
-      .children(menu);
+      .children(menus);
     self.m.end_frame(window);
     if self.trace {
       eprintln!("frame {:.2} ms", drawing.elapsed().as_secs_f32() * 1e3);

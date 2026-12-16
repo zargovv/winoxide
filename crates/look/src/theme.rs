@@ -4,6 +4,8 @@ use gpui::{Hsla, WindowAppearance, rgb, rgba};
 use lithe::{ScrollbarStyle, TextFieldStyle};
 
 pub const FONT: &str = "Segoe UI";
+/// Mica comes and goes with the window's focus, gently.
+pub const MICA: lithe::SpringCfg = lithe::SpringCfg::new(0.55, 1.0);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
@@ -14,10 +16,15 @@ pub struct Theme {
   /// Floating things.
   pub raised: Hsla,
   pub line: Hsla,
+  /// Around floating things.
+  pub edge: Hsla,
   pub text: Hsla,
   pub dim: Hsla,
   pub faint: Hsla,
+  /// Under the pointer: buttons, places.
   pub hover: Hsla,
+  /// Under the pointer: rows, which are wide and need to be told apart.
+  pub row: Hsla,
   pub selected: Hsla,
   pub field: Hsla,
   pub accent: Hsla,
@@ -54,10 +61,12 @@ impl Theme {
       page: c(0x222429),
       raised: c(0x2C2F36),
       line: ca(0xFFFFFF14),
+      edge: ca(0xFFFFFF1F),
       text: c(0xF1F2F4),
       dim: c(0xA6AAB3),
       faint: c(0x757A85),
-      hover: ca(0xFFFFFF0D),
+      hover: ca(0xFFFFFF12),
+      row: ca(0xFFFFFF1C),
       selected: ca(0x4CA3FF2E),
       field: ca(0xFFFFFF0F),
       accent: c(0x4CA3FF),
@@ -77,10 +86,12 @@ impl Theme {
       page: c(0xFBFCFD),
       raised: c(0xFFFFFF),
       line: ca(0x00000014),
+      edge: ca(0x0000001C),
       text: c(0x1B1D21),
       dim: c(0x5A606B),
       faint: c(0x8A909B),
-      hover: ca(0x0000000A),
+      hover: ca(0x0000000D),
+      row: ca(0x00000016),
       selected: ca(0x0F6CBD24),
       field: ca(0x0000000D),
       accent: c(0x0F6CBD),
@@ -105,6 +116,18 @@ impl Theme {
     self
       .heat
       .opacity(0.06 + (self.heat_top - 0.06) * load.sqrt())
+  }
+
+  /// The window's and the page's color with this much of Mica showing. The
+  /// page keeps most of its own, for what is read on it.
+  #[must_use]
+  pub fn over_mica(&self, shown: f32) -> (Hsla, Hsla) {
+    let shown = shown.clamp(0.0, 1.0);
+    let page = if self.dark { 0.62 } else { 0.68 };
+    (
+      self.base.opacity(1.0 - shown),
+      self.page.opacity(lithe::lerp(1.0, page, shown)),
+    )
   }
 
   #[must_use]
@@ -157,6 +180,16 @@ mod tests {
         lithe::contrast(t.text, hottest)
       );
       assert!(lithe::contrast(t.on_danger, t.danger) >= 3.5);
+    }
+  }
+
+  #[test]
+  fn a_row_under_the_pointer_stands_out() {
+    for t in [Theme::dark(), Theme::light()] {
+      let lit = lithe::mix(t.page, Hsla { a: 1.0, ..t.row }, t.row.a);
+      let ratio = lithe::contrast(lit, t.page);
+      assert!(ratio >= 1.2, "{ratio}");
+      assert!(lithe::contrast(t.text, lit) >= 7.0);
     }
   }
 

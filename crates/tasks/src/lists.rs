@@ -36,7 +36,15 @@ impl Tasks {
   ) -> AnyElement {
     let handle = self.lists[which].clone();
     let mut content = div().relative().w_full().h(px(count as f32 * LINE + 12.0));
-    for i in in_view(&handle, count) {
+    let near = in_view(&handle, count);
+    let first = near.start;
+    for i in near {
+      let el = line(self, i, cx);
+      let el = if self.arriving() {
+        self.wave_in(i - first, el)
+      } else {
+        el
+      };
       content = content.child(
         div()
           .absolute()
@@ -44,7 +52,7 @@ impl Tasks {
           .left_0()
           .right_0()
           .h(px(LINE))
-          .child(line(self, i, cx)),
+          .child(el),
       );
     }
     let (bars, style) = (self.bars.clone(), self.theme.bars());
@@ -132,7 +140,7 @@ impl Tasks {
         .flex()
         .items_center()
         .gap(px(14.))
-        .bg(t.hover.opacity(t.hover.a * hover)),
+        .bg(t.row.opacity(hover)),
       cx,
     )
     .on_click(on_press(cx, move |this, cx| {
@@ -210,7 +218,7 @@ impl Tasks {
         .flex()
         .items_center()
         .gap(px(14.))
-        .bg(t.hover.opacity(t.hover.a * hover)),
+        .bg(t.row.opacity(hover)),
       cx,
     )
     .child(div().flex_none().size(px(8.)).rounded_full().bg(color))
@@ -250,7 +258,7 @@ impl Tasks {
         .flex()
         .items_center()
         .justify_center()
-        .bg(t.hover.opacity(t.hover.a * 2.0 * hover)),
+        .bg(t.row.opacity(hover)),
       cx,
     )
     .on_click(on_press(cx, move |this, cx| {
