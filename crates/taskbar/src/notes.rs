@@ -1,6 +1,7 @@
 //! The notifications, app by app: the latest of each, and the rest on demand.
 //! They are Windows' own: what is taken away here is gone there too.
 
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
@@ -8,11 +9,11 @@ use gpui::{
   StatefulInteractiveElement as _, Styled as _, div, img, px,
 };
 use lithe::widgets::icon;
-use lithe::{Key, SpringCfg, hp, interactive, layer, mix, press_scale, scroll_area};
+use lithe::{Key, SpringCfg, hp, interactive, layer, mix, press_scale, scroll_area, smooth};
 use look::Theme;
 
 use crate::bar::View;
-use crate::draw::{NAME, SMALL, on};
+use crate::draw::{NAME, SMALL, beside, on};
 use crate::panel::{INNER, LINE, Row, row, ruled};
 use crate::state::ICON;
 use crate::sys::{self, Date, Note};
@@ -22,6 +23,53 @@ const HEAD: f32 = 40.0;
 /// what comes.
 const LIST: f32 = 292.0;
 const FACE: f32 = 18.0;
+/// Between two cards.
+const GAP: f32 = 6.0;
+
+/// What the list shows: also what was just taken away, until it has left.
+#[derive(Default)]
+pub struct Listed {
+  notes: Vec<Note>,
+  /// It was on the screen before: what comes or goes now is seen to.
+  known: bool,
+  /// It is drawn in this frame.
+  drawn: bool,
+}
+
+impl Listed {
+  /// After a frame. Not drawn, it begins anew the next time.
+  pub fn settle(&mut self) {
+    if std::mem::take(&mut self.drawn) {
+      self.known = true;
+    } else {
+      *self = Self::default();
+    }
+  }
+}
+
+/// What there is now, with what was `before` and is gone still in its place.
+fn merged(before: &[Note], now: &[Note]) -> Vec<Note> {
+  let mut all = now.to_vec();
+  for (i, old) in before.iter().enumerate() {
+    if all.iter().any(|n| n.id == old.id) {
+      continue;
+    }
+    let after = i.checked_sub(1).and_then(|i| before.get(i));
+    let after = after.and_then(|a| all.iter().position(|n| n.id == a.id));
+    all.insert(after.map_or(0, |at| at + 1), old.clone());
+  }
+  all
+}
+
+/// What the cards have in common.
+struct Time<'a> {
+  now: i64,
+  today: Date,
+  seen: i64,
+  /// The notifications that are there, not on their way out.
+  there: &'a HashSet<u32>,
+  known: bool,
+}
 
 /// One app's, the latest first.
 #[derive(Debug, PartialEq)]
@@ -65,7 +113,11 @@ impl View {
     let s = self.state.read(cx);
     let (notes, today, seen) = (s.notes.clone(), s.now.today, s.noted);
     let some = !notes.all.is_empty();
-    let clear = some.then(|| self.clear_all(t, cx));
+    let clear = self.m.spring("notes.some", on(some), SpringCfg::SNAPPY);
+    let clear = (clear > 0.01).then(|| {
+      let all = layer(self.clear_all(t, cx)).opacity(clear.clamp(0.0, 1.0));
+      all.into_any_element()
+    });
     let head = div()
       .h(px(HEAD))
       .pl(px(10.))
@@ -74,29 +126,21 @@ impl View {
       .text_size(px(NAME + 2.0))
       .child(div().flex_1().child("Notifications"))
       .children(clear);
-    let list = if some {
-      let now = SystemTime::now().duration_since(UNIX_EPOCH);
-      let now = now.map_or(0, |n| n.as_secs() as i64);
-      let mut cards = Vec::new();
-      for group in groups(&notes.all) {
-        cards.push(self.group(&group, (now, today, seen), t, cx));
-      }
-      let cards = div()
-        .w(px(INNER))
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .children(cards);
-      let (handle, rails, style) = (self.noted.clone(), self.rails.clone(), t.bars());
-      scroll_area(self, "notes", &handle, &rails, &style, cx, cards)
-    } else {
+    let list = self.note_list(&notes.all, (today, seen), t, cx);
+    // It comes as the last one leaves.
+    let empty = self
+      .m
+      .spring("notes.none", on(!some), SpringCfg::CONTENT)
+      .clamp(0.0, 1.0);
+    let none = (empty > 0.01).then(|| {
       let words = match notes.allowed {
         Some(true) => "Nothing new",
         Some(false) => "Windows doesn't let apps read them",
         None => "",
       };
-      div()
-        .size_full()
+      let words = div()
+        .absolute()
+        .inset_0()
         .flex()
         .flex_col()
         .items_center()
@@ -104,10 +148,15 @@ impl View {
         .gap(px(10.))
         .text_color(t.dim)
         .children((!words.is_empty()).then(|| icon("bell", 28.0, t.faint)))
-        .child(words)
-        .into_any_element()
-    };
-    let list = div().w(px(INNER)).h(px(LIST)).child(list);
+        .child(words);
+      layer(words).opacity(empty).scale(0.97 + 0.03 * empty)
+    });
+    let list = div()
+      .relative()
+      .w(px(INNER))
+      .h(px(LIST))
+      .children(none)
+      .children(list);
     let end = if notes.allowed == Some(false) {
       self.line("notes", "Let apps read them".into(), t, cx, || {
         sys::open_page("ms-settings:privacy-notifications");
@@ -122,6 +171,111 @@ impl View {
       row("list", LIST, list.into_any_element()),
       ruled("notes.end", LINE, end, t),
     ]
+  }
+
+  /// The cards, as long as there is one to see.
+  fn note_list(
+    &mut self,
+    all: &[Note],
+    (today, seen): (Date, i64),
+    t: &Theme,
+    cx: &mut Context<Self>,
+  ) -> Option<AnyElement> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let notes = merged(&self.listed_notes.notes, all);
+    let there: HashSet<u32> = all.iter().map(|n| n.id).collect();
+    let time = Time {
+      now: now.map_or(0, |n| n.as_secs() as i64),
+      today,
+      seen,
+      there: &there,
+      known: self.listed_notes.known,
+    };
+    let mut gone = HashSet::new();
+    let mut cards = Vec::new();
+    let mut leaving = 0;
+    for group in groups(&notes) {
+      // What leaves together leaves one after the other.
+      let stays = group.all.iter().any(|n| there.contains(&n.id));
+      let key = format!("notes:{}", group.app);
+      let wait = 0.03 * leaving.min(5) as f32;
+      leaving += usize::from(!stays);
+      let Some(seen) = self.unfolded(&key, stays, wait, time.known) else {
+        for note in &group.all {
+          self.m.forget(Key::new(&format!("{key}:{}.fold", note.id)));
+        }
+        gone.extend(group.all.iter().map(|n| n.id));
+        continue;
+      };
+      let card = self.group(&group, &time, &mut gone, t, cx);
+      let card = div().pb(px(GAP)).child(card);
+      cards.push(self.folded(&key, card.into_any_element(), (seen, stays)));
+    }
+    self.listed_notes.notes = notes;
+    let kept = |n: &Note| there.contains(&n.id) || !gone.contains(&n.id);
+    self.listed_notes.notes.retain(kept);
+    self.listed_notes.drawn = true;
+    if cards.is_empty() {
+      return None;
+    }
+    let cards = div().w(px(INNER)).flex().flex_col().children(cards);
+    let (handle, rails, style) = (self.noted.clone(), self.rails.clone(), beside(t));
+    Some(scroll_area(
+      self, "notes", &handle, &rails, &style, cx, cards,
+    ))
+  }
+
+  /// How far something in the list is there: it makes its room as it comes,
+  /// and gives it back as it goes. None once it is gone.
+  fn unfolded(&mut self, key: &str, there: bool, wait: f32, known: bool) -> Option<f32> {
+    let key = Key::new(key).join(".fold");
+    let (to, wait) = (on(there), if there { 0.0 } else { wait });
+    let seen = if known {
+      self.m.delayed_from(key, 0.0, to, SpringCfg::DEFAULT, wait)
+    } else {
+      self.m.spring(key, to, SpringCfg::DEFAULT)
+    };
+    if !there && seen < 0.005 {
+      self.m.forget(key);
+      return None;
+    }
+    Some(seen.clamp(0.0, 1.0))
+  }
+
+  /// As much of it as is `seen`. What leaves goes to the side.
+  fn folded(&self, key: &str, el: AnyElement, (seen, there): (f32, bool)) -> AnyElement {
+    let name = format!("{key}.fold");
+    let tall = self
+      .anchors
+      .get(&name)
+      .map_or(0.0, |b| b.size.height.into());
+    let el = div()
+      .relative()
+      .w(px(INNER))
+      .child(el)
+      .child(self.anchors.track(name));
+    if seen > 0.999 && there {
+      return el.flex_none().into_any_element();
+    }
+    let away = if there || self.m.reduced() {
+      0.0
+    } else {
+      (1.0 - seen) * 40.0
+    };
+    let el = layer(div().absolute().top_0().left_0().child(el))
+      .opacity(smooth(0.15, 0.9, seen))
+      .offset(away, 0.0);
+    // Nothing that leaves is clicked.
+    let cover = (!there).then(|| div().absolute().inset_0().block_mouse_except_scroll());
+    div()
+      .relative()
+      .flex_none()
+      .w(px(INNER))
+      .h(px(tall * seen))
+      .overflow_hidden()
+      .child(el)
+      .children(cover)
+      .into_any_element()
   }
 
   fn clear_all(&mut self, t: &Theme, cx: &Context<Self>) -> AnyElement {
@@ -148,10 +302,12 @@ impl View {
   }
 
   /// One app's: what it is called, its latest, and how many more there are.
+  /// Those that have left are added to `gone`.
   fn group(
     &mut self,
     group: &Group,
-    (now, today, seen): (i64, Date, i64),
+    time: &Time,
+    gone: &mut HashSet<u32>,
     t: &Theme,
     cx: &Context<Self>,
   ) -> AnyElement {
@@ -184,39 +340,31 @@ impl View {
       .child(div().flex_1().min_w_0().truncate().child(name))
       .child(self.dismiss(&key, ids, t, cx));
     let opened = self.opened.contains(group.app);
-    let shown = if opened { group.all.len() } else { 1 };
+    let there = |n: &Note| time.there.contains(&n.id);
+    // A card that leaves as a whole stays as it was.
+    let whole = !group.all.iter().any(|n| there(n));
     let mut each = Vec::new();
-    for note in group.all.iter().take(shown) {
-      let when = since(note, now, today);
-      each.push(self.note(note, &key, when, note.at > seen, t, cx));
-    }
-    let more = (group.all.len() > 1).then(|| {
-      let words = if opened {
-        "Show less".to_string()
-      } else {
-        format!("{} more", group.all.len() - 1)
+    let mut count = 0;
+    for note in &group.all {
+      let stays = whole || there(note);
+      count += usize::from(stays);
+      let shows = stays && (opened || count == 1);
+      let key_of = format!("{key}:{}", note.id);
+      let Some(seen) = self.unfolded(&key_of, shows, 0.0, time.known) else {
+        if !stays {
+          gone.insert(note.id);
+        }
+        continue;
       };
-      let key = format!("{key}:more");
-      let (hover, press) = hp(self, &key);
-      let app = group.app.to_string();
-      let button = div()
-        .id(SharedString::from(key.clone()))
-        .h(px(28.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .rounded(px(7.))
-        .text_size(px(SMALL))
-        .text_color(mix(t.dim, t.text, hover))
-        .bg(t.row.opacity(hover.clamp(0.0, 1.0)))
-        .child(layer(div().child(words)).scale(press_scale(press, 0.04)))
-        .on_click(cx.listener(move |v, _, _, cx| {
-          if !v.opened.remove(&app) {
-            v.opened.insert(app.clone());
-          }
-          cx.notify();
-        }));
-      interactive(&key, button, cx)
+      let when = since(note, time.now, time.today);
+      let el = self.note(note, &key, when, note.at > time.seen, t, cx);
+      each.push(self.folded(&key_of, el, (seen, shows)));
+    }
+    let key_of = format!("{key}:more");
+    let more = self.unfolded(&key_of, count > 1, 0.0, time.known);
+    let more = more.map(|seen| {
+      let el = self.more(group.app, &key_of, count.max(2) - 1, t, cx);
+      self.folded(&key_of, el, (seen, count > 1))
     });
     div()
       .flex_none()
@@ -228,6 +376,42 @@ impl View {
       .children(each)
       .children(more)
       .into_any_element()
+  }
+
+  /// Shows all of an app's, or only the latest again.
+  fn more(
+    &mut self,
+    app: &str,
+    key: &str,
+    count: usize,
+    t: &Theme,
+    cx: &Context<Self>,
+  ) -> AnyElement {
+    let words = if self.opened.contains(app) {
+      "Show less".to_string()
+    } else {
+      format!("{count} more")
+    };
+    let (hover, press) = hp(self, key);
+    let app = app.to_string();
+    let button = div()
+      .id(SharedString::from(key.to_string()))
+      .h(px(28.))
+      .px(px(10.))
+      .flex()
+      .items_center()
+      .rounded(px(7.))
+      .text_size(px(SMALL))
+      .text_color(mix(t.dim, t.text, hover))
+      .bg(t.row.opacity(hover.clamp(0.0, 1.0)))
+      .child(layer(div().child(words)).scale(press_scale(press, 0.04)))
+      .on_click(cx.listener(move |v, _, _, cx| {
+        if !v.opened.remove(&app) {
+          v.opened.insert(app.clone());
+        }
+        cx.notify();
+      }));
+    interactive(key, button, cx).into_any_element()
   }
 
   /// A click opens its app: Windows tells nobody else what else it would do.
@@ -358,6 +542,21 @@ mod tests {
     assert_eq!(groups.len(), 2);
     assert_eq!((groups[0].app, ids(&groups[0])), ("a", vec![3, 1]));
     assert_eq!((groups[1].app, ids(&groups[1])), ("b", vec![2]));
+  }
+
+  #[test]
+  fn what_is_taken_away_keeps_its_place_while_it_leaves() {
+    let ids = |all: &[Note]| all.iter().map(|n| n.id).collect::<Vec<_>>();
+    let before = [
+      note(4, "a", 4),
+      note(3, "b", 3),
+      note(2, "c", 2),
+      note(1, "d", 1),
+    ];
+    let now = [note(5, "e", 5), note(4, "a", 4), note(1, "d", 1)];
+    assert_eq!(ids(&merged(&before, &now)), [5, 4, 3, 2, 1]);
+    assert_eq!(ids(&merged(&before, &[])), [4, 3, 2, 1]);
+    assert_eq!(ids(&merged(&[], &now)), [5, 4, 1]);
   }
 
   #[test]

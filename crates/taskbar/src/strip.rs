@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use gpui::{
-  AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+  AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
   StatefulInteractiveElement as _, Styled as _, div, img, px,
 };
 use lithe::widgets::icon;
@@ -14,7 +14,7 @@ use lithe::{
 use look::Theme;
 
 use crate::bar::View;
-use crate::draw::{NAME, SMALL, on};
+use crate::draw::{NAME, SMALL, beside, on};
 use crate::media::Ask;
 use crate::panel::{INNER, Row, row};
 use crate::plan::BUTTON;
@@ -38,6 +38,34 @@ pub fn strips_tall(all: usize) -> f32 {
 /// out.
 #[derive(Default)]
 pub struct Said(HashMap<String, Vec<(u64, Playing)>>);
+
+/// What starts it, which becomes what pauses it.
+fn toggle(playing: f32, t: &Theme) -> gpui::Div {
+  let glyph = |name: &str, there: f32| {
+    let glyph = icon(name, 18.0, t.text);
+    let glyph = layer(glyph).opacity(there).scale(0.6 + 0.4 * there);
+    div().absolute().inset_0().child(glyph)
+  };
+  div()
+    .relative()
+    .size(px(18.))
+    .child(glyph("play", 1.0 - playing))
+    .child(glyph("pause", playing))
+}
+
+/// A button as far as it is there, with the room it takes. One that goes is
+/// not clicked.
+fn arriving(button: impl IntoElement, (there, can): (f32, bool)) -> gpui::Div {
+  let at = div()
+    .absolute()
+    .top_0()
+    .left(px(PRESS * (there - 1.0) / 2.0))
+    .child(button);
+  let el = layer(at).opacity(there).scale(0.6 + 0.4 * there);
+  let cover = (!can).then(|| div().absolute().inset_0().block_mouse_except_scroll());
+  let cell = div().relative().flex_none().h(px(PRESS));
+  cell.w(px(PRESS * there)).child(el).children(cover)
+}
 
 impl View {
   /// `now` in `place`, or what was there last, if there is nothing now.
@@ -93,23 +121,17 @@ impl View {
     let playing = playing.clamp(0.0, 1.0);
     let mut buttons = Vec::new();
     for (ask, name, can) in each {
-      if !can {
+      let key = format!("{place}:{name}");
+      // Another track may take other buttons: they make way for each other.
+      let there = Key::new(&key).join(".there");
+      let there = self.m.spring(there, on(can), SpringCfg::DEFAULT);
+      if !can && there < 0.005 {
         continue;
       }
-      let key = format!("{place}:{name}");
+      let there = there.clamp(0.0, 1.0);
       let (hover, press) = hp(self, &key);
       let face = if ask == Ask::Toggle {
-        // One becomes the other.
-        let glyph = |name: &str, there: f32| {
-          let glyph = icon(name, 18.0, t.text);
-          let glyph = layer(glyph).opacity(there).scale(0.6 + 0.4 * there);
-          div().absolute().inset_0().child(glyph)
-        };
-        div()
-          .relative()
-          .size(px(18.))
-          .child(glyph("play", 1.0 - playing))
-          .child(glyph("pause", playing))
+        toggle(playing, t)
       } else {
         div().child(icon(name, 16.0, t.text))
       };
@@ -128,10 +150,11 @@ impl View {
           cx.stop_propagation();
           v.state.update(cx, |s, _| s.ask_player(&source, ask));
         }));
-      buttons.push(match around {
+      let button = match around {
         Some(around) => interactive_in(around, &key, button, cx),
         None => interactive(&key, button, cx),
-      });
+      };
+      buttons.push(arriving(button, (there, can)));
     }
     let el = div()
       .w(px(wide))
@@ -189,7 +212,7 @@ impl View {
       return None;
     }
     let rows = div().w(px(INNER)).flex().flex_col().children(rows);
-    let (handle, rails, style) = (self.strips.clone(), self.rails.clone(), t.bars());
+    let (handle, rails, style) = (self.strips.clone(), self.rails.clone(), beside(t));
     let place = format!("{place}.all");
     let rows = scroll_area(self, &place, &handle, &rails, &style, cx, rows);
     let rows = div().w(px(INNER)).h(px(high)).child(rows);

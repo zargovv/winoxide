@@ -320,14 +320,25 @@ windows above all. Until then the name stays the default.
 (`strip.rs`); with "its name" it is a small panel instead of the name. It also works
 for an app that plays without a window.
 
-**The buttons of `ThumbBarAddButtons` are left out.** Looked up in
-`explorerframe.dll`: the app's side asks `Shell_TrayWnd` for its property
-`TaskbandHWND` and sends that window messages of its own (`0x44C` to add, `0x44D` to
-change, `0x44E` the pictures), with memory shared with the process that has the
-window. To receive them we would have to be that window for all programs, with
-progress, badges and tabs to be passed on to Explorer, and make every program send
-its buttons anew. Not documented, and a mistake takes these from Explorer's own
-taskbar. Players are reached the official way instead:
+**A click on an app with several windows** shows the same cards, and they stay until a
+click elsewhere, a second click, Escape, or the choice of a window. With "its name", or
+too many windows for cards, the click has the list in words.
+
+**The buttons apps have for their windows** (`ThumbBarAddButtons`: Discord's "Mute" and
+"Deafen") are under the picture, with their names below them on hover. The app's side asks
+the first `Shell_TrayWnd` for its property `TaskbandHWND` and sends that window messages of
+its own (`0x44C` to add, `0x44D` to change, `0x44E` the pictures), with memory shared with
+the process that has the window. **That isn't documented**; it was found by looking at what
+arrives. `band.rs` is that window while our tray is in front of Explorer's:
+
+- Everything is passed on to Explorer's own, so its taskbar stays complete.
+- Nothing has to be put back. Apps look for a taskbar again once the window they knew is
+  gone, and find Explorer's (tried).
+- `buttons.rs` reads what is sent and believes none of it: what doesn't look right makes no
+  buttons. Presses go back the documented way (`THBN_CLICKED`).
+- An app that was talking to Explorer's bar before ours was there keeps to it: its buttons
+  come once it starts again.
+- With "Tray icons: In Windows' own taskbar" there is no window of ours, and no buttons.
 
 ## What plays
 
@@ -499,8 +510,8 @@ then opens without them rather than have rows move under the pointer.
 
 Wanted, in no fixed order. Nothing of it is built.
 
-- **The Windows key for our Start.** It needs a keyboard hook, so it comes with the other keys
-  (Ctrl+Shift+Esc, Alt+Tab), as an option that is off at first.
+- **Ctrl+Shift+Esc for our Task Manager, then an Alt+Tab of our own**, both as options.
+- **Progress and badges on the icons.** They arrive in `band.rs` already, and are only passed on.
 - **More widgets**, such as the weather.
 - **Our own windows in place of Windows' popups.** Explorer's Properties is the
   first (`sheet.rs`), and `look::question` asks. Next could be "Open with", the

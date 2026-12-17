@@ -73,7 +73,8 @@ click has the others.
 
 **Start** opens Winoxide's own menu: type to find an app, or pick a pinned one, and the power button
 has the ways to leave. Windows' own is one click away in it, or opens instead (Taskbar, "A click on
-Start opens"). The Windows key still opens Windows'.
+Start opens"). The Windows key opens it too, which can be switched
+off; under a full-screen app and over an administrator's program it opens Windows'.
 
 The network, the sound, the battery and the clock each open a panel: what is connected, with
 switches for Wi-Fi and Bluetooth and the paired devices, how loud each program is, the power mode, and the notifications

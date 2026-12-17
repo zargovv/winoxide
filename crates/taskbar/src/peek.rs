@@ -8,23 +8,27 @@
 //! There is one panel. On the next icon it goes there and takes that app's
 //! size, as the names do, and what was on it gives way to what comes.
 
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
   AnyElement, Bounds, Context, InteractiveElement as _, IntoElement as _, MouseButton,
-  ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-  div, point, px, size,
+  ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _,
+  Window, div, point, px, size,
 };
 use lithe::expansion::zoom;
 use lithe::platform::desktop;
 use lithe::widgets::icon;
-use lithe::{Emerge, Key, SpringCfg, hp, interactive, interactive_in, layer, smooth};
+use lithe::{Emerge, Key, SpringCfg, hp, interactive, interactive_in, layer, press_scale, smooth};
 use look::Theme;
 
 use crate::bar::{GAP, View};
+use crate::buttons::AppButton;
 use crate::draw::{NAME, Piece, SMALL, on, placed};
+use crate::model::Entry;
 use crate::plan::{MARGIN, PAD, Plan, whole};
-use crate::state::Playing;
+use crate::state::{Face, Playing};
 use crate::strip::STRIP;
 use crate::sys::{self, Live};
 
@@ -41,6 +45,9 @@ const LEAST: f32 = 132.0;
 const HEAD: f32 = 30.0;
 /// Around a card's picture, around the cards, and between them.
 const INSET: f32 = 8.0;
+/// The buttons apps have for their windows, under the pictures.
+const KEYS: f32 = 34.0;
+const KEY: f32 = 28.0;
 const AROUND: f32 = 6.0;
 const BETWEEN: f32 = 2.0;
 /// What plays has so much room at least, and over it the name of its window
@@ -70,7 +77,7 @@ pub struct Card {
 /// None if they would be too small then.
 #[must_use]
 #[expect(clippy::many_single_char_names, reason = "sizes and a scale")]
-pub fn cards(shapes: &[f32], most: f32) -> Option<(Vec<Card>, gpui::Size<Pixels>)> {
+pub fn cards(shapes: &[f32], keys: bool, most: f32) -> Option<(Vec<Card>, gpui::Size<Pixels>)> {
   if shapes.is_empty() {
     return None;
   }
@@ -83,7 +90,7 @@ pub fn cards(shapes: &[f32], most: f32) -> Option<(Vec<Card>, gpui::Size<Pixels>
     return None;
   }
   let tall = TALL * s;
-  let card = INSET * 2.0 + HEAD + tall;
+  let card = INSET * 2.0 + HEAD + tall + KEYS * on(keys);
   let mut x = AROUND;
   let made = shapes.iter().map(|shape| {
     let room = wide(*shape, s);
@@ -122,9 +129,9 @@ pub struct Laid {
 /// Puts cards for windows of these `shapes` on a panel, and under them what
 /// `plays`. None if there is nothing, or the cards would be too small.
 #[must_use]
-pub fn lay(shapes: &[f32], plays: bool, most: f32) -> Option<Laid> {
+pub fn lay(shapes: &[f32], keys: bool, plays: bool, most: f32) -> Option<Laid> {
   if !plays {
-    let (cards, size) = cards(shapes, most)?;
+    let (cards, size) = cards(shapes, keys, most)?;
     return Some(Laid {
       cards,
       name: None,
@@ -132,7 +139,7 @@ pub fn lay(shapes: &[f32], plays: bool, most: f32) -> Option<Laid> {
       size,
     });
   }
-  let some = cards(shapes, most);
+  let some = cards(shapes, keys, most);
   if some.is_none() && !shapes.is_empty() {
     return None;
   }
@@ -175,6 +182,8 @@ fn cut(at: Bounds<f32>, clip: Bounds<f32>) -> Option<(Bounds<f32>, Bounds<f32>)>
 struct Peek {
   app: String,
   windows: Vec<(isize, SharedString)>,
+  /// One of them has buttons of its own.
+  keys: bool,
   /// What it plays, and the app or its window in words.
   plays: Option<Playing>,
   name: SharedString,
@@ -196,8 +205,14 @@ pub struct Peeks {
   done: Option<String>,
   /// For the demo: open, wherever the pointer is.
   fixed: Option<String>,
-  lives: std::collections::HashMap<isize, Option<Live>>,
+  /// Its icon was clicked: it stays until a click elsewhere.
+  held: Option<String>,
+  lives: HashMap<isize, Option<Live>>,
+  /// The pictures on the apps' own buttons, with those that give way.
+  faces: HashMap<String, Faces>,
 }
+
+type Faces = Vec<(u64, Face)>;
 
 impl Peeks {
   #[must_use]
@@ -210,6 +225,7 @@ impl Peeks {
   pub fn shut(&mut self, app: Option<&str>) {
     self.soon = None;
     self.fixed = None;
+    self.held = None;
     self.done = app.or(self.open()).map(Into::into);
     self.open = false;
   }
@@ -217,6 +233,27 @@ impl Peeks {
   /// All of it at once: the bar itself is going.
   pub fn clear(&mut self) {
     *self = Self::default();
+  }
+
+  /// Opens it, and keeps it wherever the pointer goes.
+  pub fn hold(&mut self, app: &str) {
+    self.done = None;
+    self.held = Some(app.into());
+  }
+
+  #[must_use]
+  pub fn held(&self) -> Option<&String> {
+    self.held.as_ref()
+  }
+
+  /// A press closes what is held, unless it is on it, or on its icon, which
+  /// sees to it itself.
+  pub fn pressed(&mut self, at: Point<Pixels>, on: Option<&SharedString>) {
+    let Some(held) = &self.held else { return };
+    let icon = on.and_then(|k| k.strip_prefix("app:"));
+    if icon != Some(held) && !self.full.is_some_and(|b| b.contains(&at)) {
+      self.shut(None);
+    }
   }
 
   pub fn fix(&mut self, app: Option<String>) {
@@ -237,6 +274,9 @@ impl View {
     let pointer = window.mouse_position();
     // On the panel, or between it and the bar.
     let full = self.peeks.full.map(|b| b.dilate(px(PAD + GAP)));
+    if let Some(held) = &self.peeks.held {
+      return Some(held.clone());
+    }
     if let Some(open) = self.peeks.open()
       && full.is_some_and(|b| b.contains(&pointer))
     {
@@ -268,7 +308,10 @@ impl View {
     }
     // A menu or a drag doesn't wait for it.
     let busy = self.menus.is_open() || self.pop || self.grab.as_ref().is_some_and(|g| g.moved);
-    if busy || self.peeks.fixed.is_some() {
+    if busy {
+      self.peeks.held = None;
+    }
+    if busy || self.peeks.fixed.is_some() || self.peeks.held.is_some() {
       return self.turn_to(want);
     }
     if (self.peeks.soon.as_ref()).is_some_and(|(to, _)| *to == want) {
@@ -302,11 +345,25 @@ impl View {
       None => Peek {
         app,
         windows: Vec::new(),
+        keys: false,
         plays: None,
         name: SharedString::default(),
       },
     };
     all.push(peek);
+  }
+
+  /// Whether a click on an app shows its windows as resting on it does.
+  pub(crate) fn fits(&mut self, entry: &Entry, window: &Window, cx: &Context<Self>) -> bool {
+    let mut peek = Peek {
+      app: entry.app.clone(),
+      windows: Vec::new(),
+      keys: false,
+      plays: None,
+      name: SharedString::default(),
+    };
+    let wanted = self.state.read(cx).peek && self.look_at(&mut peek, cx);
+    wanted && self.lay_out(&peek, window).is_some()
   }
 
   /// Takes over what an app has now. False if that is nothing to show: then
@@ -328,6 +385,11 @@ impl View {
       Some((*id, w.title.clone().into()))
     };
     peek.windows = here.iter().filter_map(title).collect();
+    let some = |id: &isize| {
+      let all = state.buttons.get(id);
+      all.is_some_and(|all| all.iter().any(|(b, _)| !b.is_hidden()))
+    };
+    peek.keys = here.iter().any(some);
     peek.plays = plays;
     peek.name = self.name(entry, cx);
     true
@@ -345,7 +407,8 @@ impl View {
     });
     let shapes: Vec<f32> = shapes.collect();
     let screen = f32::from(window.viewport_size().width);
-    lay(&shapes, peek.plays.is_some(), screen - MARGIN * 2.0)
+    let most = screen - MARGIN * 2.0;
+    lay(&shapes, peek.keys, peek.plays.is_some(), most)
   }
 
   /// The panel with the previews, and where it is.
@@ -368,6 +431,9 @@ impl View {
     }
     let kept = |id: &isize| peeks.iter().any(|p| p.windows.iter().any(|(w, _)| w == id));
     self.peeks.lives.retain(|id, _| kept(id));
+    if peeks.is_empty() {
+      self.peeks.faces.clear();
+    }
     self.peeks.all = peeks;
     drawn
   }
@@ -667,6 +733,7 @@ impl View {
       .bg(light)
       .children(none)
       .child(head)
+      .children(self.keys(id, &key, t, cx))
       .on_click(cx.listener(move |v, _, _, cx| {
         v.peeks.shut(None);
         Self::aside(cx, move || sys::forward(id));
@@ -677,6 +744,97 @@ impl View {
         cx.listener(move |v, _, _, cx| v.close_window(id, cx)),
       );
     interactive(&key, el, cx).into_any_element()
+  }
+
+  /// The buttons an app has for a window, in the middle under its picture.
+  fn keys(
+    &mut self,
+    window: isize,
+    around: &str,
+    t: &Theme,
+    cx: &Context<Self>,
+  ) -> Option<AnyElement> {
+    let all = self.state.read(cx).buttons.get(&window)?.clone();
+    let all = all.into_iter().filter(|(b, _)| !b.is_hidden());
+    let each = all.map(|(button, picture)| self.app_key(window, around, &button, picture, t, cx));
+    let each: Vec<_> = each.collect();
+    let row = div()
+      .absolute()
+      .left_0()
+      .right_0()
+      .bottom(px(INSET - 3.0))
+      .h(px(KEY))
+      .flex()
+      .justify_center()
+      .gap(px(2.))
+      .children(each);
+    Some(row.into_any_element())
+  }
+
+  fn app_key(
+    &mut self,
+    window: isize,
+    around: &str,
+    button: &AppButton,
+    picture: Face,
+    t: &Theme,
+    cx: &Context<Self>,
+  ) -> AnyElement {
+    let (id, can, dismisses) = (button.id, button.can(), button.dismisses());
+    let key = format!("key:{window}:{id}");
+    let (hover, press) = if can { hp(self, &key) } else { (0.0, 0.0) };
+
+    let faint = on(button.is_disabled());
+    let faint = self
+      .m
+      .spring(Key::new(&key).join(".faint"), faint, SpringCfg::SNAPPY);
+    // One picture gives way to the next.
+    let now = picture.as_ref().map_or(0, |p| Arc::as_ptr(p) as u64);
+    let mut faces = self.peeks.faces.remove(&key).unwrap_or_default();
+    if faces.last().is_none_or(|(is, _)| *is != now) {
+      faces.retain(|(is, _)| *is != now);
+      faces.push((now, picture));
+    }
+    let layers = self.m.swap(Key::new(&key).join(".face"), now);
+    faces.retain(|(is, _)| layers.iter().any(|l| l.id == *is));
+    let drawn = layers.iter().filter_map(|l| {
+      let (_, picture) = faces.iter().find(|(is, _)| *is == l.id)?;
+      let face = gpui::img(picture.clone()?).size(px(16.));
+      let face = layer(div().absolute().inset_0().child(face));
+      Some(face.opacity(l.presence).scale(0.7 + 0.3 * l.presence))
+    });
+    let face = div()
+      .relative()
+      .size(px(16.))
+      .children(drawn.collect::<Vec<_>>());
+    self.peeks.faces.insert(key.clone(), faces);
+    let el = div()
+      .id(SharedString::from(key.clone()))
+      .relative()
+      .size(px(KEY))
+      .child(self.anchors.track(key.clone()))
+      .rounded(px(7.))
+      .flex()
+      .items_center()
+      .justify_center()
+      .bg(t.row.opacity(hover.clamp(0.0, 1.0)))
+      .child(
+        layer(face)
+          .scale(press_scale(press, 0.12))
+          .opacity(1.0 - 0.6 * faint.clamp(0.0, 1.0)),
+      )
+      .on_click(cx.listener(move |v, _, _, cx| {
+        cx.stop_propagation();
+        if !can {
+          return;
+        }
+        v.state.read(cx).press_button(window, id);
+        if dismisses {
+          v.peeks.shut(None);
+          cx.notify();
+        }
+      }));
+    interactive_in(around, &key, el, cx).into_any_element()
   }
 
   fn close_window(&self, id: isize, cx: &Context<Self>) {
@@ -696,7 +854,7 @@ mod tests {
   #[test]
   fn each_picture_keeps_its_shape_and_stays_in_its_card() {
     let shapes = [16.0 / 9.0, 0.5, 4.0, 1.0];
-    let (cards, panel) = cards(&shapes, 1900.0).expect("there is room for four");
+    let (cards, panel) = cards(&shapes, false, 1900.0).expect("there is room for four");
     let mut last = px(0.0);
     for (card, shape) in cards.iter().zip(shapes) {
       let p = card.picture;
@@ -725,19 +883,22 @@ mod tests {
 
   #[test]
   fn what_plays_is_under_the_cards_or_alone_with_a_name() {
-    let plain = lay(&[0.5], false, 1908.0).expect("one fits");
-    let plays = lay(&[0.5], true, 1908.0).expect("one fits");
+    let plain = lay(&[0.5], false, false, 1908.0).expect("one fits");
+    let plays = lay(&[0.5], false, true, 1908.0).expect("one fits");
     let strip = plays.strip.expect("something plays");
     assert!(plain.strip.is_none() && plays.name.is_none());
     assert!(strip.top() >= plays.cards[0].at.bottom() && strip.bottom() < plays.size.height);
     let middle = plays.cards[0].at.center().x - plays.size.width / 2.0;
     assert!(middle.abs() < px(0.01), "a narrow card is in the middle");
-    let alone = lay(&[], true, 1908.0).expect("it needs no window");
+    let keys = lay(&[0.5], true, false, 1908.0).expect("one fits");
+    let under = keys.cards[0].at.bottom() - keys.cards[0].picture.bottom();
+    assert!(under >= px(KEYS) && keys.size.width == plain.size.width);
+    let alone = lay(&[], false, true, 1908.0).expect("it needs no window");
     let (name, strip) = (alone.name.expect("a name"), alone.strip.expect("a strip"));
     assert!(alone.cards.is_empty() && name.bottom() <= strip.top());
-    assert!(lay(&[], false, 1908.0).is_none());
+    assert!(lay(&[], false, false, 1908.0).is_none());
     assert!(
-      lay(&[1.6; 40], true, 1908.0).is_none(),
+      lay(&[1.6; 40], false, true, 1908.0).is_none(),
       "a click has the list"
     );
   }
@@ -745,14 +906,14 @@ mod tests {
   #[test]
   fn many_shrink_to_fit_and_too_many_are_none() {
     for n in 1..30 {
-      let Some((cards, panel)) = cards(&vec![1.6; n], 1908.0) else {
+      let Some((cards, panel)) = cards(&vec![1.6; n], false, 1908.0) else {
         assert!(n > 12, "{n} have to fit");
         continue;
       };
       assert_eq!(cards.len(), n);
       assert!(panel.width <= px(1908.1), "{n}: {:?}", panel.width);
     }
-    assert!(cards(&[1.6; 40], 1908.0).is_none());
-    assert!(cards(&[], 1908.0).is_none());
+    assert!(cards(&[1.6; 40], false, 1908.0).is_none());
+    assert!(cards(&[], false, 1908.0).is_none());
   }
 }

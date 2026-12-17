@@ -180,6 +180,10 @@ impl Network {
 #[derive(Clone, Copy)]
 pub struct Nudge;
 
+pub fn press_button(_window: isize, _id: u32) -> Result<(), String> {
+  Ok(())
+}
+
 pub fn watch_tray(_tray: Option<Nudge>) {}
 
 pub struct Tray;
@@ -194,6 +198,19 @@ impl Tray {
   pub fn press(&self, _: u64, _: Press, _: Point<f32>, _: Bounds<f32>) -> Result<(), String> {
     Ok(())
   }
+}
+
+pub struct WinKey;
+
+impl WinKey {
+  pub fn start(_events: Events<Event>) -> std::io::Result<Self> {
+    Ok(Self)
+  }
+  pub fn ask(_on: bool) {}
+}
+
+impl Drop for WinKey {
+  fn drop(&mut self) {}
 }
 
 #[must_use]

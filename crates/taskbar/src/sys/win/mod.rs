@@ -3,6 +3,7 @@
 mod act;
 mod apps;
 mod aside;
+mod band;
 mod jump;
 mod links;
 mod live;
@@ -16,6 +17,7 @@ mod status;
 mod tray;
 mod typing;
 mod watch;
+mod winkey;
 
 pub use act::{
   close, forward, keep_out_of_focus, launch, minimize, open_page, open_panel, pick_output,
@@ -23,6 +25,7 @@ pub use act::{
 };
 pub use apps::{apps, end_session, launch_as_admin};
 pub use aside::{Aside, put_back, put_back_by};
+pub use band::press_button;
 pub use jump::{jump_to, jumps};
 pub use links::Linked;
 pub use live::Live;
@@ -35,6 +38,7 @@ pub use status::{month, now, week};
 pub use tray::Tray;
 pub use typing::type_with;
 pub use watch::{Watch, watch_tray};
+pub use winkey::WinKey;
 
 use windows::Win32::Foundation::HWND;
 

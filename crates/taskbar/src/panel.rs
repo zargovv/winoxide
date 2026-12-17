@@ -217,7 +217,9 @@ impl View {
     let mut all = BUTTONS;
     all.sort_by_key(|b| self.panel == Some(*b));
     let each = all.into_iter().filter_map(|b| self.one(b, p, t, cx));
-    each.collect()
+    let each = each.collect();
+    self.listed_notes.settle();
+    each
   }
 
   fn one(

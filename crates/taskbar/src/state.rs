@@ -17,6 +17,7 @@ use plugin::{Home, PartOfScreen, Sign};
 use crate::Choices;
 use crate::apps::App;
 use crate::bar::View;
+use crate::buttons::{AppButton, Buttons};
 use crate::media::{Ask, Can, Cover, Media, Stage, belongs, ordered};
 use crate::mica::material;
 use crate::model::{Entry, Order, Pin, Seen, Win, arrange, entries, read_pins, write_pins};
@@ -26,7 +27,7 @@ use crate::plan::{HEIGHT, MARGIN};
 use crate::queue::{Give, queue};
 use crate::sys::{
   self, Aside, End, Event, Layout, Layouts, Linked, Links, Listener, Mixer, Mode, Net, Network,
-  Notes, Now, Player, Radio, SYSTEM, Sound, Tray, Voice, Volume,
+  Notes, Now, Player, Radio, SYSTEM, Sound, Tray, Voice, Volume, WinKey,
 };
 
 const PINS: &str = "taskbar-pins.txt";
@@ -169,6 +170,9 @@ impl Rest {
   }
 }
 
+/// The picture on a button, if it has one.
+pub type Face = Option<Arc<RenderImage>>;
+
 #[expect(
   clippy::struct_excessive_bools,
   reason = "each is about something else"
@@ -190,6 +194,10 @@ pub struct State {
   wanted: (bool, bool),
   pub notices: Vec<Notice>,
   pub places: Places,
+  /// The buttons apps have for their windows, with their pictures. Those that
+  /// were replaced last may still be on the screen.
+  pub buttons: HashMap<isize, Vec<(AppButton, Face)>>,
+  replaced: Vec<Arc<RenderImage>>,
   pub pictures: HashMap<u64, (Arc<icons::Icon>, Arc<RenderImage>)>,
   network: Option<Network>,
   pub player: Option<Player>,
@@ -231,6 +239,9 @@ pub struct State {
   large: HashSet<String>,
   /// Start is Windows' own.
   pub theirs: bool,
+  /// The Windows key opens ours, and what listens for it.
+  pub win_key: bool,
+  listener_of_key: Option<WinKey>,
   /// A test: the session isn't ended.
   dry: bool,
   /// A Bluetooth device that is to be connected, or not.
@@ -281,6 +292,7 @@ impl State {
       widgets,
       together,
       theirs,
+      win_key,
     }: Choices,
     cx: &mut Context<Self>,
   ) -> Self {
@@ -329,6 +341,8 @@ impl State {
       wanted: (icons, false),
       notices: Vec::new(),
       places: places.map(|t| Places::of(&t)).unwrap_or_default(),
+      buttons: HashMap::new(),
+      replaced: Vec::new(),
       pictures: HashMap::new(),
       net: Net::default(),
       materials: Vec::new(),
@@ -350,6 +364,8 @@ impl State {
       starters: starters.unwrap_or_default(),
       large: HashSet::new(),
       theirs,
+      win_key,
+      listener_of_key: None,
       dry: check,
       joining: None,
       notes: Notes::default(),
@@ -493,6 +509,82 @@ impl State {
     self.notices = now;
   }
 
+  /// What opens which Start.
+  pub fn open_with(&mut self, theirs: bool, win_key: bool, cx: &mut Context<Self>) {
+    (self.theirs, self.win_key) = (theirs, win_key);
+    self.tend_key(cx);
+  }
+
+  /// Listens for the Windows key only where it opens our Start.
+  fn tend_key(&mut self, cx: &mut Context<Self>) {
+    let on = self.win_key && !self.theirs && self.wanted.1;
+    if on && self.listener_of_key.is_none() {
+      match WinKey::start(self.events.clone()) {
+        Ok(key) => self.listener_of_key = Some(key),
+        Err(e) => {
+          let what = "The Windows key opens Windows' own Start";
+          self.home.say(what, &e.to_string());
+        }
+      }
+    } else if !on && let Some(key) = self.listener_of_key.take() {
+      cx.background_spawn(async move { drop(key) }).detach();
+    }
+    self.ask_key();
+  }
+
+  /// Under something that fills a screen, and beside Windows' own bar, the key
+  /// is Windows'.
+  fn ask_key(&self) {
+    let free = self.seen.filled.is_none() && !self.lent;
+    WinKey::ask(self.listener_of_key.is_some() && free);
+  }
+
+  /// Opens Start on the screen with the pointer, or closes it where it is.
+  fn start_pressed(&self, cx: &mut Context<Self>) {
+    let at = desktop::cursor().unwrap_or_default();
+    let mut bars: Vec<_> = self.bars.iter().map(|(m, w, _)| (m, *w)).collect();
+    bars.sort_by_key(|(m, _)| !m.rect.contains(&at));
+    let bars: Vec<_> = bars.into_iter().map(|(_, w)| w).collect();
+    cx.defer(move |cx| {
+      let open = |w: &&WindowHandle<View>| w.read(cx).is_ok_and(View::starts);
+      let Some(bar) = bars.iter().find(open).or(bars.first()) else {
+        return;
+      };
+      bar.update(cx, View::toggle_start).ok();
+    });
+  }
+
+  fn take_buttons(&mut self, now: Buttons, cx: &mut Context<Self>) {
+    for old in std::mem::take(&mut self.replaced) {
+      cx.drop_image(old, None);
+    }
+    let old = std::mem::take(&mut self.buttons).into_values().flatten();
+    let mut old: Vec<_> = old
+      .filter_map(|(b, picture)| Some((b.icon?, picture?)))
+      .collect();
+    let mut dressed = |button: AppButton| {
+      let picture = button.icon.as_ref().and_then(|icon| {
+        match old.iter().position(|(was, _)| Arc::ptr_eq(was, icon)) {
+          Some(at) => Some(old.swap_remove(at).1),
+          None => look::picture((**icon).clone()),
+        }
+      });
+      (button, picture)
+    };
+    self.buttons = now
+      .into_iter()
+      .map(|(id, all)| (id, all.into_iter().map(&mut dressed).collect()))
+      .collect();
+    self.replaced = old.into_iter().map(|(_, picture)| picture).collect();
+  }
+
+  /// A button of an app's window was pressed.
+  pub fn press_button(&self, window: isize, id: u32) {
+    if let Err(why) = sys::press_button(window, id) {
+      self.home.say("This app can't be reached", &why);
+    }
+  }
+
   /// Shows other programs' icons here, or leaves them to Windows.
   pub fn take_icons(&mut self, here: bool, cx: &mut Context<Self>) {
     self.wanted.0 = here;
@@ -513,6 +605,7 @@ impl State {
     } else if !on && let Some(tray) = self.tray.take() {
       sys::watch_tray(None);
       self.noticed(Vec::new(), cx);
+      self.take_buttons(Buttons::new(), cx);
       cx.background_spawn(async move { drop(tray) }).detach();
     }
   }
@@ -639,6 +732,7 @@ impl State {
       Event::Seen(seen) => {
         self.order.note(&seen);
         self.seen = seen;
+        self.ask_key();
         self.learn();
       }
       Event::Time => return self.tick(cx),
@@ -666,17 +760,23 @@ impl State {
       Event::Links(links) => self.link(links),
       Event::Notes(notes) => self.hear_notes(notes),
       Event::Layouts(layouts) => self.layouts = layouts,
-      Event::Lent(lent) => self.lent = lent,
+      Event::Lent(lent) => {
+        self.lent = lent;
+        self.ask_key();
+      }
       Event::Media(media) => self.heard_media(media, cx),
       Event::Network(net) if net == self.net => return,
       Event::Network(net) => self.net = net,
       // What was still under way when it was switched off.
-      Event::Tray(_) if self.tray.is_none() => return,
+      Event::Tray(_) | Event::Buttons(_) if self.tray.is_none() => return,
       Event::Tray(now) => self.noticed(now, cx),
+      Event::Buttons(now) => self.take_buttons(now, cx),
       Event::Look => return self.paint(CHANGED, cx),
+      Event::Start => return self.start_pressed(cx),
       Event::Aside => {
         self.wanted.1 = true;
         self.tend(cx);
+        self.tend_key(cx);
       }
       Event::GaveUp(_) => {}
     }
@@ -1200,6 +1300,7 @@ impl State {
     self.bars.clear();
     self.opening = Task::ready(());
     self.sound = None;
+    self.listener_of_key = None;
     sys::watch_tray(None);
     Rest(
       self.tray.take(),
@@ -1350,9 +1451,9 @@ impl State {
       artist: "Somebody".into(),
       playing: what != "paused",
       can: Can {
-        previous: true,
+        previous: what != "other",
         toggle: true,
-        next: true,
+        next: what != "other",
       },
       cover: Some(Arc::new(cover)),
     };
@@ -1400,7 +1501,41 @@ impl State {
     }
   }
 
-  fn demo_counts(&self) {
+  fn demo_counts(&mut self, step: &str, cx: &mut Context<Self>) {
+    match step {
+      // Resting on an app shows its windows.
+      "live" => return self.show_windows(true, cx),
+      "take" => {
+        let first = self.notes.all.first().map(|n| n.app.clone());
+        let all = self.notes.all.iter();
+        let all = all.filter(|n| Some(&n.app) == first.as_ref());
+        let all = all.map(|n| n.id).collect();
+        return self.take_away(all, cx);
+      }
+      "clear" => {
+        let all = self.notes.all.iter().map(|n| n.id).collect();
+        return self.take_away(all, cx);
+      }
+      "push" => {
+        let first = self.buttons.iter().next();
+        if let Some((window, [(button, _), ..])) = first.map(|(w, b)| (w, b.as_slice())) {
+          self.press_button(*window, button.id);
+        }
+        return;
+      }
+      "keys" => {
+        for (window, all) in &self.buttons {
+          let each = all.iter();
+          let each = each.map(|(b, p)| format!("{} ({}, {})", b.tip, b.can(), p.is_some()));
+          eprintln!(
+            "keys of {window:x}: {}",
+            each.collect::<Vec<_>>().join(", ")
+          );
+        }
+        return;
+      }
+      _ => {}
+    }
     let all = &self.links.devices;
     let of = |f: fn(&sys::Paired) -> bool| all.iter().filter(|d| f(d)).count();
     eprintln!(
@@ -1427,7 +1562,7 @@ impl State {
       "keep" => self.choose(self.apart, When::Keep, cx),
       "stretch" => self.choose(self.apart, When::Stretch, cx),
       _ if step.starts_with("jumps ") => self.demo_jumps(&step[6..]),
-      "apps" | "paired" => self.demo_counts(),
+      "apps" | "paired" | "live" | "take" | "clear" | "keys" | "push" => self.demo_counts(step, cx),
       // How many there really are, but not what they say.
       "count" => eprintln!("notes: {}, new {}", self.notes.all.len(), self.news()),
       // Takes those away that a test sent, by their title.

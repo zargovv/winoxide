@@ -16,6 +16,7 @@ mod other;
 #[cfg(not(target_os = "windows"))]
 pub use other::*;
 
+use crate::buttons::Buttons;
 use crate::media::Media;
 use crate::model::Seen;
 use crate::notice::Notice;
@@ -38,6 +39,10 @@ pub enum Event {
   Media(Vec<Media>),
   /// The icons other programs show.
   Tray(Vec<Notice>),
+  /// The buttons apps have for their windows.
+  Buttons(Buttons),
+  /// The Windows key was pressed by itself.
+  Start,
   /// The wallpaper or the colors may have changed.
   Look,
   /// Windows' own bar is aside, so the rest can start.

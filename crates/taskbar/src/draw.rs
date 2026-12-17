@@ -13,7 +13,9 @@ use gpui::{
 use lithe::expansion::{Body, paint, zoom};
 use lithe::platform::elsewhere::Elsewhere;
 use lithe::widgets::icon;
-use lithe::{Emerge, Key, SpringCfg, hp, interactive, layer, mix, press_scale, swap_style};
+use lithe::{
+  Emerge, Key, ScrollbarStyle, SpringCfg, hp, interactive, layer, mix, press_scale, swap_style,
+};
 use look::{FONT, MenuHost as _, Theme};
 
 use crate::bar::{GAP, ROOM, START, View, cut};
@@ -83,6 +85,18 @@ pub struct Ghost {
 
 /// Puts an element where it is to the fraction of a pixel: its box is on
 /// whole ones of the screen, and the rest is composited.
+/// Scrollbars in the panel's own margin, off the buttons in its rows.
+pub(crate) fn beside(t: &Theme) -> ScrollbarStyle {
+  ScrollbarStyle {
+    thickness: 3.0,
+    thickness_hover: 5.0,
+    thickness_active: 6.0,
+    inset: 2.0,
+    outside: Some(0.0),
+    ..t.bars()
+  }
+}
+
 pub(crate) fn placed(x: f32, y: f32, scale: f32, el: impl IntoElement) -> AnyElement {
   let down = |v: f32| (v * scale + 0.02).floor() / scale;
   let rest = |v: f32| {
@@ -895,6 +909,14 @@ impl View {
       };
       return Some(only.map_or_else(|| self.name(entry, cx).into(), |w| cut(&w.title)));
     }
+    if let Some(key) = key.strip_prefix("key:") {
+      self.peeks.open()?;
+      let (window, id) = key.split_once(':')?;
+      let all = s.buttons.get(&window.parse().ok()?)?;
+      let id: u32 = id.parse().ok()?;
+      let (button, _) = all.iter().find(|(b, _)| b.id == id)?;
+      return Some(cut(&button.tip));
+    }
     if let Some(key) = key.strip_prefix("tray:") {
       let tip = &s.notices.iter().find(|n| n.key == key)?.tip;
       let lines = tip.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -1007,6 +1029,9 @@ impl View {
       let words = self.words(&key, cx).filter(|w| !w.is_empty())?;
       let top = if inside.is_some() {
         at.top()
+      } else if key.starts_with("key:") {
+        // Below it: above is the picture, which nothing of ours covers.
+        at.bottom() + px(GAP * 2.0 + TIP)
       } else {
         p.main.top() - px(GAP)
       };
@@ -1368,7 +1393,7 @@ impl Render for View {
       }
     }
     self.now.clone_from(&visible);
-    self.elsewhere = (self.pop || self.panel.is_some())
+    self.elsewhere = (self.pop || self.panel.is_some() || self.peeks.held().is_some())
       .then(|| self.elsewhere.take())
       .map(|e| e.unwrap_or_else(|| Elsewhere::listen(window, cx, Self::turned_away)));
     if let Some((popup, at)) = self.popup(&p, &t, cx, &mut over) {
@@ -1445,6 +1470,7 @@ impl View {
       self.again = on.is_some() && on == self.asked.as_deref();
       cx.notify();
     }
+    self.peeks.pressed(at, self.ptr.hovered.as_ref());
     let on_panel = self.spots.panel.is_some_and(|p| p.contains(&at));
     // Its arrow closes it itself, and an icon on the bar may be dragged in.
     let hovered = self.ptr.hovered.as_ref();

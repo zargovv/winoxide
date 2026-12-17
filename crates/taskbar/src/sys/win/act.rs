@@ -172,6 +172,9 @@ fn build() -> u32 {
   known.flatten().unwrap_or(0)
 }
 
+/// By this we know the keys we press ourselves.
+pub(super) const OURS: usize = 0x5758_4B59;
+
 /// Presses these keys together.
 fn press(all: &[VIRTUAL_KEY]) {
   let down = all.iter().map(|k| key(*k, KEYBD_EVENT_FLAGS(0)));
@@ -190,6 +193,7 @@ fn key(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
       ki: KEYBDINPUT {
         wVk: key,
         dwFlags: flags,
+        dwExtraInfo: OURS,
         ..KEYBDINPUT::default()
       },
     },

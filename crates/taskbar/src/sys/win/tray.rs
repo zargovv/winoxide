@@ -30,6 +30,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use super::aside;
+use super::band::Band;
+use crate::buttons::Buttons;
 use crate::notice::{Press, Table, Wire};
 use crate::sys::Event;
 
@@ -56,6 +58,13 @@ fn shared() -> Option<Arc<Shared>> {
     .lock()
     .unwrap_or_else(PoisonError::into_inner)
     .clone()
+}
+
+/// The apps' own buttons have changed.
+pub(super) fn say_buttons(all: Buttons) {
+  if let Some(shared) = shared() {
+    let _ = shared.events.try_send(Event::Buttons(all));
+  }
 }
 
 /// The tray, for as long as this is there.
@@ -191,6 +200,11 @@ fn serve(ready: &std::sync::mpsc::Sender<Option<isize>>) {
     // As Explorer does when it is new: programs add their icons again.
     let created = RegisterWindowMessageW(w!("TaskbarCreated"));
     let _ = SendNotifyMessageW(HWND_BROADCAST, created, WPARAM(0), LPARAM(0));
+    // And the buttons of their windows.
+    let band = Band::put(window);
+    if band.is_some() {
+      Band::ask();
+    }
     let mut msg = MSG::default();
     while GetMessageW(&raw mut msg, None, 0, 0).as_bool() {
       DispatchMessageW(&raw const msg);
@@ -201,6 +215,7 @@ fn serve(ready: &std::sync::mpsc::Sender<Option<isize>>) {
           .window
           .compare_exchange(window.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed);
     }
+    drop(band);
     let _ = DestroyWindow(window);
   }
 }
@@ -289,6 +304,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     CHECK => {
       come_first(h);
       prune();
+      Band::prune();
       return LRESULT(0);
     }
     // SAFETY: ends this thread's loop.

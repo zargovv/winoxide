@@ -19,6 +19,7 @@ use crate::drag::{Grab, Held, Spots, Track};
 use crate::draw::{Ghost, Tip};
 use crate::jump::{Group, Jump, Kind};
 use crate::model::{Click, Entry, Seen, Shown, click, covered, focused, follow, swung};
+use crate::notes::Listed;
 use crate::notice::Press;
 use crate::panel::BUTTONS;
 use crate::peek::Peeks;
@@ -132,6 +133,7 @@ pub struct View {
   /// The apps whose notifications are all shown.
   pub(crate) opened: HashSet<String>,
   pub(crate) noted: ScrollHandle,
+  pub(crate) listed_notes: Listed,
   pub(crate) sliders: Sliders,
   pub(crate) voices: ScrollHandle,
   pub(crate) rails: Scrollbars,
@@ -185,6 +187,9 @@ impl MenuHost for View {
     self.pop = self.pop && self.grab.is_some();
     self.set_panel(None, cx);
     self.menus.shut();
+    if self.peeks.held().is_some() {
+      self.peeks.shut(None);
+    }
     cx.notify();
   }
 
@@ -320,6 +325,7 @@ impl View {
       asking: Task::ready(()),
       opened: HashSet::new(),
       noted: ScrollHandle::new(),
+      listed_notes: Listed::default(),
       sliders: Sliders::default(),
       voices: ScrollHandle::new(),
       rails: Scrollbars::default(),
@@ -432,6 +438,7 @@ impl View {
     if self.menus.shut() {
       cx.notify();
     }
+    let held = self.peeks.held() == Some(&entry.app);
     self.peeks.shut(Some(&entry.app));
     let again = std::mem::take(&mut self.again);
     let does = click(entry, &self.state.read(cx).seen);
@@ -439,7 +446,15 @@ impl View {
       Click::Start => self.state.update(cx, |s, cx| s.launch(&entry.app, cx)),
       Click::Forward(id) => Self::aside(cx, move || sys::forward(id)),
       Click::Minimize(id) => sys::minimize(id),
+      Click::Ask if held => self.give_back(cx),
       Click::Ask if again => {}
+      // The same as resting on it shows, if that isn't too many.
+      Click::Ask if self.fits(entry, window, cx) => {
+        self.pop = false;
+        self.set_panel(None, cx);
+        self.peeks.hold(&entry.app);
+        self.listen(window, cx);
+      }
       Click::Ask => {
         let rows = self.windows(entry, cx);
         self.open_menu(&key_of(entry), rows, window, cx);
@@ -621,8 +636,12 @@ impl View {
   }
 
   pub(crate) fn key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-    if key == "escape" && !self.menus.is_open() && (self.pop || self.panel.is_some()) {
+    let held = self.peeks.held().is_some();
+    if key == "escape" && !self.menus.is_open() && (self.pop || self.panel.is_some() || held) {
       self.pop = false;
+      if held {
+        self.peeks.shut(None);
+      }
       self.set_panel(None, cx);
       self.give_back(cx);
     }
@@ -758,6 +777,17 @@ impl View {
     }
   }
 
+  /// The first of the apps' own buttons is called `key`.
+  fn demo_name(&self, which: &str, cx: &Context<Self>) -> String {
+    let buttons = &self.state.read(cx).buttons;
+    match buttons.iter().next() {
+      Some((window, all)) if which == "key" && !all.is_empty() => {
+        format!("key:{window}:{}", all[0].0.id)
+      }
+      _ => which.into(),
+    }
+  }
+
   fn demo_start(&mut self, name: &str, which: &str, window: &mut Window, cx: &mut Context<Self>) {
     match name {
       "find" => {
@@ -811,7 +841,7 @@ impl View {
         cx.notify();
       }
       ("name", _) => {
-        let what = entry.map_or(which.into(), |e| format!("app:{}", e.app));
+        let what = entry.map_or_else(|| self.demo_name(which, cx), |e| format!("app:{}", e.app));
         self.ptr.hovered = (what != "none").then(|| what.into());
         cx.notify();
       }

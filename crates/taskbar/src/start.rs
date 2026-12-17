@@ -491,6 +491,11 @@ impl View {
     open
   }
 
+  /// Start is open here.
+  pub(crate) fn starts(&self) -> bool {
+    self.panel == Some(START)
+  }
+
   /// A click on Start: ours, or Windows' own, as the user wants it.
   pub(crate) fn toggle_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if self.state.read(cx).theirs {

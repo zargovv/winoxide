@@ -236,3 +236,15 @@ still hold us.
     the user's choice, with the other keys, and not a side effect of a new menu.
 72. **Leaving takes two clicks.** The power button becomes the choices in its own row: no window to
     confirm, and nothing that shuts down under a single click.
+73. **The Windows key opens our Start**, as an option that is on (the user's choice; 71 is history).
+    A keyboard hook (`winkey.rs`) sees the key pressed by itself and lets it come up after an
+    unassigned one, so that Windows takes it for a shortcut. Shortcuts with the key are untouched,
+    nothing is set in Windows, and if our own press can't be sent the key is Windows' again. The hook
+    is only there while it is wanted, and steps back under a full-screen app.
+74. **Apps' own taskbar buttons are received after all** (42 left them out). What made it acceptable:
+    everything is passed on to Explorer, and apps find Explorer's bar by themselves once ours is gone.
+    The messages aren't documented, so whatever looks different is no button rather than a guess.
+75. **What is dismissed stays in the list until it has left.** The state drops it at once; the view
+    keeps it (`notes.rs`, `Listed`), gives its room back and takes no clicks on it.
+76. **Scrollbars in panels lie in the panel's margin** (`draw::beside`), not over the buttons at the end
+    of a row.

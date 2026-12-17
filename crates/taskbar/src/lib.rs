@@ -9,11 +9,13 @@
 
 mod apps;
 mod bar;
+mod buttons;
 mod day;
 mod drag;
 mod draw;
 mod jump;
 mod links;
+mod lone;
 mod media;
 mod mica;
 mod mixer;
@@ -51,6 +53,7 @@ const PEEK: &str = "resting";
 const WIDGETS: &str = "playing";
 const PANELS: &str = "panels";
 const OPENS: &str = "start";
+const WIN_KEY: &str = "windows-key";
 /// Windows' own bar, for a while.
 const LENT: &str = "lend";
 const LEND: &str = "Windows' taskbar for a moment";
@@ -216,6 +219,8 @@ struct Choices {
   widgets: bool,
   /// A click on Start opens Windows' own.
   theirs: bool,
+  /// The Windows key opens ours.
+  win_key: bool,
   /// Which of the panels are one.
   together: Together,
   /// The screens where the space is kept free though it is tucked elsewhere.
@@ -236,6 +241,7 @@ fn choices() -> Choices {
     peek: SETTINGS.get(PEEK).is_some_and(|v| v == "windows"),
     widgets: SETTINGS.get(WIDGETS).is_none_or(|v| v != "off"),
     theirs: SETTINGS.get(OPENS).is_some_and(|v| v == "windows"),
+    win_key: SETTINGS.get(WIN_KEY).is_none_or(|v| v != "off"),
     together: {
       let kept = SETTINGS.get(PANELS);
       let mut all = Together::ALL.into_iter();
@@ -265,6 +271,7 @@ impl Plugin for Bar {
       widgets,
       together,
       theirs: start,
+      win_key,
       ..
     } = choices();
     let rests = ["Its name", "Its windows, live"];
@@ -282,6 +289,7 @@ impl Plugin for Bar {
         &["Winoxide's menu", "Windows' own"],
         usize::from(start),
       ),
+      Control::switch(WIN_KEY, "The Windows key opens Winoxide's menu", win_key),
       Control::choice(
         PANELS,
         "A click on the tray opens",
@@ -305,6 +313,7 @@ impl Plugin for Bar {
       (PEEK, Value::At(at)) => SETTINGS.put(PEEK, if at == 1 { "windows" } else { "name" }),
       (WIDGETS, Value::On(on)) => SETTINGS.put(WIDGETS, if on { "on" } else { "off" }),
       (OPENS, Value::At(at)) => SETTINGS.put(OPENS, if at == 1 { "windows" } else { "ours" }),
+      (WIN_KEY, Value::On(on)) => SETTINGS.put(WIN_KEY, if on { "on" } else { "off" }),
       (PANELS, Value::At(at)) => SETTINGS.put(PANELS, Together::at(at).id()),
       (TRAY, Value::At(at)) => SETTINGS.put(TRAY, if at == 1 { "apart" } else { "together" }),
       (WHEN, Value::At(at)) => SETTINGS.put(WHEN, When::at(at).id()),
@@ -364,7 +373,8 @@ fn live(link: Link, cx: &mut gpui::App) {
           (LENT, _) => s.lend(),
           (PEEK, Value::At(at)) => s.show_windows(at == 1, cx),
           (WIDGETS, Value::On(on)) => s.show_widgets(on, cx),
-          (OPENS, Value::At(at)) => s.theirs = at == 1,
+          (OPENS, Value::At(at)) => s.open_with(at == 1, s.win_key, cx),
+          (WIN_KEY, Value::On(on)) => s.open_with(s.theirs, on, cx),
           (PANELS, Value::At(at)) => s.together = Together::at(at),
           (TRAY, Value::At(at)) => s.choose(at == 1, s.when, cx),
           (WHEN, Value::At(at)) => s.choose(s.apart, When::at(at), cx),
