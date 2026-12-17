@@ -19,7 +19,9 @@ use lithe::Shortcut;
 use plugin::Home;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+  GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
   GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
   MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY,
@@ -91,8 +93,11 @@ impl Summon {
       .name("summon".into())
       .spawn(move || {
         let mut msg = MSG::default();
-        // SAFETY: has Windows make this thread's queue.
+        // SAFETY: about this thread only: it is heard while all else is busy,
+        // or Windows goes on without its answer. Then has Windows make its
+        // queue.
         unsafe {
+          let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
           let _ = PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE);
         }
         EAR.set(Some(ear));

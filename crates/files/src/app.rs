@@ -590,7 +590,11 @@ impl Explorer {
 
   /// Another window may have shown or hidden them meanwhile.
   fn look_for_hidden(cx: &mut Context<Self>) {
-    let now = cx.background_spawn(async { state::hidden_shown() });
+    let now = cx.background_spawn(async {
+      // Asked again when a photo is opened.
+      let _ = state::viewed_here();
+      state::hidden_shown()
+    });
     cx.spawn(async move |this, cx| {
       let now = now.await;
       let _ = this.update(cx, |this, cx| this.take_hidden(now, cx));
@@ -744,8 +748,14 @@ impl Explorer {
       );
       return;
     }
+    // One window shows them one after the other: the first is enough.
+    let mut viewed = false;
     for (path, folder) in chosen {
-      if !folder {
+      if !folder && state::is_viewed_here() && viewer_core::is_ours(&path) {
+        if !std::mem::replace(&mut viewed, true) {
+          self.more.home().view(&path);
+        }
+      } else if !folder {
         self.start(Job::Open(path), cx);
       }
     }

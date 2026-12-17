@@ -68,6 +68,7 @@ fn helper(args: &[OsString]) -> Option<ExitCode> {
   match args.first()?.to_str()? {
     files_core::helper::FLAG => files_core::helper::serve(),
     files_core::looks::FLAG => files_core::looks::serve(),
+    viewer_core::helper::FLAG => viewer_core::helper::serve(),
     tasks_core::action::FLAG => return Some(tasks::perform(&text())),
     guard::FLAG => guard::serve(&text()),
     RESTORE => taskbar::put_back(),

@@ -38,6 +38,17 @@ pub struct Seen {
   pub filled: Option<usize>,
 }
 
+impl Seen {
+  /// A game or a video fills the screen, and has Alt+Tab as it always was. A
+  /// maximized window may fill it too, and so do some that Windows shows
+  /// for a moment while one window hands over to the next.
+  #[must_use]
+  pub fn plays(&self) -> bool {
+    let front = self.windows.iter().find(|w| Some(w.id) == self.front);
+    self.filled.is_some() && front.is_some_and(|w| !w.maximized)
+  }
+}
+
 /// An app that stays on the bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pin {

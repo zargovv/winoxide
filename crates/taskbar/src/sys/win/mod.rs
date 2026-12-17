@@ -43,6 +43,9 @@ pub use watch::{Watch, watch_tray};
 pub use winkey::WinKey;
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Threading::{
+  GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 
 fn hwnd(id: isize) -> HWND {
   HWND(id as *mut core::ffi::c_void)
@@ -58,4 +61,12 @@ fn class(h: HWND) -> String {
   // SAFETY: the buffer goes with its length. It doesn't ask the window.
   let len = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(h, &mut name) };
   text(&name[..len.max(0) as usize])
+}
+
+/// For a thread that listens to the keyboard: Windows waits only so long for
+/// its answer, and then goes on as if it hadn't heard. It must be heard even
+/// while all else is busy, such as with a window opening.
+fn hurry() {
+  // SAFETY: about this thread only.
+  let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
 }

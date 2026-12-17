@@ -15,15 +15,17 @@ static SETTINGS: Settings = Settings::new("winoxide.txt");
 pub enum App {
   Explorer,
   Tasks,
+  Viewer,
   Shutter,
   Taskbar,
   Cursor,
 }
 
 impl App {
-  pub const ALL: [Self; 5] = [
+  pub const ALL: [Self; 6] = [
     Self::Explorer,
     Self::Tasks,
+    Self::Viewer,
     Self::Shutter,
     Self::Taskbar,
     Self::Cursor,
@@ -33,6 +35,7 @@ impl App {
     match self {
       Self::Explorer => &files::Explorer,
       Self::Tasks => &tasks::TaskManager,
+      Self::Viewer => &viewer::Viewer,
       Self::Shutter => &shutter::Screenshots,
       Self::Taskbar => &taskbar::Bar,
       Self::Cursor => &cursor::Cursor,
@@ -239,6 +242,7 @@ mod tests {
       fn menu(&self, _: gpui::Point<f32>) {}
       fn open(&self, _: &str, _: bool) {}
       fn show(&self, _: At) {}
+      fn view(&self, _: &std::path::Path) {}
     }
     let home: Arc<dyn Home> = Arc::new(Nobody);
     let doors = Doors::new(&home);

@@ -86,7 +86,9 @@ pub fn now() -> Now {
 pub fn keep_out_of_focus(_id: isize) {}
 pub fn let_through(_id: isize) {}
 pub fn under_ours(_id: isize, _bars: &[isize]) {}
-pub fn forward(_id: isize) {}
+pub fn forward(_id: isize) -> bool {
+  true
+}
 pub fn minimize(_id: isize) {}
 
 pub fn type_with(_window: isize, _layout: isize) -> Result<(), String> {
@@ -209,7 +211,7 @@ impl TabKey {
   }
   pub fn ask(_on: bool) {}
   pub fn answer() {}
-  pub fn done() {}
+  pub fn done(_time: u32) {}
 }
 
 impl Drop for TabKey {

@@ -857,7 +857,7 @@ impl View {
       .children(self.keys((id, peek.plays.as_ref()), &key, t, cx))
       .on_click(cx.listener(move |v, _, _, cx| {
         v.peeks.shut(None);
-        Self::aside(cx, move || sys::forward(id));
+        Self::aside(cx, move || _ = sys::forward(id));
         cx.notify();
       }))
       .on_mouse_down(

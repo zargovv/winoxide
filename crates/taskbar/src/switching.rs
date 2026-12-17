@@ -33,6 +33,8 @@ pub struct Switching {
 pub struct AltTab {
   /// The user wants that.
   on: bool,
+  /// The press the keys told of last.
+  pub(crate) time: u32,
   key: Option<TabKey>,
   recent: Recent,
   /// The choice under way.
@@ -44,6 +46,7 @@ impl AltTab {
   pub fn new(on: bool) -> Self {
     Self {
       on,
+      time: 0,
       key: None,
       recent: Recent::default(),
       now: None,
@@ -77,8 +80,7 @@ impl State {
 
   /// A game has Alt+Tab as it always was.
   pub(crate) fn ask_tab(&self) {
-    let free = self.seen.filled.is_none();
-    TabKey::ask(self.tabs.key.is_some() && free);
+    TabKey::ask(self.tabs.key.is_some() && !self.seen.plays());
   }
 
   #[must_use]
@@ -132,7 +134,7 @@ impl State {
   fn begin_switch(&mut self, back: bool, held: bool, cx: &mut Context<Self>) {
     let windows = self.tabs.recent.all().to_vec();
     if windows.is_empty() {
-      return TabKey::done();
+      return TabKey::done(self.tabs.time);
     }
     // With none in front, such as on the desktop, the last one is the next.
     let next = usize::from(self.seen.front == windows.first().copied());
@@ -206,7 +208,11 @@ impl State {
 
   /// This one comes to the front, and it is over.
   pub fn switch_to(&mut self, id: isize, cx: &mut Context<Self>) {
-    sys::forward(id);
+    if sys::forward(id) {
+      // The next press may come before we are told.
+      self.seen.front = Some(id);
+      self.tabs.recent.note(&self.seen);
+    }
     self.end_switch(cx);
   }
 
@@ -221,7 +227,7 @@ impl State {
   }
 
   pub(crate) fn end_switch(&mut self, cx: &mut Context<Self>) {
-    TabKey::done();
+    TabKey::done(self.tabs.time);
     let Some(over) = self.tabs.now.take() else {
       return;
     };

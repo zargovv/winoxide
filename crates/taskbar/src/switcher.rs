@@ -40,6 +40,9 @@ pub struct Switcher {
   ptr: Pointer,
   region: InputRegion,
   lives: HashMap<isize, Option<Live>>,
+  /// Where they are, and how large that is: for which windows. Anew only when
+  /// one goes, so that nothing moves by itself.
+  laid: (Vec<isize>, Vec<Cell>, Size<f32>),
   /// The last there was: it stays while it fades.
   windows: Vec<(isize, SharedString, String)>,
   at: usize,
@@ -87,6 +90,7 @@ impl Switcher {
       ptr: Pointer::default(),
       region: InputRegion::default(),
       lives: HashMap::new(),
+      laid: (Vec::new(), Vec::new(), size(0.0, 0.0)),
       windows: Vec::new(),
       at: 0,
       open: true,
@@ -124,6 +128,11 @@ impl Switcher {
   }
 
   fn cells(&mut self, window: &Window, most: Size<f32>) -> (Vec<Cell>, Size<f32>) {
+    let now = self.windows.iter().map(|(id, ..)| *id);
+    if now.clone().eq(self.laid.0.iter().copied()) {
+      return (self.laid.1.clone(), self.laid.2);
+    }
+    let now: Vec<isize> = now.collect();
     let owner = desktop::window_id(window);
     let shapes = self.windows.iter().map(|(id, ..)| {
       let live = self.lives.entry(*id);
@@ -136,7 +145,9 @@ impl Switcher {
     self
       .lives
       .retain(|id, _| windows.iter().any(|(w, ..)| w == id));
-    grid(&shapes, most)
+    let (cells, full) = grid(&shapes, most);
+    self.laid = (now, cells.clone(), full);
+    (cells, full)
   }
 
   fn card(&mut self, at: usize, cell: Cell, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -277,7 +288,8 @@ impl Render for Switcher {
     self.m.begin_frame();
     self.take(cx);
     let t = Theme::of(window.appearance());
-    let screen = window.viewport_size().map(f32::from);
+    // Not what the window says: it has its size only after its first frames.
+    let screen = area(&self.monitor).size;
     let most = size(screen.width - ROOM * 2.0, screen.height - ROOM * 2.0);
     let (cells, full) = self.cells(window, most);
     let places: Vec<_> = cells.iter().map(|c| c.at).collect();

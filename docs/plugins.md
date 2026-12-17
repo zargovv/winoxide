@@ -61,7 +61,7 @@ pub trait Plugin: Sync {
   fn run(&self, link: Link);
 }
 
-/// `App`: has windows, runs while they are open. Explorer, Task Manager.
+/// `App`: has windows, runs while they are open. Explorer, Task Manager, Viewer.
 /// `Background`: runs while it is switched on. Taskbar, Shutter.
 pub enum Kind { App, Background }
 /// What a control is.
@@ -102,7 +102,7 @@ pub enum What { Act(glyph), Switch(bool), Choice(names, which) }
 - **Settings**: a file per plugin in `%LOCALAPPDATA%\winoxide`
   (`crates/settings`), and `winoxide.txt` for which background plugins are on.
 
-Explorer and Task Manager are apps; the taskbar and Shutter run in the
+Explorer, Task Manager and Viewer are apps; the taskbar and Shutter run in the
 background. Shutter's keyboard hook needs a thread that does nothing else: one
 that is slow to answer delays every key typed in Windows.
 

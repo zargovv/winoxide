@@ -68,13 +68,13 @@ pub fn under_ours(id: isize, bars: &[isize]) {
   }
 }
 
-pub fn forward(id: isize) {
+pub fn forward(id: isize) -> bool {
   // SAFETY: asks for it; a window that is gone is an error we ignore.
   unsafe {
     if IsIconic(hwnd(id)).as_bool() {
       let _ = ShowWindowAsync(hwnd(id), SW_RESTORE);
     }
-    let _ = SetForegroundWindow(hwnd(id));
+    SetForegroundWindow(hwnd(id)).as_bool()
   }
 }
 

@@ -1,0 +1,18 @@
+[package]
+name = "viewer"
+description = "Winoxide Viewer: photos and videos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+viewer-core.workspace = true
+files-core.workspace = true
+look.workspace = true
+plugin.workspace = true
+settings.workspace = true
+gpui.workspace = true
+lithe.workspace = true
+async-channel.workspace = true

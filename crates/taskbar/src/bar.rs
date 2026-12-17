@@ -205,7 +205,7 @@ impl MenuHost for View {
   fn chose(&mut self, act: Do, window: &mut Window, cx: &mut Context<Self>) -> bool {
     let state = self.state.clone();
     match act {
-      Do::Forward(id) => Self::aside(cx, move || sys::forward(id)),
+      Do::Forward(id) => Self::aside(cx, move || _ = sys::forward(id)),
       Do::Close(ids) => {
         self.give_back(cx);
         let home = state.read(cx).home.clone();
@@ -435,7 +435,7 @@ impl View {
   /// back to where it was.
   pub(crate) fn give_back(&self, cx: &Context<Self>) {
     if let Some(front) = self.state.read(cx).seen.front {
-      Self::aside(cx, move || sys::forward(front));
+      Self::aside(cx, move || _ = sys::forward(front));
     }
   }
 
@@ -476,7 +476,7 @@ impl View {
     let does = click(entry, &self.state.read(cx).seen);
     match does {
       Click::Start => self.state.update(cx, |s, cx| s.launch(&entry.app, cx)),
-      Click::Forward(id) => Self::aside(cx, move || sys::forward(id)),
+      Click::Forward(id) => Self::aside(cx, move || _ = sys::forward(id)),
       Click::Minimize(id) => sys::minimize(id),
       Click::Ask if held => self.give_back(cx),
       Click::Ask if again => {}

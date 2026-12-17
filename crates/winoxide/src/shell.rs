@@ -1,6 +1,7 @@
 //! What is there without a window: the tray icon, and the popup while it is
 //! open.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,8 @@ pub enum Event {
   Open(App, bool),
   /// And a place, in the Explorer.
   Show(At),
+  /// And a photo or a video, in the viewer.
+  View(At),
 }
 
 /// What plugins have from us: the tray icon, what it says, and the menu.
@@ -67,6 +70,12 @@ impl Home for AtTray {
 
   fn show(&self, at: At) {
     let _ = self.1.try_send(Event::Show(at));
+  }
+
+  fn view(&self, file: &Path) {
+    if let Some(at) = At::file(file) {
+      let _ = self.1.try_send(Event::View(at));
+    }
   }
 }
 
@@ -204,8 +213,13 @@ impl Shell {
       Event::Tray(TrayEvent::Open { at } | TrayEvent::Menu { at }) | Event::Menu(at) => Some(at),
       Event::Open(app, another) => return self.launch(app, None, another, cx),
       Event::Wish(Wish::Open(app, at)) => {
-        return self.launch(app, at.map(At::folder), false, cx);
+        let at = at.and_then(|at| match app {
+          App::Viewer => At::file(&at),
+          _ => Some(At::folder(at)),
+        });
+        return self.launch(app, at, false, cx);
       }
+      Event::View(at) => return self.launch(App::Viewer, Some(at), false, cx),
       Event::Show(at) => return self.launch(App::Explorer, Some(at), true, cx),
       Event::Wish(_) => desktop::cursor(),
     };

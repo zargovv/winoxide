@@ -534,7 +534,10 @@ the screen with the pointer.
 - A short press only goes to the last window: the panel comes after 110 ms.
 - **Nothing in Windows is set.** A keyboard hook (`tabkey.rs`) takes Tab while Alt is down; without it,
   Windows' own is there again. It also is while something fills the screen, over an administrator's
-  program, and when our window hasn't answered the last press for 0.7 s.
+  program, and when our window hasn't answered a press for 2 s. Each time it opens is numbered, so the
+  end of the one before never counts as the end of this one, and a new press may come while it still closes.
+- **Nothing in it moves.** Each window has its place and size from the first frame, worked out from the
+  screen and not from the panel as it grows, and keeps them until a window opens or closes.
 - The app in front would open its menu when Alt comes up alone, and Alt+Shift would change the
   keyboard's layout: so each Tab we take is followed by a key no keyboard has.
 - Alt that came up without our being told (the lock screen) is noticed within 0.3 s.

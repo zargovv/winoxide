@@ -123,6 +123,15 @@ leads somewhere by itself.
 - All our apps show a file in this Explorer, selected: Task Manager's "Location",
   Shutter's pictures. A shortcut to a folder goes there in the same tab.
 
+## Viewer
+
+- **The picture is the window.** A name above, one line of controls below, no panels.
+- Photos are never drawn larger than they are until zoomed; videos take the room there is.
+- Going on, the next comes from the side it lies on and the one before fades: no black between them.
+- Zoom holds what is under the pointer. While it moves it is a spring; in the hand it follows at once.
+- In full screen all else is black, the controls float and leave with the pointer once it rests.
+- What can't be shown is said in words, with what can be done: again, with another app, in Explorer.
+
 ## Properties
 
 A small window of Explorer's own, for one file or many, a folder or a disk.

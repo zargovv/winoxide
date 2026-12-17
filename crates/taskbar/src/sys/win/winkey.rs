@@ -96,6 +96,7 @@ fn serve(events: Events<Event>, ready: &std::sync::mpsc::Sender<Option<u32>>) {
   // SAFETY: a hook and a hotkey of this thread, both gone below.
   unsafe {
     let mut msg = MSG::default();
+    super::hurry();
     // Has Windows make the queue.
     let _ = PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE);
     let hotkey = RegisterHotKey(None, HOTKEY, MOD_WIN | MOD_NOREPEAT, u32::from(NOTHING.0));

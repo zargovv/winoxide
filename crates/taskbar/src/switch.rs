@@ -300,6 +300,15 @@ mod tests {
     assert_eq!(recent.all(), [3, 2, 1, 4]);
     recent.note(&seen(&[1, 4], None));
     assert_eq!(recent.all(), [1, 4]);
+    let mut full = Seen {
+      filled: Some(0),
+      ..seen(&[3, 1], Some(3))
+    };
+    assert!(full.plays());
+    full.windows[0].maximized = true;
+    assert!(!full.plays(), "it only is as large as the screen");
+    full.front = Some(9);
+    assert!(!full.plays(), "it isn't the user's");
   }
 
   #[test]

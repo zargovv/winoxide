@@ -73,6 +73,7 @@ const TITLE: &str = "Winoxide Explorer";
 pub struct Explorer;
 
 const HIDDEN: &str = "show-hidden";
+const VIEWED: &str = "view-here";
 
 impl Plugin for Explorer {
   fn about(&self) -> About {
@@ -88,7 +89,11 @@ impl Plugin for Explorer {
 
   fn controls(&self) -> Vec<Control> {
     let on = state::hidden_shown();
-    vec![Control::switch(HIDDEN, "Show hidden files", on)]
+    let here = state::viewed_here();
+    vec![
+      Control::switch(HIDDEN, "Show hidden files", on),
+      Control::switch(VIEWED, "Photos and videos in our viewer", here),
+    ]
   }
 
   fn set(&self, control: &'static str, value: Value) -> Result<(), String> {
@@ -97,6 +102,7 @@ impl Plugin for Explorer {
         state::show_hidden(on);
         state::save_hidden().map_err(|e| e.to_string())
       }
+      (VIEWED, Value::On(on)) => state::view_here(on).map_err(|e| e.to_string()),
       _ => Ok(()),
     }
   }

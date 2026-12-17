@@ -6,7 +6,7 @@
 //! didn't answer the last time.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -37,18 +37,20 @@ use crate::sys::Event;
 const HOT: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 const OTHER: VIRTUAL_KEY = VIRTUAL_KEY(0x97);
 /// Our window has so long to answer, and Windows to tell of [`HOT`].
-const ANSWERS: Duration = Duration::from_millis(700);
+const ANSWERS: Duration = Duration::from_millis(2000);
 const TOLD: u32 = 50;
 
 /// A press is for us now.
 static ASKED: AtomicBool = AtomicBool::new(false);
-/// The switcher is wanted: our window may end that too.
-static OPEN: AtomicBool = AtomicBool::new(false);
+/// Each time Alt+Tab is pressed anew has a number. Our window ends one of
+/// them, and not the next, which may have begun meanwhile.
+static ENDED: AtomicU32 = AtomicU32::new(0);
 /// Since when our window hasn't answered.
 static OWED: Mutex<Option<Instant>> = Mutex::new(None);
 
 struct Ear {
   keys: Keys,
+  time: u32,
   events: Events<Event>,
   hot: bool,
   /// Alt came up, and that is on its way.
@@ -57,7 +59,7 @@ struct Ear {
 
 impl Ear {
   fn say(&self, turn: Turn) {
-    let _ = self.events.try_send(Event::Switch(turn));
+    let _ = self.events.try_send(Event::Switch(turn, self.time));
   }
 }
 
@@ -98,9 +100,9 @@ impl TabKey {
     *OWED.lock().unwrap_or_else(PoisonError::into_inner) = None;
   }
 
-  /// It is over, though Alt is still held.
-  pub fn done() {
-    OPEN.store(false, Ordering::Relaxed);
+  /// That one is over, though Alt may still be held.
+  pub fn done(time: u32) {
+    ENDED.store(time, Ordering::Relaxed);
   }
 }
 
@@ -132,6 +134,7 @@ fn serve(events: Events<Event>, ready: &std::sync::mpsc::Sender<Option<u32>>) {
   // SAFETY: a hook and hotkeys of this thread, all gone below.
   unsafe {
     let mut msg = MSG::default();
+    super::hurry();
     // Has Windows make the queue.
     let _ = PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE);
     let hot = [MOD_ALT, MOD_ALT | MOD_SHIFT].into_iter().zip(1..);
@@ -140,6 +143,7 @@ fn serve(events: Events<Event>, ready: &std::sync::mpsc::Sender<Option<u32>>) {
       .collect();
     EAR.set(Some(Ear {
       keys: Keys::default(),
+      time: ENDED.load(Ordering::Relaxed),
       events,
       hot: hot.iter().all(|ok| *ok),
       due: false,
@@ -170,7 +174,6 @@ fn serve(events: Events<Event>, ready: &std::sync::mpsc::Sender<Option<u32>>) {
         let _ = UnregisterHotKey(None, id);
       }
     }
-    OPEN.store(false, Ordering::Relaxed);
     EAR.set(None);
   }
 }
@@ -207,14 +210,21 @@ fn free() -> bool {
 
 fn taken(ear: &mut Ear, k: &KBDLLHOOKSTRUCT, up: bool) -> Heard {
   // Our window may have ended it.
-  ear.keys.open = OPEN.load(Ordering::Relaxed);
+  let was = ear.keys.open && ENDED.load(Ordering::Relaxed) != ear.time;
+  ear.keys.open = was;
   let held = Held {
     alt: k.flags.contains(LLKHF_ALTDOWN),
     shift: is_down(VK_SHIFT),
     other: [VK_CONTROL, VK_LWIN, VK_RWIN].into_iter().any(is_down),
   };
   let heard = ear.keys.key(k.vkCode as u16, up, held, free);
-  OPEN.store(ear.keys.open, Ordering::Relaxed);
+  if ear.keys.open && !was {
+    // Alt came up a moment ago, which nobody was told of yet.
+    if std::mem::take(&mut ear.due) {
+      ear.say(Turn::Take);
+    }
+    ear.time = ear.time.wrapping_add(1);
+  }
   if let Heard::Eat(Some(turn)) = heard {
     let mut owed = OWED.lock().unwrap_or_else(PoisonError::into_inner);
     owed.get_or_insert_with(Instant::now);

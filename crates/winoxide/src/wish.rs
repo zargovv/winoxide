@@ -34,7 +34,7 @@ pub enum Wish {
 }
 
 impl Wish {
-  /// `--open explorer [folder]`, or just a folder.
+  /// `--open explorer [folder]`, `--open viewer [file]`, or just a folder.
   pub fn of(args: &[OsString]) -> Self {
     let folder = |a: Option<&OsString>| a.map(PathBuf::from).filter(|p| p.is_absolute());
     let Some(first) = args.first() else {
@@ -94,6 +94,8 @@ mod tests {
     assert_eq!(of(&["--open", "tasks"]), Wish::Open(App::Tasks, None));
     assert_eq!(of(&["--open", "explorer", at]), there);
     assert_eq!(of(&[at]), there);
+    let seen = Wish::Open(App::Viewer, Some(at.into()));
+    assert_eq!(of(&["--open", "viewer", at]), seen);
     assert_eq!(of(&["--open", "nothing"]), Wish::Menu);
     assert_eq!(of(&["relative"]), Wish::Menu);
   }

@@ -27,6 +27,8 @@ pub trait Home: Send + Sync {
   fn open(&self, app: &str, another: bool);
   /// Shows a folder in our Explorer, or a file in it.
   fn show(&self, at: At);
+  /// Opens a photo or a video in our viewer.
+  fn view(&self, file: &Path);
 }
 
 /// A place for an app that shows folders.
@@ -448,6 +450,7 @@ mod tests {
     fn menu(&self, _: Point<f32>) {}
     fn open(&self, _: &str, _: bool) {}
     fn show(&self, _: At) {}
+    fn view(&self, _: &Path) {}
   }
 
   fn until(what: impl Fn() -> bool) {

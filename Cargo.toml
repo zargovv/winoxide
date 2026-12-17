@@ -23,6 +23,8 @@ tasks = { path = "crates/tasks" }
 shutter = { path = "crates/shutter" }
 shutter-core = { path = "crates/shutter-core" }
 taskbar = { path = "crates/taskbar" }
+viewer = { path = "crates/viewer" }
+viewer-core = { path = "crates/viewer-core" }
 
 # Motion and graphics toolkit, a sibling repo; it also carries gpui.
 lithe = { path = "../lithe" }
@@ -82,6 +84,12 @@ codegen-backend = "llvm"
 codegen-backend = "llvm"
 
 [profile.dev.package.taskbar]
+codegen-backend = "llvm"
+
+[profile.dev.package.viewer]
+codegen-backend = "llvm"
+
+[profile.dev.package.viewer-core]
 codegen-backend = "llvm"
 
 [profile.dev.package.winoxide]

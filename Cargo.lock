@@ -1166,6 +1166,7 @@ dependencies = [
  "lithe",
  "look",
  "plugin",
+ "viewer-core",
 ]
 
 [[package]]
@@ -5123,6 +5124,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "viewer"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "files-core",
+ "gpui",
+ "lithe",
+ "look",
+ "plugin",
+ "settings",
+ "viewer-core",
+]
+
+[[package]]
+name = "viewer-core"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "files-core",
+ "image",
+ "lithe",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
+]
+
+[[package]]
 name = "vswhom"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5907,6 +5934,8 @@ dependencies = [
  "taskbar",
  "tasks",
  "tasks-core",
+ "viewer",
+ "viewer-core",
  "windows 0.61.3",
 ]
 

@@ -284,3 +284,23 @@ still hold us.
     fetched for it.
 89. **Where entries are is told by one model** (`views::Layout`), for drawing, the box that selects,
     the arrow keys and scrolling alike. Details are a grid with one column.
+90. **Photos and videos are read in a process of their own** (`--show`). Codecs are Windows' and other
+    people's, and files come from anywhere: one that crashes or hangs leaves a message and "Try again", not
+    a missing taskbar. It ends with the window, and sleeps while nothing moves.
+91. **Windows' codecs, not our own.** Media Foundation's engine plays, with the graphics card and without,
+    and keeps sound and picture together; WIC reads photos. Nothing to ship or keep safe, and
+    what Windows can't read is said. FFmpeg would read more, and can come later behind the same pipe.
+92. **Pictures stay on the graphics card.** The process draws into a shared texture and hands its window a
+    handle, so a 4K video isn't copied through memory (measured: 6 % of one core to read it, about 14 % for
+    the window). A photo is read as large as it is shown, and whole once it is zoomed into.
+93. **The neighbors are read ahead.** The next photo is there in 1 ms instead of some 250.
+94. **A video without a picture is an error.** For some formats Windows plays the sound or just the clock and
+    says nothing; after 2 s of that we do.
+95. **Explorer opens them in the Viewer, as an option that is on.** Nothing is registered with Windows: elsewhere
+    the user's default apps open, as before.
+96. **"In the Recycle Bin" is said once it is true.** The viewer goes on to the next file at once; one that
+    couldn't be deleted is put back, with the reason.
+97. **The switcher's windows have their places before the first frame** and keep them. They were worked out
+    from the panel as it grew, which let one wrap to another row on the way.
+98. **An end belongs to one opening of the switcher.** It was one flag for all, so pressing Alt+Tab again while it
+    closed could be taken for a press nobody answered, and went to Windows.

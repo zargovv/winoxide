@@ -45,7 +45,7 @@ pub enum Event {
   /// The Windows key was pressed by itself.
   Start,
   /// The keys of Alt+Tab.
-  Switch(Turn),
+  Switch(Turn, u32),
   /// The wallpaper or the colors may have changed.
   Look,
   /// Windows' own bar is aside, so the rest can start.

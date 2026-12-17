@@ -1,7 +1,7 @@
 # Winoxide
 
 Responsive companions to Windows' own tools, built on lithe. They run beside
-the stock ones and disable nothing: a Task Manager and an Explorer in one
+the stock ones and disable nothing: a Task Manager, an Explorer and a Viewer in one
 program, `winoxide.exe`, which sits in the tray. Screenshots and a floating
 taskbar can be switched on in its menu.
 
@@ -11,6 +11,8 @@ taskbar can be switched on in its menu.
 | `crates/tasks` | The Task Manager |
 | `crates/files-core` | Explorer's model: folders, order, selection, views, and the processes that drag, copy and open, and that look at files |
 | `crates/files` | The Explorer |
+| `crates/viewer-core` | What reads photos and videos, in a process of its own |
+| `crates/viewer` | The Viewer |
 | `crates/winoxide` | The program: the tray icon, its menu, and the guard that restarts it after a crash |
 | `crates/plugin` | How it runs an app: on a window thread of its own |
 | `crates/shutter`, `crates/shutter-core` | Screenshots |
@@ -46,6 +48,14 @@ Views: `Ctrl+Shift+1`…`3` or `Ctrl`+wheel for details, a grid and large pictur
 A folder keeps the one chosen for it, and those below it have it too.
 A click on the tab that is shown scrolls to the top. Closed and opened again, also with
 Winoxide itself, it has the same tabs, as far down, in the same place.
+
+**Viewer** shows photos and videos. Explorer opens them in it, which can be switched off under
+Explorer in the menu; Windows' default apps stay as they are. It reads what Windows has codecs for, the graphics
+card does the work where it can, and deleting puts a file into the Recycle Bin.
+Keys: `←`/`→` go through the folder (in a video they skip, `Page Up`/`Page Down` always go through), `Space`
+plays and pauses, `↑`/`↓` change the volume, `M` mutes, `L` repeats, wheel or `+`/`-` zoom, `0` sees
+all of it or its own size, `R` rotates (the file stays as it is), `F` or `Enter` fills the
+screen, `F5` reads it again, `Delete` deletes, `Esc` leaves.
 
 **Tray:** either click on the icon opens the menu. An app that is open comes
 forward instead of starting twice. Beside it is what can be set from here, such as
@@ -98,14 +108,14 @@ then `Backspace`): then it opens Windows' again, as it does when Winoxide isn't 
 administrator's program, and when ours doesn't answer. Windows' is always under `Ctrl+Alt+Del` too.
 
 **Command line:** `winoxide.exe` opens the menu at the pointer if it runs
-already; `--open explorer [folder]` and `--open tasks` open an app, and a folder
+already; `--open explorer [folder]`, `--open viewer [file]` and `--open tasks` open an app, and a folder
 alone opens the Explorer there.
 
 For checks: `TASKS_DEMO` / `FILES_DEMO` run scripted steps and `TASKS_TRACE` /
 `FILES_TRACE` print frame times. `tasks-core`'s example `probe` prints what the
 sampler sees. `files-core`'s example `stuck` is a drop target that hangs;
 `FILES_REHEARSE_DRAG` drags onto it without a mouse. `SHUTTER_DEMO` scripts Shutter
-(its own pictures folder, the clipboard left alone), `TASKBAR_DEMO` the taskbar;
+(its own pictures folder, the clipboard left alone), `TASKBAR_DEMO` the taskbar, `VIEWER_DEMO` the Viewer (`VIEWER_TRACE` says how long files took);
 `CURSOR_DRY=1` has Cursor only say
 what it would do, and `CURSOR_DEMO` scripts its window. `WINOXIDE_TASKBAR=leave` keeps Windows' own where it is. `WINOXIDE_STATE` names another
 folder for what is remembered. `WINOXIDE_APART=<name>` makes a run of its own beside the

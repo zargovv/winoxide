@@ -820,7 +820,10 @@ impl State {
       Event::Buttons(now) => self.take_buttons(now, cx),
       Event::Look => return self.paint(CHANGED, cx),
       Event::Start => return self.start_pressed(cx),
-      Event::Switch(turn) => return self.turn_switch(turn, cx),
+      Event::Switch(turn, time) => {
+        self.tabs.time = time;
+        return self.turn_switch(turn, cx);
+      }
       Event::Aside => {
         self.wanted.1 = true;
         self.tend(cx);
