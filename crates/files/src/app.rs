@@ -23,7 +23,7 @@ use gpui::{
   Task, Window, div, point, px,
 };
 use lithe::{Anchors, Host, Motion, Pointer, Scrollbars, TextField, TextFieldEvent};
-use look::{FONT, Menus, Pressed, Theme, Wave};
+use look::{AskHost as _, Asked, FONT, Menus, Pressed, Reply, Theme, Wave};
 use plugin::More;
 
 use crate::drag::{Aim, describe, title};
@@ -147,6 +147,8 @@ pub struct Explorer {
   pub aim: Option<Aim>,
   pub tabs: Tabs,
   pub menus: Menus<Do>,
+  /// The files that may be deleted for good.
+  pub asked: Asked<Vec<PathBuf>>,
   pub about: MenuOf,
   /// How many parts of the path there is no room for.
   pub folded: usize,
@@ -264,6 +266,7 @@ impl Explorer {
       aim: None,
       tabs: Tabs::default(),
       menus: Menus::default(),
+      asked: Asked::default(),
       about: MenuOf::Folder,
       folded: 0,
       menu_at: Point::default(),
@@ -735,12 +738,6 @@ impl Explorer {
     cx.notify();
   }
 
-  pub fn recycle(&mut self, cx: &mut Context<Self>) {
-    if !self.paths.is_empty() {
-      self.start(Job::Recycle(self.paths.to_vec()), cx);
-    }
-  }
-
   pub fn keep(&mut self, cut: bool, cx: &mut Context<Self>) {
     if self.paths.is_empty() {
       return;
@@ -922,6 +919,14 @@ impl Explorer {
 
   fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     let k = &e.keystroke;
+    match self.asked.key(&k.key, e.is_held) {
+      Reply::Ignored => {}
+      Reply::Taken => return cx.notify(),
+      Reply::Yes(act) => {
+        self.agreed(act, window, cx);
+        return cx.notify();
+      }
+    }
     match self.menus.key(&k.key) {
       Pressed::Ignored => {}
       Pressed::Taken => {
@@ -977,6 +982,7 @@ impl Explorer {
       _ if searching => {}
       "home" => self.step(isize::MIN, reach, cx),
       "end" => self.step(isize::MAX, reach, cx),
+      "delete" if k.modifiers.shift => self.ask_erase(cx),
       "delete" => self.recycle(cx),
       "backspace" => self.go_back(cx),
       _ => {
@@ -1152,6 +1158,16 @@ impl Explorer {
       "paste" => self.paste(cx),
       "newfolder" => self.new_folder(cx),
       "recycle" => self.recycle(cx),
+      "erase" => self.ask_erase(cx),
+      "answer" if arg == "yes" => {
+        if let Some(paths) = self.asked.yes() {
+          self.start(Job::Erase(paths), cx);
+        }
+      }
+      "answer" => {
+        self.asked.shut();
+      }
+      "again" => self.press_tab(arg.parse().unwrap_or(self.tabs.at), cx),
       // What is being renamed gets this name.
       "name" => {
         if let Some(r) = &self.renaming {
@@ -1176,6 +1192,10 @@ impl Explorer {
 
   fn pressed(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
     self.press = Press::Plain;
+    // Beside the question, on the window's title bar: a no, too.
+    if at.y < px(crate::tabs::BAR) && self.asked.shut() {
+      cx.notify();
+    }
     // The click on what a menu came out of closes it by itself.
     let own = self.above_open() && self.anchors.contains("above", at);
     if self.menus.is_open() && !self.menus.contains(at) && !own {
@@ -1202,7 +1222,7 @@ fn about(job: &Job) -> String {
     Job::Drag(p) => format!("{} not dragged", describe(p)),
     Job::Copy { paths, to } => format!("{} not copied to {}", describe(paths), title(to)),
     Job::Move { paths, to } => format!("{} not moved to {}", describe(paths), title(to)),
-    Job::Recycle(p) => format!("{} not deleted", describe(p)),
+    Job::Recycle(p) | Job::Erase(p) => format!("{} not deleted", describe(p)),
     Job::Rename { path, .. } => format!("{} not renamed", title(path)),
     Job::NewFolder { .. } => "No new folder".into(),
     Job::Open(p) | Job::OpenWith(p) | Job::Reveal(p) | Job::Terminal(p) => {
@@ -1234,6 +1254,10 @@ impl Render for Explorer {
     if !cx.has_active_drag() {
       self.aim = None;
     }
+    if self.asked.is_open() && !self.focus.is_focused(window) {
+      // Its keys are not for a text field.
+      window.focus(&self.focus, cx);
+    }
     if self.titled != self.path {
       window.set_window_title(&format!("{} - {}", title(&self.path), crate::TITLE));
       self.titled.clone_from(&self.path);
@@ -1247,6 +1271,7 @@ impl Render for Explorer {
     let page = self.page(cx);
     let footer = self.footer(cx);
     let menus = look::menus(self, &t, window, cx);
+    let question = look::question(self, &t, crate::tabs::BAR, cx);
     let root = div()
       .id("root")
       .relative()
@@ -1291,7 +1316,8 @@ impl Render for Explorer {
             .child(footer),
         ),
       )
-      .children(menus);
+      .children(menus)
+      .children(question);
     self.m.end_frame(window);
     if self.trace {
       eprintln!(

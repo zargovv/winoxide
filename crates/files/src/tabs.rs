@@ -20,7 +20,7 @@ use lithe::{Key, SpringCfg, hp, interactive, interactive_in, layer, mix, press_s
 use crate::app::{Explorer, SORT, on_press};
 use crate::drag::{Dragged, title};
 
-const BAR: f32 = 42.0;
+pub const BAR: f32 = 42.0;
 const TALL: f32 = 32.0;
 const WIDEST: f32 = 220.0;
 /// Still a name and its close button. With more tabs than fit, the bar
@@ -187,6 +187,17 @@ impl Explorer {
     if at != self.tabs.at && at < self.tabs.all.len() {
       self.park();
       self.unpark(at, cx);
+    }
+  }
+
+  /// A click on a tab shows it. On the one that is shown already, it goes back
+  /// to the top of the folder.
+  pub fn press_tab(&mut self, at: usize, cx: &mut Context<Self>) {
+    if at == self.tabs.at {
+      self.bars.scroll_to("files", 0.0);
+      cx.notify();
+    } else {
+      self.show_tab(at, cx);
     }
   }
 
@@ -549,7 +560,7 @@ impl Explorer {
       )
       .on_click(on_press(cx, move |this, cx| {
         if let Some(at) = this.tabs.all.iter().position(|t| t.id == id) {
-          this.show_tab(at, cx);
+          this.press_tab(at, cx);
         }
       }))
       .on_scroll(cx.listener(|this, e, _, cx| this.scroll_tabs(e, cx)))

@@ -38,7 +38,7 @@ impl Live {
   pub fn shape(&self) -> Option<f32> {
     None
   }
-  pub fn place(&mut self, _at: Bounds<f32>, _seen: f32) {}
+  pub fn place(&mut self, _at: Bounds<f32>, _part: Bounds<f32>, _seen: f32) {}
 }
 
 pub struct Watch;

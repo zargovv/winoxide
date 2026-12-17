@@ -19,11 +19,12 @@ use windows::Win32::System::Ole::{
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
   BHID_DataObject, CFSTR_PREFERREDDROPEFFECT, FILEOPERATION_FLAGS, FOF_ALLOWUNDO,
-  FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING, FOFX_ADDUNDORECORD,
-  FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT, FileOperation, IFileOperation, ILFree,
-  IShellItem, IShellItemArray, SEE_MASK_NOASYNC, SHCreateItemFromParsingName,
-  SHCreateShellItemArrayFromIDLists, SHELLEXECUTEINFOW, SHMultiFileProperties, SHOP_FILEPATH,
-  SHObjectProperties, SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteExW,
+  FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING,
+  FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT, FileOperation,
+  IFileOperation, ILFree, IShellItem, IShellItemArray, SEE_MASK_NOASYNC,
+  SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists, SHELLEXECUTEINFOW,
+  SHMultiFileProperties, SHOP_FILEPATH, SHObjectProperties, SHOpenFolderAndSelectItems,
+  SHParseDisplayName, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{Error, Interface as _, PCWSTR, Result, w};
@@ -80,18 +81,20 @@ fn with_engine(
   extra: FILEOPERATION_FLAGS,
   plan: impl FnOnce(&IFileOperation) -> Result<()>,
 ) -> Result<()> {
+  let usual = FOF_ALLOWUNDO
+    | FOF_NOCONFIRMMKDIR
+    | FOF_WANTNUKEWARNING
+    | FOFX_ADDUNDORECORD
+    | FOFX_RECYCLEONDELETE
+    | FOFX_SHOWELEVATIONPROMPT;
+  run(usual | extra, plan)
+}
+
+fn run(flags: FILEOPERATION_FLAGS, plan: impl FnOnce(&IFileOperation) -> Result<()>) -> Result<()> {
   // SAFETY: plain COM calls on an object that lives to the end.
   unsafe {
     let engine: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-    engine.SetOperationFlags(
-      FOF_ALLOWUNDO
-        | FOF_NOCONFIRMMKDIR
-        | FOF_WANTNUKEWARNING
-        | FOFX_ADDUNDORECORD
-        | FOFX_RECYCLEONDELETE
-        | FOFX_SHOWELEVATIONPROMPT
-        | extra,
-    )?;
+    engine.SetOperationFlags(flags)?;
     plan(&engine)?;
     engine.PerformOperations()
   }
@@ -122,6 +125,13 @@ pub fn perform(job: &Job) -> Result<()> {
       Job::Recycle(paths) => {
         let items = Ids::of(paths)?.items()?;
         with_engine(FILEOPERATION_FLAGS(0), |e| e.DeleteItems(&items))
+      }
+      Job::Erase(paths) => {
+        let items = Ids::of(paths)?.items()?;
+        // The user was asked already. Windows still shows its progress, and
+        // what is in the way: a file in use, or one for administrators.
+        let flags = FOF_NOCONFIRMATION | FOFX_SHOWELEVATIONPROMPT;
+        run(flags, |e| e.DeleteItems(&items))
       }
       Job::Rename { path, name } => {
         let (it, name) = (item(path)?, wide(Path::new(name)));

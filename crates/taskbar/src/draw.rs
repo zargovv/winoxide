@@ -1208,7 +1208,7 @@ impl Render for View {
       visible.push(at.dilate(px(16.)));
     }
     if p.there > 0.5 {
-      for (preview, at) in self.previews(&p, &t, window, cx) {
+      if let Some((preview, at)) = self.previews(&p, &t, window, cx) {
         parts.push(preview);
         visible.push(at.dilate(px(16.)));
       }

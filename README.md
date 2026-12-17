@@ -35,9 +35,11 @@ searches, `Ctrl+1`…`4` change the page, the menu key or `Shift+F10` opens the
 menu, `Esc` backs out.
 
 **Explorer keys:** as in Windows: `Enter`, `F2`, `Delete`, `F5`, `Ctrl+C/X/V`,
+`Shift+Delete` (deletes for good, after asking),
 `Ctrl+A`, `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+L`, `Alt+←/→/↑`. Typing jumps to a
 name; `Ctrl+H` shows hidden files. Tabs: `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`,
 `Ctrl+1`…`9`, and `Ctrl+Shift+T` brings back the last one closed.
+A click on the tab that is shown scrolls to the top.
 
 **Tray:** either click on the icon opens the menu. An app that is open comes
 forward instead of starting twice. Beside it is what can be set from here, such as

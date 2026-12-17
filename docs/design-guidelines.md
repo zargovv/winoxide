@@ -113,8 +113,19 @@ leads somewhere by itself.
   takes it back. A selected row carries from everywhere.
 - Tabs share the bar down to 116 px, then it scrolls (wheel); the one shown
   is always in view, and `+` never leaves.
-- Delete means the Recycle Bin. There is no permanent delete.
+- Delete means the Recycle Bin. With Shift it is for good, and asks first.
+- A click on the tab that is shown goes back to the top of its folder.
 - What we don't do yet is one click away in Windows Explorer.
+
+## Questions
+
+Only for what can't be taken back; all else is simply done, and can be undone.
+
+- It is in the window it is about, and that window waits. The title bar works on.
+- The title says what happens to what. The yes is called what it does.
+- Enter is the yes, as it was asked for on purpose; a key still held down from
+  before is no answer. Esc, or a press beside it, is a no.
+- The answer is about what was named, whatever is selected by then.
 
 ## Menus
 

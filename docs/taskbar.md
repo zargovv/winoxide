@@ -285,16 +285,18 @@ has "Windows' taskbar for a moment" under Taskbar.
 
 **Resting on an app shows** *its name* (default) or *its windows, live*: a card for
 each, above the icon (`peek.rs`). A click brings a window forward, a middle click
-or the card's button closes it. The panel stays while the pointer is on it; on the
-next icon, that one's comes out as this one goes. Many windows shrink to fit the
+or the card's button closes it. The panel stays while the pointer is on it. There is
+one: on the next icon it goes there and takes that app's size, as the names do, and
+what was on it gives way to what comes. Many windows shrink to fit the
 screen, down to half; beyond that, a click on the icon has the list.
 
 **The pictures** are DWM thumbnails (`DwmRegisterThumbnail`), documented. Windows
 draws them, live, into a small window of ours over the card (`live.rs`); we never
 get the pixels, so there is nothing to keep in a folder, and no need to: Windows has
 the picture at once. It belongs to the bar's window, so it is always right above it,
-lets the pointer through, and has round corners from Windows 11 on. It can't move by
-parts of a pixel, so it doesn't: it fades in while the panel opens. The sign of a
+lets the pointer through, and has round corners from Windows 11 on. It can't grow
+with the panel, so it fades in while that opens. From icon to icon it goes along, on
+whole pixels, and is cut off where the panel ends (`cut`). The sign of a
 window is only drawn where Windows has no picture, not while one is coming. A hidden
 desktop doesn't draw pictures, so this is to be seen on a real one, minimized
 windows above all. Until then the name stays the default.
@@ -348,3 +350,5 @@ Wanted, in no fixed order. Nothing of it is built.
 - **Our own panels** for Start, the volume and notifications, in place of asking
   Windows for its. Winoxide itself then lives in Start.
 - **More widgets**, such as the weather.
+- **Our own windows in place of Windows' popups**: Explorer's Properties first.
+  `look::question` is the start of it.

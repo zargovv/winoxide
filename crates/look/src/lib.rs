@@ -1,5 +1,6 @@
 //! What Winoxide's apps share on screen.
 
+mod ask;
 mod button;
 mod menu;
 mod rows;
@@ -9,6 +10,7 @@ use std::sync::Arc;
 
 use gpui::RenderImage;
 
+pub use ask::{AskHost, Asked, Question, Reply, question};
 pub use button::{Face, Tone, button};
 pub use menu::{Contents, Mark, MenuHost, MenuItem, Menus, Pressed, choose, menus, shadow};
 pub use rows::{Wave, marker, row_fill, uncover};

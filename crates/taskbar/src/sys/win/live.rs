@@ -3,11 +3,11 @@
 //! The documented way: a window of ours is the frame, and Windows' compositor
 //! draws the other one into it. We never get the picture itself.
 
-use gpui::Bounds;
+use gpui::{Bounds, point};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-  DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
-  DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+  DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
+  DWM_TNP_VISIBLE, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
   DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL, DwmQueryThumbnailSourceSize,
   DwmRegisterThumbnail, DwmSetWindowAttribute, DwmUnregisterThumbnail,
   DwmUpdateThumbnailProperties,
@@ -24,8 +24,9 @@ use windows::core::w;
 pub struct Live {
   frame: HWND,
   picture: isize,
-  /// Where it is, and how much of it is seen: none, it is hidden.
-  now: Option<(Bounds<i32>, u8)>,
+  /// Where it is, which part of the window that is, and how much of it is
+  /// seen: none, it is hidden.
+  now: Option<(Bounds<i32>, Bounds<i32>, u8)>,
 }
 
 impl Live {
@@ -90,22 +91,38 @@ impl Live {
     (size.cx > 0 && size.cy > 48).then_some(size.cx as f32 / size.cy as f32)
   }
 
-  /// Puts it there on the screen, in physical pixels; `seen` is from 0 to 1.
-  pub fn place(&mut self, at: Bounds<f32>, seen: f32) {
+  /// Puts it there on the screen, in physical pixels. `part` is what of the
+  /// window is shown there, all of it being 1 wide and 1 tall, and `seen` is
+  /// from 0 to 1.
+  pub fn place(&mut self, at: Bounds<f32>, part: Bounds<f32>, seen: f32) {
+    // SAFETY: a query about a picture that is ours.
+    let all = unsafe { DwmQueryThumbnailSourceSize(self.picture) }.unwrap_or_default();
     let seen = if self.shape().is_some() { seen } else { 0.0 };
+    let x = |v: f32| (v * all.cx as f32).round() as i32;
+    let y = |v: f32| (v * all.cy as f32).round() as i32;
+    let part = Bounds::from_corners(
+      point(x(part.left()), y(part.top())),
+      point(x(part.right()), y(part.bottom())),
+    );
     let seen = (seen.clamp(0.0, 1.0) * 255.0).round() as u8;
     let at = at.map(|v| v.round() as i32);
-    if self.now == Some((at, seen)) {
+    if self.now == Some((at, part, seen)) {
       return;
     }
-    let was = self.now.replace((at, seen));
+    let was = self.now.replace((at, part, seen));
     let properties = DWM_THUMBNAIL_PROPERTIES {
-      dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY | DWM_TNP_VISIBLE,
+      dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE,
       rcDestination: RECT {
         left: 0,
         top: 0,
         right: at.size.width,
         bottom: at.size.height,
+      },
+      rcSource: RECT {
+        left: part.left(),
+        top: part.top(),
+        right: part.right(),
+        bottom: part.bottom(),
       },
       opacity: seen,
       fVisible: true.into(),
@@ -119,7 +136,7 @@ impl Live {
       let _ = if seen == 0 {
         let keep = quiet | SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW;
         SetWindowPos(self.frame, None, 0, 0, 0, 0, keep)
-      } else if was.is_some_and(|(there, lit)| there == at && lit > 0) {
+      } else if was.is_some_and(|(there, _, lit)| there == at && lit > 0) {
         Ok(())
       } else {
         SetWindowPos(

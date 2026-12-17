@@ -3,6 +3,7 @@
 mod app;
 mod chrome;
 mod drag;
+mod erase;
 mod list;
 mod menu;
 mod pictures;

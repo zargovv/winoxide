@@ -18,6 +18,8 @@ pub enum Job {
     to: PathBuf,
   },
   Recycle(Vec<PathBuf>),
+  /// Deletes for good, without asking: that was done.
+  Erase(Vec<PathBuf>),
   Rename {
     path: PathBuf,
     name: OsString,
@@ -89,6 +91,7 @@ impl Job {
       Job::Copy { paths, to } => ("copy", refs(Some(to), paths)),
       Job::Move { paths, to } => ("move", refs(Some(to), paths)),
       Job::Recycle(paths) => ("recycle", refs(None, paths)),
+      Job::Erase(paths) => ("erase", refs(None, paths)),
       Job::Rename { path, name } => ("rename", vec![path.as_os_str(), name]),
       Job::NewFolder { within, name } => ("folder", vec![within.as_os_str(), name]),
       Job::Open(path) => ("open", vec![path.as_os_str()]),
@@ -162,6 +165,7 @@ impl Job {
       }
       "drag" => Job::Drag(parts.map(PathBuf::from).collect()),
       "recycle" => Job::Recycle(parts.map(PathBuf::from).collect()),
+      "erase" => Job::Erase(parts.map(PathBuf::from).collect()),
       kind @ ("keep" | "cut") => Job::Keep {
         paths: parts.map(PathBuf::from).collect(),
         cut: kind == "cut",
@@ -300,6 +304,7 @@ mod tests {
         to: to.clone(),
       },
       Job::Recycle(paths.clone()),
+      Job::Erase(paths.clone()),
       Job::Rename {
         path: to.clone(),
         name: "x".into(),

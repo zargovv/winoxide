@@ -509,6 +509,7 @@ impl MenuHost for Explorer {
       Do::Copy => self.keep(false, cx),
       Do::Paste => self.paste(cx),
       Do::Rename => self.rename(window, cx),
+      Do::Delete if window.modifiers().shift => self.ask_erase(cx),
       Do::Delete => self.recycle(cx),
       Do::Pins(edit) => {
         // Moving is seldom done with one step.

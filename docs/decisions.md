@@ -154,12 +154,17 @@ still hold us.
 40. **Hover is tested by use, in lithe**, not app by app: what people do with a
     pointer, each as a test in a window without a screen. All windows of
     Winoxide get their hover from there.
-41. **A preview's picture only fades.** Windows draws it and places it on whole
-    pixels; moving it along with its panel would judder. The panel, the titles and
-    the buttons are ours and move as all else.
+41. **A preview's picture fades while its panel opens.** Windows draws it, on whole
+    pixels, so it can't grow along. From icon to icon it does go along with the
+    panel: standing still while that leaves would be worse than a pixel's step.
 42. **Controls of what plays come from Windows' media sessions**, not from the
     buttons programs add to the taskbar's previews: those go an undocumented way
     that can only be taken over as a whole ([taskbar.md](taskbar.md)).
 43. **Too many apps scroll**, instead of drawing closer together: an icon keeps its
     size and its place to click. Start stays outside of it.
 44. **A widget says itself whether it is there**; the bar only gives it a place.
+45. **There is one preview panel, and it travels.** It had been one per app, the next
+    growing as the last one shrank: two things moving for one wish.
+46. **Deleting for good is asked by us**, in the window, and done by Windows' engine
+    without asking again. Windows still says what is in the way. What is too large
+    for the Recycle Bin is still asked about by Windows.

@@ -3,8 +3,10 @@
 //! The panel, the titles and the buttons are the bar's. Each picture is a
 //! window of its own that Windows draws the other window into, live
 //! ([`crate::sys::Live`]): we never get to see what is in it. It lies over its
-//! card, lets the pointer through, and only fades: it can't be moved by parts
-//! of a pixel as everything else here, so it isn't moved.
+//! card and lets the pointer through.
+//!
+//! There is one panel. On the next icon it goes there and takes that app's
+//! size, as the names do, and what was on it gives way to what comes.
 
 use std::time::Duration;
 
@@ -29,7 +31,7 @@ use crate::sys::{self, Live};
 /// How long the pointer rests on an icon, on the next one while there is a
 /// panel already, and how long that stays without it.
 const REST: Duration = Duration::from_millis(400);
-const NEXT: Duration = Duration::from_millis(90);
+const NEXT: Duration = Duration::from_millis(60);
 const STAYS: Duration = Duration::from_millis(220);
 /// A picture is so tall, or so wide at most.
 const TALL: f32 = 120.0;
@@ -45,6 +47,14 @@ const BETWEEN: f32 = 2.0;
 /// where there are no cards.
 const PLAYS: f32 = 264.0;
 const LINE: f32 = 24.0;
+/// The springs of the panel's place, and of the button it is over.
+const PLACE: [Key; 4] = [
+  Key::new("peek.x"),
+  Key::new("peek.y"),
+  Key::new("peek.w"),
+  Key::new("peek.h"),
+];
+const OVER: Key = Key::new("peek.over");
 /// Smaller than this, nothing can be told apart.
 const SMALLEST: f32 = 0.5;
 
@@ -145,22 +155,40 @@ pub fn lay(shapes: &[f32], plays: bool, most: f32) -> Option<Laid> {
   })
 }
 
-/// The panel of one app, open or on its way out.
-pub struct Peek {
+/// What of a picture at `at` is inside `clip`: where that is, and which part
+/// of the picture, all of it being 1 wide and 1 tall. None if nothing is.
+fn cut(at: Bounds<f32>, clip: Bounds<f32>) -> Option<(Bounds<f32>, Bounds<f32>)> {
+  let inside = at.intersect(&clip);
+  let (w, h) = (at.size.width, at.size.height);
+  if inside.size.width < 1.0 || inside.size.height < 1.0 || w < 1.0 || h < 1.0 {
+    return None;
+  }
+  let from = inside.origin - at.origin;
+  let part = Bounds::new(
+    point(from.x / w, from.y / h),
+    size(inside.size.width / w, inside.size.height / h),
+  );
+  Some((inside, part))
+}
+
+/// What the panel shows of one app, now or on its way out.
+struct Peek {
   app: String,
-  open: bool,
   windows: Vec<(isize, SharedString)>,
   /// What it plays, and the app or its window in words.
   plays: Option<Playing>,
   name: SharedString,
-  /// Where it is, open.
-  full: Bounds<Pixels>,
 }
 
-/// All of the bar's previews.
+/// The bar's previews.
 #[derive(Default)]
 pub struct Peeks {
+  /// What is on the panel: the last is the app it is about, the others give
+  /// way to that.
   all: Vec<Peek>,
+  open: bool,
+  /// Where the panel is, or goes to. None while there is none.
+  full: Option<Bounds<Pixels>>,
   /// What is to be open soon, and what waits for it.
   soon: Option<(Option<String>, gpui::Task<()>)>,
   /// This app's icon was just pressed: it stays shut until the pointer was
@@ -174,8 +202,8 @@ pub struct Peeks {
 impl Peeks {
   #[must_use]
   pub fn open(&self) -> Option<&str> {
-    let open = self.all.iter().find(|p| p.open);
-    open.map(|p| p.app.as_str())
+    let last = self.all.last().filter(|_| self.open);
+    last.map(|p| p.app.as_str())
   }
 
   /// Shuts it, and keeps it shut while the pointer stays.
@@ -183,9 +211,7 @@ impl Peeks {
     self.soon = None;
     self.fixed = None;
     self.done = app.or(self.open()).map(Into::into);
-    for p in &mut self.all {
-      p.open = false;
-    }
+    self.open = false;
   }
 
   /// All of it at once: the bar itself is going.
@@ -210,9 +236,11 @@ impl View {
     }
     let pointer = window.mouse_position();
     // On the panel, or between it and the bar.
-    let mut open = self.peeks.all.iter().filter(|p| p.open);
-    if let Some(p) = open.find(|p| p.full.dilate(px(PAD + GAP)).contains(&pointer)) {
-      return Some(p.app.clone());
+    let full = self.peeks.full.map(|b| b.dilate(px(PAD + GAP)));
+    if let Some(open) = self.peeks.open()
+      && full.is_some_and(|b| b.contains(&pointer))
+    {
+      return Some(open.to_string());
     }
     let hovered = self.ptr.hovered.as_ref()?;
     let app = hovered.strip_prefix("app:")?;
@@ -265,72 +293,95 @@ impl View {
   }
 
   fn turn_to(&mut self, app: Option<String>) {
-    for p in &mut self.peeks.all {
-      p.open = Some(&p.app) == app.as_ref();
-    }
+    self.peeks.open = app.is_some();
     let Some(app) = app else { return };
-    if !self.peeks.all.iter().any(|p| p.app == app) {
-      self.peeks.all.push(Peek {
+    // One that was just left comes back from where it is.
+    let all = &mut self.peeks.all;
+    let peek = match all.iter().position(|p| p.app == app) {
+      Some(at) => all.remove(at),
+      None => Peek {
         app,
-        open: true,
         windows: Vec::new(),
         plays: None,
         name: SharedString::default(),
-        full: Bounds::default(),
-      });
-    }
+      },
+    };
+    all.push(peek);
   }
 
-  /// The previews, and where they are.
+  /// Takes over what an app has now. False if that is nothing to show: then
+  /// what is seen stays as it is, and goes.
+  fn look_at(&self, peek: &mut Peek, cx: &Context<Self>) -> bool {
+    let mut shown = self.shown.iter().filter(|s| !s.gone);
+    let Some(entry) = shown.find(|s| s.entry.app == peek.app) else {
+      return false;
+    };
+    let (entry, state) = (&entry.entry, self.state.read(cx));
+    let plays = state.playing_in(entry);
+    let live = state.peek || self.peeks.fixed.is_some();
+    let here = if live { entry.here.as_slice() } else { &[] };
+    if here.is_empty() && plays.is_none() {
+      return false;
+    }
+    let title = |id: &isize| {
+      let w = state.seen.windows.iter().find(|w| w.id == *id)?;
+      Some((*id, w.title.clone().into()))
+    };
+    peek.windows = here.iter().filter_map(title).collect();
+    peek.plays = plays;
+    peek.name = self.name(entry, cx);
+    true
+  }
+
+  /// What is where on an app's panel. None if its windows are too many: a
+  /// click on the icon has the list.
+  fn lay_out(&mut self, peek: &Peek, window: &Window) -> Option<Laid> {
+    let owner = desktop::window_id(window);
+    let shapes = peek.windows.iter().map(|(id, _)| {
+      let lives = &mut self.peeks.lives;
+      let live = lives.entry(*id).or_insert_with(|| Live::of(*id, owner?));
+      let shape = live.as_ref().and_then(Live::shape);
+      shape.unwrap_or(1.6).clamp(0.4, 4.0)
+    });
+    let shapes: Vec<f32> = shapes.collect();
+    let screen = f32::from(window.viewport_size().width);
+    lay(&shapes, peek.plays.is_some(), screen - MARGIN * 2.0)
+  }
+
+  /// The panel with the previews, and where it is.
   pub(crate) fn previews(
     &mut self,
     p: &Plan,
     t: &Theme,
     window: &Window,
     cx: &mut Context<Self>,
-  ) -> Vec<(AnyElement, Bounds<Pixels>)> {
+  ) -> Option<(AnyElement, Bounds<Pixels>)> {
     self.follow_pointer(window, cx);
     let mut peeks = std::mem::take(&mut self.peeks.all);
-    let mut made = Vec::new();
-    peeks.retain_mut(|peek| {
-      let drawn = self.preview(peek, p, t, window, cx);
-      let there = drawn.is_some();
-      made.extend(drawn);
-      there
-    });
+    let drawn = self.panel_of(&mut peeks, p, t, window, cx);
+    if drawn.is_none() {
+      for peek in peeks.drain(..) {
+        self.m.forget(Key::new("peek:").join(&peek.app));
+      }
+      self.m.forget("peek");
+      (self.peeks.open, self.peeks.full) = (false, None);
+    }
     let kept = |id: &isize| peeks.iter().any(|p| p.windows.iter().any(|(w, _)| w == id));
     self.peeks.lives.retain(|id, _| kept(id));
     self.peeks.all = peeks;
-    made
+    drawn
   }
 
-  /// Where the panel and its cards are. None, and it shuts, if they are too
-  /// many: a click on the icon has the list.
-  fn lay_out(
-    &mut self,
-    peek: &mut Peek,
+  /// Where the panel is to be for something `large` over a button.
+  fn over(
+    &self,
     button: Bounds<Pixels>,
+    large: gpui::Size<Pixels>,
     p: &Plan,
     window: &Window,
-  ) -> Option<Laid> {
-    let owner = desktop::window_id(window);
-    let shapes: Vec<f32> = peek
-      .windows
-      .iter()
-      .map(|(id, _)| {
-        let lives = &mut self.peeks.lives;
-        let live = lives.entry(*id).or_insert_with(|| Live::of(*id, owner?));
-        let shape = live.as_ref().and_then(Live::shape);
-        shape.unwrap_or(1.6).clamp(0.4, 4.0)
-      })
-      .collect();
+  ) -> Bounds<Pixels> {
     let scale = self.monitor.scale;
     let screen = f32::from(window.viewport_size().width);
-    let Some(laid) = lay(&shapes, peek.plays.is_some(), screen - MARGIN * 2.0) else {
-      peek.open = false;
-      return None;
-    };
-    let large = laid.size;
     let x = f32::from(button.center().x - large.width / 2.0);
     let most = screen - f32::from(large.width) - MARGIN;
     let top = f32::from(p.main.top()) - GAP * 2.0 - f32::from(large.height);
@@ -338,61 +389,67 @@ impl View {
       px(whole(x.min(most).max(MARGIN), scale)),
       px(whole(top, scale)),
     );
-    if peek.open {
-      peek.full = Bounds::new(origin, large);
-    }
-    Some(laid)
+    Bounds::new(origin, large)
   }
 
-  #[expect(clippy::too_many_lines, reason = "one panel, built in order")]
-  fn preview(
+  #[expect(clippy::many_single_char_names, reason = "places and colors")]
+  fn panel_of(
     &mut self,
-    peek: &mut Peek,
+    peeks: &mut Vec<Peek>,
     p: &Plan,
     t: &Theme,
     window: &Window,
     cx: &mut Context<Self>,
   ) -> Option<(AnyElement, Bounds<Pixels>)> {
-    let mut shown = self.shown.iter().filter(|s| !s.gone);
-    let here = shown.find(|s| s.entry.app == peek.app);
-    let entry = here.map(|s| s.entry.clone());
-    let state = self.state.read(cx);
-    let plays = entry.as_ref().and_then(|e| state.playing_in(e));
-    let mut here = entry.as_ref().map(|e| e.here.clone()).unwrap_or_default();
-    if !state.peek && self.peeks.fixed.is_none() {
-      here.clear();
-    }
-    if here.is_empty() && plays.is_none() {
-      // Its last window was closed: what is seen goes.
-      peek.open = false;
-    } else if peek.open || peek.windows.is_empty() && peek.plays.is_none() {
-      let seen = &state.seen.windows;
-      let title = |id: &isize| {
-        let w = seen.iter().find(|w| w.id == *id)?;
-        Some((*id, w.title.clone().into()))
-      };
-      peek.windows = here.iter().filter_map(title).collect();
-      peek.plays = plays;
-      if let Some(entry) = &entry {
-        peek.name = self.name(entry, cx);
+    let peek = peeks.last_mut()?;
+    let some = self.look_at(peek, cx);
+    // Its last window was closed: what is seen goes.
+    self.peeks.open &= some;
+    let laid = self.lay_out(peek, window);
+    self.peeks.open &= laid.is_some();
+    let open = self.peeks.open;
+    let button = self.anchors.get(&format!("app:{}", peek.app))?;
+    if let Some(laid) = laid.filter(|_| open) {
+      let full = self.over(button, laid.size, p, window);
+      // It comes out where it belongs, and goes on from there.
+      if self.peeks.full.replace(full).is_none() {
+        let [x, y, w, h] = PLACE;
+        self.m.set(x, f32::from(full.left()));
+        self.m.set(y, f32::from(full.top()));
+        self.m.set(w, f32::from(full.size.width));
+        self.m.set(h, f32::from(full.size.height));
+        self.m.set(OVER, f32::from(button.center().x));
+        self.m.set(Key::new("peek:").join(&peek.app), 1.0);
       }
     }
-    let key = Key::new("peek:").join(&peek.app);
-    let spring = if peek.open {
+    let full = self.peeks.full?;
+    let spring = if open {
       SpringCfg::DEFAULT
     } else {
       SpringCfg::SNAPPY
     };
-    let there = self.m.spring_from(key, 0.0, on(peek.open), spring);
-    if there < 0.005 && !peek.open {
-      self.m.forget(key);
+    let there = self.m.spring_from("peek", 0.0, on(open), spring);
+    if there < 0.005 && !open {
       return None;
     }
-    let button = self.anchors.get(&format!("app:{}", peek.app))?;
-    let laid = self.lay_out(peek, button, p, window)?;
-    let scale = self.monitor.scale;
-    let full = peek.full;
-    let now = Emerge::of(full, button).now(there);
+    let to = [
+      full.left(),
+      full.top(),
+      full.size.width,
+      full.size.height,
+      button.center().x,
+    ];
+    let [x, y, w, h] = PLACE;
+    let mut at = [0.0; 5];
+    for ((at, key), to) in at.iter_mut().zip([x, y, w, h, OVER]).zip(to) {
+      *at = self.m.px(key, f32::from(to), SpringCfg::DEFAULT);
+    }
+    let [x, y, w, h, over] = at;
+    let is = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+    // It goes back into the button it is over, also halfway to the next.
+    let mut button = button;
+    button.origin.x += px(over) - button.center().x;
+    let now = Emerge::of(is, button).now(there);
     let seen = Emerge::seen(there);
     let piece = Piece {
       at: now,
@@ -403,36 +460,96 @@ impl View {
       edge: t.edge,
       shadow: look::shadow(t.shadow, 0.6),
     };
+    let count = peeks.len();
+    let mut at = 0;
+    let mut inside = Vec::new();
+    peeks.retain(|peek| {
+      at += 1;
+      let last = at == count;
+      let key = Key::new("peek:").join(&peek.app);
+      let here = self.m.spring_from(key, 0.0, on(last), SpringCfg::CONTENT);
+      if here < 0.01 && !last {
+        self.m.forget(key);
+        return false;
+      }
+      if last {
+        // What gives way takes no clicks any more.
+        let cover = div().absolute().inset_0();
+        inside.push(if open { cover.occlude() } else { cover }.into_any_element());
+      }
+      inside.extend(self.sheet(peek, is, (there, here.clamp(0.0, 1.0)), t, window, cx));
+      true
+    });
+    // What doesn't fit yet is cut off at the edge.
+    let clip = div()
+      .absolute()
+      .left(px(x.floor()))
+      .top(px(y.floor()))
+      .w(px((x + w).ceil() - x.floor()))
+      .h(px((y + h).ceil() - y.floor()))
+      .overflow_hidden()
+      .children(inside);
+    let (zoom, about) = zoom(is, now);
+    let content = layer(div().absolute().inset_0().child(clip))
+      .scale(zoom)
+      .origin(about)
+      .opacity(seen);
+    let body = layer(div().absolute().inset_0().child(piece.paint())).opacity(seen);
+    let el = div().absolute().inset_0().child(body).child(content);
+    Some((el.into_any_element(), is))
+  }
+
+  /// What one app has on the panel, which `is` there now: in its middle and
+  /// on its lower edge. `there` is how far the panel is open, `here` how much
+  /// it is about this app.
+  fn sheet(
+    &mut self,
+    peek: &Peek,
+    is: Bounds<Pixels>,
+    (there, here): (f32, f32),
+    t: &Theme,
+    window: &Window,
+    cx: &mut Context<Self>,
+  ) -> Option<AnyElement> {
+    let laid = self.lay_out(peek, window)?;
+    let (scale, open) = (self.monitor.scale, self.peeks.open);
+    let key = Key::new("peek:").join(&peek.app);
+    let origin = point(
+      is.center().x - laid.size.width / 2.0,
+      is.bottom() - laid.size.height,
+    );
+    // From the clip's corner.
+    let corner = is.origin.map(|v| px(f32::from(v).floor()));
+    let on_it = |b: Bounds<Pixels>| (origin - corner + b.origin).map(f32::from);
+    // Beside others it is there at once: they only give way to it.
+    let from = on(self.peeks.full.is_some() && there > 0.5);
     let mut inside = Vec::new();
     for (i, (card, (id, title))) in laid.cards.iter().zip(&peek.windows).enumerate() {
-      let wait = 0.025 * i.min(6) as f32 * on(peek.open);
+      let wait = 0.025 * i.min(6) as f32 * on(open);
+      let one = key.number(*id as u64);
       let came = self
         .m
-        .delayed_from(
-          key.number(*id as u64),
-          0.0,
-          on(peek.open),
-          SpringCfg::SNAPPY,
-          wait,
-        )
+        .delayed_from(one, from, on(open), SpringCfg::SNAPPY, wait)
         .clamp(0.0, 1.0);
       let live = self.peeks.lives.get(id).and_then(Option::as_ref);
       let bare = live.and_then(Live::shape).is_none();
       let el = self.card(*id, title, (*card, bare), &peek.app, t, cx);
-      let at = full.origin + card.at.origin;
-      let el = placed(f32::from(at.x), f32::from(at.y), scale, el);
+      let at = on_it(card.at);
+      let el = placed(at.x, at.y, scale, el);
       let el = layer(div().absolute().inset_0().child(el)).opacity(came);
       inside.push(el.offset(0.0, (1.0 - came) * 6.0).into_any_element());
-      // It can't go along with the rest, so it comes once most of the panel is
-      // there. Until then its place is empty, not filled with something else.
-      let lit = smooth(0.4, 0.85, there.min(1.0)) * came;
-      let place = Bounds::new(full.origin + card.picture.origin, card.picture.size);
-      let place = self.physical(place);
+      // It doesn't grow with the panel as that opens, so it comes once most of
+      // it is there. Until then its place is empty.
+      let lit = smooth(0.4, 0.85, there.min(1.0)) * came * smooth(0.15, 0.9, here);
+      let place = self.physical(Bounds::new(origin + card.picture.origin, card.picture.size));
+      let clip = self.physical(is);
       if let Some(Some(live)) = self.peeks.lives.get_mut(id) {
-        live.place(place, lit);
+        match cut(place, clip) {
+          Some((place, part)) => live.place(place, part, lit),
+          None => live.place(place, Bounds::default(), 0.0),
+        }
       }
     }
-    let on_it = |b: Bounds<Pixels>| (full.origin + b.origin).map(f32::from);
     if let Some(name) = laid.name {
       let words = div()
         .w(name.size.width)
@@ -454,26 +571,13 @@ impl View {
         inside.push(placed(at.x, at.y, scale, el));
       }
     }
-    let (zoom, about) = zoom(full, now);
-    let content = layer(div().absolute().inset_0().children(inside))
-      .scale(zoom)
-      .origin(about)
-      .opacity(seen);
-    let body = layer(div().absolute().inset_0().child(piece.paint())).opacity(seen);
-    let cover = div()
-      .absolute()
-      .left(full.left())
-      .top(full.top())
-      .w(full.size.width)
-      .h(full.size.height);
-    let cover = if peek.open { cover.occlude() } else { cover };
-    let el = div()
-      .absolute()
-      .inset_0()
-      .child(body)
-      .child(cover)
-      .child(content);
-    Some((el.into_any_element(), full))
+    let blur = if self.m.reduced() {
+      0.0
+    } else {
+      (1.0 - here) * 4.0
+    };
+    let el = layer(div().absolute().inset_0().children(inside));
+    Some(el.opacity(here).blur(blur).into_any_element())
   }
 
   /// A window's card without its picture: its title, a button to close it,
@@ -604,6 +708,19 @@ mod tests {
       last = card.at.right();
     }
     assert!((panel.width - last - px(AROUND)).abs() < px(0.01));
+  }
+
+  #[test]
+  fn a_picture_is_cut_at_the_panels_edge_and_keeps_its_scale() {
+    let at = Bounds::new(point(100.0, 50.0), size(200.0, 100.0));
+    let all = Bounds::new(point(0.0, 0.0), size(1000.0, 1000.0));
+    let whole = Bounds::new(point(0.0, 0.0), size(1.0, 1.0));
+    assert_eq!(cut(at, all), Some((at, whole)));
+    let half = Bounds::new(point(200.0, 0.0), size(1000.0, 1000.0));
+    let (place, part) = cut(at, half).expect("half of it is inside");
+    assert_eq!(place.left().total_cmp(&200.0), std::cmp::Ordering::Equal);
+    assert_eq!(part, Bounds::new(point(0.5, 0.0), size(0.5, 1.0)));
+    assert!(cut(at, Bounds::new(point(400.0, 0.0), size(9.0, 9.0))).is_none());
   }
 
   #[test]
