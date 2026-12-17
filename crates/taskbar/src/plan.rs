@@ -14,8 +14,12 @@ pub const STEP: f32 = 44.0;
 pub const RADIUS: f32 = 14.0;
 /// Between the apps and the tray when they are one.
 const BETWEEN: f32 = 17.0;
-/// What is left when the bar is tucked away.
+/// What is left of the apps when the bar is tucked away, and how wide that is
+/// for the pieces beside them.
 const HANDLE: (f32, f32) = (132.0, 4.0);
+const SMALL_HANDLE: f32 = 56.0;
+/// The apps take no more of the screen than this, however many there are.
+const MOST: f32 = 0.5;
 /// How far from the edge the pointer calls a tucked bar.
 pub const REACH: f32 = 6.0;
 
@@ -26,7 +30,7 @@ pub struct Shape {
   pub apart: f32,
   /// Down on the screen's edge, over the whole width.
   pub stretched: f32,
-  /// Only a handle is left.
+  /// Only a handle is left of each piece.
   pub tucked: f32,
 }
 
@@ -41,6 +45,12 @@ pub struct Plan {
   pub own: f32,
   /// How much there is of the line between the two.
   pub line: f32,
+  /// The piece with the widgets, in the other corner, and how much there is
+  /// of its ground.
+  pub widget: Bounds<Pixels>,
+  pub beside: f32,
+  /// Where the pieces start when they aren't tucked.
+  pub top: f32,
   /// Where the first button starts.
   pub apps: f32,
   /// Where the tray's content starts.
@@ -67,22 +77,42 @@ fn settled(stretched: f32) -> (f32, f32) {
   )
 }
 
-/// `apps` and `status` are how wide the two contents are.
+/// How wide the contents are.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wide {
+  pub apps: f32,
+  pub status: f32,
+  /// 0 if there are no widgets.
+  pub widgets: f32,
+}
+
+impl Wide {
+  /// How much there is of the widgets' piece, and what it takes from the
+  /// screen's side.
+  fn beside(self) -> (f32, f32) {
+    let there = smooth(0.0, 60.0, self.widgets);
+    (there, (self.widgets + PAD * 2.0 + MARGIN) * there)
+  }
+}
+
 #[must_use]
-pub fn plan(screen: (f32, f32), apps: f32, status: f32, shape: Shape) -> Plan {
+pub fn plan(screen: (f32, f32), wide: Wide, shape: Shape) -> Plan {
   let (w, h) = screen;
+  let Wide { apps, status, .. } = wide;
+  let (beside, taken) = wide.beside();
+  let first = MARGIN + taken;
   let (down, flow) = settled(shape.stretched);
   let tucked = shape.tucked.clamp(0.0, 1.0);
   let (apps_w, status_w) = (apps + PAD * 2.0, status + PAD * 2.0);
 
   // One piece, in the middle.
   let whole = apps + BETWEEN + status + PAD * 2.0;
-  let one = ((w - whole) / 2.0).max(MARGIN);
+  let one = ((w - whole) / 2.0).max(first);
   // Two: the apps in the middle, unless the tray needs that place.
   let corner = w - MARGIN - status_w;
   let alone = ((w - apps_w) / 2.0)
     .min(corner - MARGIN - apps_w)
-    .max(MARGIN);
+    .max(first);
   // On the stretched bar all is where it is when they are two: then nothing
   // on it moves while the ground does.
   let placed = shape.apart + (1.0 - shape.apart) * flow;
@@ -94,7 +124,7 @@ pub fn plan(screen: (f32, f32), apps: f32, status: f32, shape: Shape) -> Plan {
   } else {
     left + apps_w
   };
-  let (first, tray_right) = (left + PAD, tray_left + status_w);
+  let (start, tray_right) = (left + PAD, tray_left + status_w);
 
   // The piece keeps its corners. They go off the screen, the lower ones as it
   // settles, the others as it reaches the sides.
@@ -104,27 +134,35 @@ pub fn plan(screen: (f32, f32), apps: f32, status: f32, shape: Shape) -> Plan {
   let bottom = h + lerp(-MARGIN, RADIUS, down);
   // The ground flows over the tray's. Once it is past that, it is no longer
   // needed.
-  let under = ((right - tray_right) / (MARGIN + RADIUS)).clamp(0.0, 1.0);
+  let under = |past: f32| (past / (MARGIN + RADIUS)).clamp(0.0, 1.0);
 
-  // Tucked, the piece is a handle at the edge, and the tray goes with it.
+  // Tucked, each piece is a handle at the edge, in the middle of where it
+  // was. The apps' is always in the screen's.
   let (hw, hh) = HANDLE;
-  let main = piece(
-    lerp(left, (w - hw) / 2.0, tucked),
-    lerp(right, f32::midpoint(w, hw), tucked),
-    lerp(top, h - hh, tucked),
-    lerp(bottom, h, tucked),
-  );
-  let sunk = (HEIGHT + MARGIN) * tucked;
+  let tuck = |left: f32, right: f32, middle: f32, wide: f32| {
+    piece(
+      lerp(left, middle - wide / 2.0, tucked),
+      lerp(right, middle + wide / 2.0, tucked),
+      lerp(top, h - hh, tucked),
+      lerp(bottom, h, tucked),
+    )
+  };
+  let (aside, aside_right) = (MARGIN, MARGIN + wide.widgets + PAD * 2.0);
+  let middle = f32::midpoint;
+  let small = SMALL_HANDLE;
   Plan {
-    main,
-    tray: piece(tray_left, tray_right, top + sunk, bottom + sunk),
-    own: (1.0 - joined) * (1.0 - under),
+    main: tuck(left, right, w / 2.0, hw),
+    tray: tuck(tray_left, tray_right, middle(tray_left, tray_right), small),
+    own: (1.0 - joined) * (1.0 - under(right - tray_right)),
+    widget: tuck(aside, aside_right, middle(aside, aside_right), small),
+    beside: beside * (1.0 - under(aside - left)),
+    top,
     radius: lerp(RADIUS, hh / 2.0, tucked),
     line: joined * (1.0 - flow),
-    apps: first,
+    apps: start,
     status: tray_left + PAD,
     there: (1.0 - tucked * 2.5).clamp(0.0, 1.0),
-    sunk,
+    sunk: (HEIGHT + MARGIN) * tucked,
   }
 }
 
@@ -134,41 +172,63 @@ pub fn whole(v: f32, scale: f32) -> f32 {
   (v * scale).round() / scale
 }
 
+/// How many places there are in a [`Plan`].
+pub const EDGES: usize = 15;
+
 impl Plan {
-  fn edges(&self) -> [f32; 10] {
+  fn edges(&self) -> [f32; EDGES] {
     let of = |b: Bounds<Pixels>| [b.left(), b.right(), b.top(), b.bottom()].map(f32::from);
-    let mut all = [0.0; 10];
+    let mut all = [0.0; EDGES];
     all[..4].copy_from_slice(&of(self.main));
     all[4..8].copy_from_slice(&of(self.tray));
-    all[8..].copy_from_slice(&[self.apps, self.status]);
+    all[8..12].copy_from_slice(&of(self.widget));
+    all[12..].copy_from_slice(&[self.apps, self.status, self.top]);
     all
   }
 
   /// How far all of it is from whole pixels. What rests between two is
   /// blurred: centered, the bar does that half of the time.
   #[must_use]
-  pub fn off(&self, scale: f32) -> [f32; 10] {
+  pub fn off(&self, scale: f32) -> [f32; EDGES] {
     self.edges().map(|v| whole(v, scale) - v)
   }
 
   #[must_use]
-  pub fn moved(mut self, by: [f32; 10]) -> Self {
+  pub fn moved(mut self, by: [f32; EDGES]) -> Self {
     let mut at = self.edges();
     for (at, by) in at.iter_mut().zip(by) {
       *at += by;
     }
     self.main = piece(at[0], at[1], at[2], at[3]);
     self.tray = piece(at[4], at[5], at[6], at[7]);
-    (self.apps, self.status) = (at[8], at[9]);
+    self.widget = piece(at[8], at[9], at[10], at[11]);
+    (self.apps, self.status, self.top) = (at[12], at[13], at[14]);
     self
   }
 }
 
-/// How many buttons fit beside the tray.
+/// How wide the apps may get beside Start: what fits between the other two,
+/// and not all of a wide screen. Beyond that they scroll, and half an icon
+/// shows that there are more.
 #[must_use]
-pub fn room(width: f32, status: f32) -> usize {
-  let left = width - status - PAD * 2.0 - BETWEEN - MARGIN * 2.0;
-  (left / STEP).floor().max(1.0) as usize
+pub fn view(width: f32, wide: Wide, apps: usize) -> f32 {
+  let (_, beside) = wide.beside();
+  let left = width - wide.status - PAD * 2.0 - BETWEEN - MARGIN * 2.0 - beside;
+  let fit = (left.min(width * MOST) / STEP).floor() - 1.0;
+  let fit = fit.max(2.0);
+  if apps as f32 <= fit {
+    fit * STEP
+  } else {
+    (fit - 0.5) * STEP
+  }
+}
+
+/// How far to scroll so that a button is seen, and some of the next one.
+#[must_use]
+pub fn reveal(scroll: f32, at: usize, view: f32) -> f32 {
+  let from = at as f32 * STEP;
+  let (least, most) = (from + STEP * 1.5 - view, from - STEP * 0.5);
+  scroll.max(least).min(most)
 }
 
 #[cfg(test)]
@@ -177,13 +237,19 @@ mod tests {
 
   const SCREEN: (f32, f32) = (1920.0, 560.0);
 
+  const WIDE: Wide = Wide {
+    apps: 300.0,
+    status: 200.0,
+    widgets: 0.0,
+  };
+
   fn at(apart: f32, stretched: f32, tucked: f32) -> Plan {
     let shape = Shape {
       apart,
       stretched,
       tucked,
     };
-    plan(SCREEN, 300.0, 200.0, shape)
+    plan(SCREEN, WIDE, shape)
   }
 
   #[test]
@@ -206,7 +272,11 @@ mod tests {
       apart: 1.0,
       ..Shape::default()
     };
-    let full = plan(SCREEN, 1600.0, 200.0, shape);
+    let many = Wide {
+      apps: 1600.0,
+      ..WIDE
+    };
+    let full = plan(SCREEN, many, shape);
     assert!(full.main.right() < full.tray.left());
   }
 
@@ -239,7 +309,70 @@ mod tests {
       let p = at(apart, 0.0, 1.0);
       assert_eq!(p.main.size, size(px(HANDLE.0), px(HANDLE.1)));
       assert_eq!(p.main.bottom(), px(SCREEN.1));
-      assert!(p.there <= 0.0 && p.tray.top() >= px(SCREEN.1));
+      assert!(p.there <= 0.0);
+    }
+  }
+
+  #[test]
+  fn tucked_each_piece_has_a_handle_of_its_own() {
+    let shape = Shape {
+      apart: 1.0,
+      tucked: 1.0,
+      ..Shape::default()
+    };
+    let wide = Wide {
+      widgets: 250.0,
+      ..WIDE
+    };
+    let p = plan(SCREEN, wide, shape);
+    let out = plan(
+      SCREEN,
+      wide,
+      Shape {
+        tucked: 0.0,
+        ..shape
+      },
+    );
+    for (handle, there, was) in [(p.tray, p.own, out.tray), (p.widget, p.beside, out.widget)] {
+      assert!(there > 0.99);
+      assert_eq!(handle.size, size(px(SMALL_HANDLE), px(HANDLE.1)));
+      assert_eq!(handle.bottom(), px(SCREEN.1));
+      assert!((handle.center().x - was.center().x).abs() < px(0.01));
+    }
+    assert!(at(0.0, 0.0, 1.0).own < 0.01, "as one piece, they share it");
+    assert!(
+      p.beside > 0.0 && at(1.0, 0.0, 1.0).beside < 0.01,
+      "no widget, no handle"
+    );
+  }
+
+  #[test]
+  fn widgets_have_the_left_corner_and_the_apps_make_way() {
+    let wide = |apps| Wide {
+      apps,
+      widgets: 250.0,
+      ..WIDE
+    };
+    for apart in [0.0, 1.0] {
+      let shape = Shape {
+        apart,
+        ..Shape::default()
+      };
+      let few = plan(SCREEN, wide(300.0), shape);
+      assert_eq!(few.widget.left(), px(MARGIN));
+      let without = plan(SCREEN, WIDE, shape);
+      assert!(
+        (few.main.left() - without.main.left()).abs() < px(0.01),
+        "they stay in the middle"
+      );
+      let many = plan(SCREEN, wide(1400.0), shape);
+      assert!(many.main.left() >= many.widget.right());
+      let shape = Shape {
+        stretched: 1.0,
+        ..shape
+      };
+      let flat = plan(SCREEN, wide(300.0), shape);
+      assert!(flat.beside < 0.01 && flat.widget.left() == px(MARGIN));
     }
   }
 
@@ -281,7 +414,12 @@ mod tests {
           apart,
           ..Shape::default()
         };
-        let p = plan(SCREEN, 311.0, 187.0, shape);
+        let wide = Wide {
+          apps: 311.0,
+          status: 187.0,
+          widgets: 251.0,
+        };
+        let p = plan(SCREEN, wide, shape);
         for v in p.moved(p.off(scale)).edges() {
           let left = (v * scale).fract().abs();
           assert!(left < 0.01 || left > 0.99, "{v} at {scale}");
@@ -291,8 +429,31 @@ mod tests {
   }
 
   #[test]
-  fn there_is_room_for_at_least_one() {
-    assert_eq!(room(100.0, 200.0), 1);
-    assert!(room(1920.0, 250.0) > 30);
+  fn many_apps_get_a_part_of_the_screen_and_scroll_there() {
+    assert!(view(100.0, WIDE, 5) >= STEP, "there is always some");
+    let few = view(1920.0, WIDE, 3);
+    assert!((STEP * 15.0..=960.0).contains(&few));
+    let many = view(1920.0, WIDE, 80);
+    assert!(
+      (many - few + STEP / 2.0).abs() < 0.01,
+      "half of one is seen"
+    );
+    // Beside wide neighbors it is less.
+    let full = Wide {
+      status: 700.0,
+      widgets: 500.0,
+      ..WIDE
+    };
+    assert!(view(1920.0, full, 80) < many);
+  }
+
+  #[test]
+  fn a_button_scrolls_into_view_and_no_further() {
+    let view = STEP * 10.5;
+    assert!((reveal(0.0, 3, view)).abs() < 0.01, "it is seen already");
+    let to = reveal(0.0, 20, view);
+    assert!((to - (STEP * 21.5 - view)).abs() < 0.01);
+    assert!((reveal(to, 20, view) - to).abs() < 0.01);
+    assert!((reveal(to, 2, view) - STEP * 1.5).abs() < 0.01);
   }
 }

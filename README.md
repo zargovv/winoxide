@@ -60,7 +60,9 @@ the volume to change it. The arrow opens the other programs' tray icons: drag
 them onto the bar to keep them in sight, or back. "Each screen shows apps" in its settings
 chooses between a screen's own windows and all of them. "Tray icons" there
 leaves them to Windows' own bar instead. If Windows' bar is ever missing:
-`winoxide.exe --restore`.
+`winoxide.exe --restore`. What plays is
+shown in the left corner with its controls, and above its app's icon; more apps than
+fit scroll.
 
 **Command line:** `winoxide.exe` opens the menu at the pointer if it runs
 already; `--open explorer [folder]` and `--open tasks` open an app, and a folder

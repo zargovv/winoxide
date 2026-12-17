@@ -9,11 +9,17 @@ use lithe::gesture::rubber_band;
 use lithe::{Key, SpringCfg, VelocityTracker};
 
 use crate::bar::View;
+use crate::plan::STEP;
 
 /// How far the pointer goes before a press is a drag.
 const SLACK: f32 = 4.0;
 /// How far an app can be pulled off the bar.
 const OFF: f32 = 10.0;
+/// So close to the end of the apps, what is dragged scrolls them, and how far
+/// each time.
+const END: f32 = 26.0;
+const ROLL: f32 = 7.0;
+const EACH: Duration = Duration::from_millis(16);
 /// How much of the pointer's speed is left when something is let go of.
 const KEEPS: f32 = 0.35;
 /// A popup that opened for a drag stays so long after it.
@@ -60,8 +66,11 @@ pub struct Grab {
 /// Where things can be put, as the bar was last drawn.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Spots {
+  /// The first app, wherever it is scrolled to.
   pub apps: f32,
-  pub step: f32,
+  /// From where to where they are seen, and how far they scroll.
+  pub view: (f32, f32),
+  pub far: f32,
   pub icons: f32,
   pub top: f32,
   pub panel: Option<Bounds<Pixels>>,
@@ -201,9 +210,57 @@ impl View {
     cx.notify();
     let middle = at.map(f32::from) - g.hold;
     match g.held.clone() {
-      Held::App(app) => self.put_app(&app, middle.x, cx),
+      Held::App(app) => {
+        self.put_app(&app, middle.x, cx);
+        self.roll(cx);
+      }
       Held::Icon(key) => self.put_icon(&key, at, cx),
     }
+  }
+
+  /// Which way the apps scroll under what is dragged to an end of them.
+  fn at_end(&self) -> f32 {
+    let held = self.grab.as_ref().filter(|g| g.moved);
+    let Some(g) = held.filter(|g| matches!(g.held, Held::App(_))) else {
+      return 0.0;
+    };
+    let (x, (from, to)) = (f32::from(g.at.x), self.spots.view);
+    if x < from + END && self.scroll > 0.0 {
+      -ROLL
+    } else if x > to - END && self.scroll < self.spots.far {
+      ROLL
+    } else {
+      0.0
+    }
+  }
+
+  /// Scrolls them for as long as it is held there.
+  fn roll(&mut self, cx: &Context<Self>) {
+    if self.rolls || self.at_end() == 0.0 {
+      return;
+    }
+    self.rolls = true;
+    self.rolling = cx.spawn(async move |this, cx| {
+      loop {
+        cx.background_executor().timer(EACH).await;
+        let on = this.update(cx, |v, cx| {
+          let by = v.at_end();
+          v.rolls = by != 0.0;
+          if v.rolls {
+            v.scroll = (v.scroll + by).clamp(0.0, v.spots.far);
+            let held = v.grab.as_ref().map(|g| (g.held.clone(), g.at, g.hold));
+            if let Some((Held::App(app), at, hold)) = held {
+              v.put_app(&app, f32::from(at.x) - hold.x, cx);
+            }
+            cx.notify();
+          }
+          v.rolls
+        });
+        if !on.unwrap_or(false) {
+          return;
+        }
+      }
+    });
   }
 
   /// The others make room for it.
@@ -220,7 +277,7 @@ impl View {
     } else {
       (pins, here.len() - 1)
     };
-    let to = ((x - self.spots.apps) / self.spots.step.max(1.0)).floor();
+    let to = ((x - self.spots.apps) / STEP).floor();
     let to = (to.max(0.0) as usize).clamp(first, last);
     if to == from {
       return;

@@ -10,13 +10,16 @@
 mod bar;
 mod drag;
 mod draw;
+mod media;
 mod mica;
 mod model;
 mod notice;
 mod peek;
 mod plan;
 mod state;
+mod strip;
 mod sys;
+mod widgets;
 
 use gpui::{AppContext as _, QuitMode};
 use plugin::{About, Control, Link, Plugin, Value};
@@ -34,11 +37,32 @@ const WHEN: &str = "maximized";
 const THEIRS: &str = "icons";
 const APPS: &str = "apps";
 const PEEK: &str = "resting";
+const WIDGETS: &str = "playing";
 /// Windows' own bar, for a while.
 const LENT: &str = "lend";
 const LEND: &str = "Windows' taskbar for a moment";
 
 const ICONS: lithe::assets::Files = &[
+  (
+    "play.svg",
+    include_bytes!("../../../assets/taskbar/play.svg"),
+  ),
+  (
+    "pause.svg",
+    include_bytes!("../../../assets/taskbar/pause.svg"),
+  ),
+  (
+    "previous.svg",
+    include_bytes!("../../../assets/taskbar/previous.svg"),
+  ),
+  (
+    "next.svg",
+    include_bytes!("../../../assets/taskbar/next.svg"),
+  ),
+  (
+    "music.svg",
+    include_bytes!("../../../assets/icons/music.svg"),
+  ),
   (
     "start.svg",
     include_bytes!("../../../assets/taskbar/start.svg"),
@@ -122,6 +146,8 @@ struct Choices {
   all: bool,
   /// The pointer on an app shows its windows, not only its name.
   peek: bool,
+  /// What plays is shown beside the apps.
+  widgets: bool,
 }
 
 fn choices() -> Choices {
@@ -136,6 +162,7 @@ fn choices() -> Choices {
     icons: SETTINGS.get(THEIRS).is_none_or(|v| v != "windows"),
     all: SETTINGS.get(APPS).is_some_and(|v| v == "all"),
     peek: SETTINGS.get(PEEK).is_some_and(|v| v == "windows"),
+    widgets: SETTINGS.get(WIDGETS).is_none_or(|v| v != "off"),
   }
 }
 
@@ -151,6 +178,7 @@ impl Plugin for Bar {
       icons,
       all,
       peek,
+      widgets,
     } = choices();
     let rests = ["Its name", "Its windows, live"];
     let whose = ["Open on that screen", "Open on any screen"];
@@ -160,6 +188,7 @@ impl Plugin for Bar {
       Control::act(LENT, "tray", LEND),
       Control::choice(APPS, "Each screen shows apps", &whose, usize::from(all)).apart(),
       Control::choice(PEEK, "Resting on an app shows", &rests, usize::from(peek)),
+      Control::switch(WIDGETS, "Show what is playing", widgets),
       Control::choice(TRAY, "Tray and date", &tray, usize::from(apart)),
       Control::choice(
         WHEN,
@@ -175,6 +204,7 @@ impl Plugin for Bar {
     let done = match (control, value) {
       (APPS, Value::At(at)) => SETTINGS.put(APPS, if at == 1 { "all" } else { "own" }),
       (PEEK, Value::At(at)) => SETTINGS.put(PEEK, if at == 1 { "windows" } else { "name" }),
+      (WIDGETS, Value::On(on)) => SETTINGS.put(WIDGETS, if on { "on" } else { "off" }),
       (TRAY, Value::At(at)) => SETTINGS.put(TRAY, if at == 1 { "apart" } else { "together" }),
       (WHEN, Value::At(at)) => SETTINGS.put(WHEN, When::at(at).id()),
       (THEIRS, Value::At(at)) => SETTINGS.put(THEIRS, if at == 1 { "windows" } else { "here" }),
@@ -231,6 +261,7 @@ fn live(link: Link, cx: &mut gpui::App) {
           (APPS, Value::At(at)) => s.show_all(at == 1, cx),
           (LENT, _) => s.lend(),
           (PEEK, Value::At(at)) => s.show_windows(at == 1, cx),
+          (WIDGETS, Value::On(on)) => s.show_widgets(on, cx),
           (TRAY, Value::At(at)) => s.choose(at == 1, s.when, cx),
           (WHEN, Value::At(at)) => s.choose(s.apart, When::at(at), cx),
           (THEIRS, Value::At(at)) => s.take_icons(at == 0, cx),

@@ -16,11 +16,12 @@ use plugin::Home;
 
 use crate::Choices;
 use crate::bar::View;
+use crate::media::{Can, Cover, Media, Stage, belongs};
 use crate::mica::material;
 use crate::model::{Entry, Order, Pin, Seen, arrange, entries, read_pins, write_pins};
 use crate::notice::{Notice, Places, Press};
 use crate::plan::{HEIGHT, MARGIN};
-use crate::sys::{self, Aside, Event, Net, Network, Now, Sound, Tray, Volume};
+use crate::sys::{self, Aside, Event, Net, Network, Now, Player, Sound, Tray, Volume};
 
 const PINS: &str = "taskbar-pins.txt";
 const PLACES: &str = "taskbar-tray.txt";
@@ -35,6 +36,10 @@ const TALL: f32 = 560.0;
 pub const ICON: f32 = 24.0;
 /// Settings change several at a time.
 const CHANGED: Duration = Duration::from_millis(400);
+/// How long what was paused stays in the widget.
+const PAUSED: Duration = Duration::from_secs(300);
+/// A cover that is gone is still drawn for a moment.
+const FADED: Duration = Duration::from_secs(2);
 /// Monitors that change do so several times in a row.
 const SETTLED: Duration = Duration::from_millis(800);
 
@@ -101,6 +106,13 @@ pub struct Known {
   pub name: SharedString,
 }
 
+/// What a program plays, and its cover.
+#[derive(Clone)]
+pub struct Playing {
+  pub media: Media,
+  pub picture: Option<Arc<RenderImage>>,
+}
+
 /// The material of one screen, for dark and for light.
 pub type Material = [Arc<RenderImage>; 2];
 
@@ -108,12 +120,13 @@ pub type Material = [Arc<RenderImage>; 2];
 type Asked = (String, String, Vec<u32>);
 
 /// What is left to be put back once the bars are gone.
-pub struct Rest(Option<Tray>, Option<Aside>, Option<Network>);
+pub struct Rest(Option<Tray>, Option<Aside>, Option<Network>, Option<Player>);
 
 impl Rest {
   /// Waits for other programs: not on a window's thread.
   pub fn end(self) {
-    let Self(tray, aside, network) = self;
+    let Self(tray, aside, network, player) = self;
+    drop(player);
     drop(network);
     drop(tray);
     if let Some(aside) = aside {
@@ -145,6 +158,13 @@ pub struct State {
   pub places: Places,
   pub pictures: HashMap<u64, (Arc<icons::Icon>, Arc<RenderImage>)>,
   network: Option<Network>,
+  pub player: Option<Player>,
+  pub media: Vec<Media>,
+  covers: HashMap<String, (Arc<Cover>, Arc<RenderImage>)>,
+  stage: Stage,
+  leaving: Task<()>,
+  /// The widgets are to be there.
+  widgets: bool,
   pub net: Net,
   /// By the index of its screen.
   pub materials: Vec<Material>,
@@ -179,6 +199,7 @@ impl State {
       icons,
       all,
       peek,
+      widgets,
     }: Choices,
     cx: &mut Context<Self>,
   ) -> Self {
@@ -198,6 +219,13 @@ impl State {
     if let Err(e) = &sound {
       eprintln!("taskbar: no volume: {e}");
     }
+    // A check of ours doesn't look at what the user plays.
+    let check = std::env::var("WINOXIDE_TASKBAR").is_ok_and(|v| v == "leave");
+    let player = (!check).then(|| Player::start(events.clone()));
+    let player = player.transpose().unwrap_or_else(|e| {
+      eprintln!("taskbar: not told what plays: {e}");
+      None
+    });
     let (asked, learning) = Self::learning(cx);
     let mut state = Self {
       home,
@@ -210,6 +238,12 @@ impl State {
       asked,
       sides: sides(ICON),
       network: Some(Network::start(events.clone())),
+      player,
+      media: Vec::new(),
+      covers: HashMap::new(),
+      stage: Stage::default(),
+      leaving: Task::ready(()),
+      widgets,
       events,
       tray: None,
       wanted: (icons, false),
@@ -496,6 +530,7 @@ impl State {
       }
       Event::Volume(volume) => self.volume = volume,
       Event::Lent(lent) => self.lent = lent,
+      Event::Media(media) => self.heard_media(media, cx),
       Event::Network(net) if net == self.net => return,
       Event::Network(net) => self.net = net,
       // What was still under way when it was switched off.
@@ -515,6 +550,99 @@ impl State {
     (self.apart, self.when) = (apart, when);
     self.reserve();
     cx.notify();
+  }
+
+  pub fn show_widgets(&mut self, on: bool, cx: &mut Context<Self>) {
+    self.widgets = on;
+    cx.notify();
+  }
+
+  fn heard_media(&mut self, now: Vec<Media>, cx: &mut Context<Self>) {
+    let mut old = std::mem::take(&mut self.covers);
+    for m in &now {
+      let Some(cover) = &m.cover else { continue };
+      let same = old.get(&m.source);
+      let same = same.is_some_and(|(was, _)| Arc::ptr_eq(was, cover));
+      let kept = same.then(|| old.remove(&m.source)).flatten();
+      let made = || {
+        let picture = look::painted(cover.side, cover.side, cover.bgra.clone())?;
+        Some((cover.clone(), picture))
+      };
+      if let Some(cover) = kept.or_else(made) {
+        self.covers.insert(m.source.clone(), cover);
+      }
+    }
+    let gone: Vec<_> = old.into_values().map(|(_, picture)| picture).collect();
+    if !gone.is_empty() {
+      cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(FADED).await;
+        this
+          .update(cx, |_, cx| {
+            for picture in gone {
+              cx.drop_image(picture, None);
+            }
+          })
+          .ok();
+      })
+      .detach();
+    }
+    if self.stage.note(&now) {
+      self.leaving = cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(PAUSED).await;
+        this
+          .update(cx, |s, cx| {
+            s.stage.leave();
+            cx.notify();
+          })
+          .ok();
+      });
+    }
+    self.media = now;
+  }
+
+  fn with_cover(&self, media: &Media) -> Playing {
+    let cover = self.covers.get(&media.source);
+    Playing {
+      media: media.clone(),
+      picture: cover
+        .map(|(_, p)| p.clone())
+        .filter(|_| media.cover.is_some()),
+    }
+  }
+
+  /// What the widget shows.
+  #[must_use]
+  pub fn playing(&self) -> Option<Playing> {
+    let media = self.stage.of(&self.media).filter(|_| self.widgets)?;
+    Some(self.with_cover(media))
+  }
+
+  /// What this app plays, or has paused.
+  #[must_use]
+  pub fn playing_in(&self, entry: &Entry) -> Option<Playing> {
+    let mut all = self.media.iter();
+    let of = all.find(|m| belongs(&m.source, &entry.app, &entry.program))?;
+    Some(self.with_cover(of))
+  }
+
+  /// Brings the app forward whose track the widget shows, or opens it: some
+  /// play on without a window.
+  pub fn bring_playing(&mut self, cx: &mut Context<Self>) {
+    let Some(media) = self.stage.of(&self.media) else {
+      return;
+    };
+    let of = |app: &str, program: &str| belongs(&media.source, app, program);
+    let windows = &self.seen.windows;
+    if let Some(w) = windows.iter().find(|w| of(&w.app, &w.program)) {
+      let id = w.id;
+      return cx
+        .background_spawn(async move { sys::forward(id) })
+        .detach();
+    }
+    let pin = self.pins.iter().find(|p| of(&p.app, &p.program));
+    if let Some(app) = pin.map(|p| p.app.clone()) {
+      self.launch(&app, cx);
+    }
   }
 
   pub fn show_windows(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -583,7 +711,12 @@ impl State {
     self.opening = Task::ready(());
     self.sound = None;
     sys::watch_tray(None);
-    Rest(self.tray.take(), self.aside.take(), self.network.take())
+    Rest(
+      self.tray.take(),
+      self.aside.take(),
+      self.network.take(),
+      self.player.take(),
+    )
   }
 
   /// The space of the bars, where it is to be kept free.
@@ -660,6 +793,8 @@ impl State {
   /// For `TASKBAR_DEMO`, on the main screen: `apart`, `together`, `tuck`, `keep`, `stretch`, `all`, `own`; `click 2`, `menu 2`, `menu start`: the
   /// third app; `front 2`: as if it was in front; `key down`; `over`: the pointer is there; `out`;
   /// `name app:…`: the pointer rests on something; `pop`: the tray's popup; `grab app 1`, `grab tray 0`,
+  /// `media playing`, `media paused`, `media other`, `media none`: as if the first app did;
+  /// `crowd 40`: so many more apps; `scroll 200`;
   /// `pull 40,-60`, `drop`; `peek 2`, `unpeek`: its windows; `press 0 right`: a tray icon.
   pub fn demo(&mut self, step: &str, cx: &mut Context<Self>) {
     match step {
@@ -668,6 +803,50 @@ impl State {
       "tuck" => self.choose(self.apart, When::Tuck, cx),
       "keep" => self.choose(self.apart, When::Keep, cx),
       "stretch" => self.choose(self.apart, When::Stretch, cx),
+      _ if step.starts_with("media ") => {
+        let first = self.pins.first().map(|p| p.app.clone());
+        let source = first.or(self.seen.windows.first().map(|w| w.app.clone()));
+        let what = &step[6..];
+        let shade = |i: u32| {
+          if what == "other" {
+            [90, i as u8, 200, 255]
+          } else {
+            [200, 90, i as u8, 255]
+          }
+        };
+        let cover = Cover {
+          side: 72,
+          bgra: (0..72 * 72).flat_map(|i| shade((i % 72) * 3)).collect(),
+        };
+        let media = Media {
+          source: source.unwrap_or_default(),
+          title: if what == "other" {
+            "Second Song"
+          } else {
+            "A Song With a Rather Long Name"
+          }
+          .into(),
+          artist: "Somebody".into(),
+          playing: what != "paused",
+          can: Can {
+            previous: true,
+            toggle: true,
+            next: true,
+          },
+          cover: Some(Arc::new(cover)),
+        };
+        let media = (what != "none").then_some(media);
+        self.heard(Event::Media(media.into_iter().collect()), cx);
+      }
+      _ if step.starts_with("crowd ") => {
+        let many = step[6..].parse::<usize>().unwrap_or_default();
+        self.pins.extend((0..many).map(|i| Pin {
+          app: format!("crowd{i}"),
+          program: r"C:\Windows\System32\notepad.exe".into(),
+        }));
+        self.learn();
+        cx.notify();
+      }
       _ => {
         let main = |(m, ..): &&(Monitor, _, _)| m.rect.origin == point(0.0, 0.0);
         let Some((_, bar, _)) = self.bars.iter().find(main) else {

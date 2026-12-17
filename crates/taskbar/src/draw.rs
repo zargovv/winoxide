@@ -21,9 +21,12 @@ use crate::drag::{CELL, Held, ICON_STEP, INSET};
 use crate::mica::GRAIN;
 use crate::model::{Shown, maximized};
 use crate::notice::{Notice, Press};
-use crate::plan::{BUTTON, HEIGHT, MARGIN, PAD, Plan, REACH, STEP, Shape, plan, room, whole};
+use crate::plan::{
+  BUTTON, EDGES, HEIGHT, MARGIN, PAD, Plan, REACH, STEP, Shape, Wide, plan, reveal, view, whole,
+};
 use crate::state::{ICON, When};
 use crate::sys::{self, Net, Panel};
+use crate::widgets::PLAYS;
 
 /// How the bar settles on the edge. It is the widest thing on the screen, so
 /// it is slow, and it comes to a stop at the sides without swinging past them.
@@ -42,7 +45,7 @@ const TIP_PAD: f32 = 10.0;
 /// A notch of the wheel over the volume.
 const NOTCH: f32 = 0.02;
 /// The words on the tray's side, and in a name.
-const SMALL: f32 = 11.5;
+pub(crate) const SMALL: f32 = 11.5;
 pub(crate) const NAME: f32 = 12.0;
 const LETTERS: usize = 90;
 /// The popup without an icon.
@@ -125,6 +128,25 @@ impl Piece {
     .absolute()
     .inset_0()
     .into_any_element()
+  }
+}
+
+/// Where the apps are seen, while there are too many for all of them.
+struct Seen {
+  from: f32,
+  to: f32,
+  /// Where what cuts them off starts. 0: nothing does.
+  clip: f32,
+}
+
+impl Seen {
+  /// How much of something is inside.
+  fn part(&self, x: f32, wide: f32) -> f32 {
+    if self.clip < 1.0 {
+      return 1.0;
+    }
+    let inside = (x + wide).min(self.to) - x.max(self.from);
+    (inside / wide.max(1.0)).clamp(0.0, 1.0)
   }
 }
 
@@ -217,6 +239,7 @@ impl View {
     shown: &Shown,
     slot: usize,
     (x, y, wide): (f32, f32, f32),
+    view: &Seen,
     t: &Theme,
     cx: &mut Context<Self>,
   ) -> (AnyElement, bool) {
@@ -277,6 +300,8 @@ impl View {
       .justify_center()
       .child(picture)
       .child(line.absolute().inset_0());
+    // It fades as it scrolls out at an end.
+    let part = view.part(x, wide);
     let there = (wide / STEP).clamp(0.0, 1.0);
     let base = point(x + (wide - STEP) / 2.0, y);
     if shown.gone {
@@ -284,8 +309,10 @@ impl View {
         .pt(px(PAD))
         .pl(px((STEP - BUTTON) / 2.0))
         .child(content);
-      let el = layer(content).scale(0.6 + 0.4 * there).opacity(there);
-      return (placed(base.x, base.y, scale, el), false);
+      let el = layer(content)
+        .scale(0.6 + 0.4 * there)
+        .opacity(there * part);
+      return (placed(base.x - view.clip, base.y, scale, el), false);
     }
     let middle = point(STEP / 2.0, PAD + BUTTON / 2.0);
     let off = self.off(&key, slot, base + middle);
@@ -312,9 +339,12 @@ impl View {
     // Too many of them lie over each other at the edges.
     let el = layer(el)
       .scale((0.6 + 0.4 * there) * (1.0 + 0.08 * raised))
-      .opacity(there);
-    let el = placed(base.x + off.x, base.y + off.y, scale, el);
-    (el, raised > 0.01 || off.x.abs() > 1.0)
+      .opacity(there * part.max(raised.min(1.0)));
+    // What is held is over the others, and over the ends.
+    let away = raised > 0.01 || view.clip < 1.0 && off.x.abs() > 1.0;
+    let clip = if away { 0.0 } else { view.clip };
+    let el = placed(base.x + off.x - clip, base.y + off.y, scale, el);
+    (el, away)
   }
 
   /// Another program's icon, its button from `base` on. True if it is off its
@@ -533,6 +563,24 @@ impl View {
     all
   }
 
+  /// The wheel over the apps scrolls them.
+  fn scrolls(view: &Seen, top: f32, cx: &Context<Self>) -> AnyElement {
+    div()
+      .id("apps")
+      .absolute()
+      .left(px(view.from))
+      .top(px(top))
+      .w(px(view.to - view.from))
+      .h(px(HEIGHT + MARGIN))
+      .on_scroll(cx.listener(|v, e: &ScrollEvent, _, cx| {
+        let by = e.delta.pixel_delta(px(20.)).map(f32::from);
+        let by = if by.x.abs() > by.y.abs() { by.x } else { by.y };
+        v.scroll = (v.scroll - by).clamp(0.0, v.spots.far);
+        cx.notify();
+      }))
+      .into_any_element()
+  }
+
   /// The wheel over the volume changes it, the middle button mutes.
   fn heeds_wheel(button: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
     button
@@ -735,6 +783,7 @@ impl View {
         v => format!("Volume {:.0}%", v.level * 100.0),
       },
       "clock" => s.now.day.clone(),
+      PLAYS => s.playing()?.media.line(),
       _ => return None,
     };
     Some(words)
@@ -790,8 +839,11 @@ impl View {
         .shown
         .iter()
         .filter(|s| Some(s.entry.app.as_str()) == app);
-      let peeks = self.state.read(cx).peek || self.peeks.open().is_some();
-      if peeks && shown.any(|s| !s.entry.here.is_empty()) {
+      let state = self.state.read(cx);
+      let peeks = state.peek || self.peeks.open().is_some();
+      let says =
+        |s: &Shown| peeks && !s.entry.here.is_empty() || state.playing_in(&s.entry).is_some();
+      if shown.any(says) {
         return None;
       }
       // The popup is where the names of the bar would be.
@@ -939,24 +991,45 @@ impl Render for View {
       *now = self.m.px(key, end, SpringCfg::DEFAULT).max(0.0);
     }
     let (status, status_end) = (parts_wide.iter().sum::<f32>(), ends.iter().sum::<f32>());
-    let count = self.shown.iter().filter(|s| !s.gone).count() + 1;
-    let fits = room(screen.0, status_end);
-    // Too many draw closer together.
-    let step = if count > fits {
-      let step = (STEP * fits as f32 / count as f32).max(20.0);
-      (step * scale / 2.0).floor() * 2.0 / scale
-    } else {
-      STEP
-    };
+    let widgets_wide = self.widgets_wide(cx);
+    let widgets: f32 = widgets_wide.iter().map(|(now, _)| now).sum();
+    let widgets_end: f32 = widgets_wide.iter().map(|(_, end)| end).sum();
+    let count = self.shown.iter().filter(|s| !s.gone).count();
     let mut widths = Vec::with_capacity(self.shown.len());
     for s in &self.shown {
       let key = Key::new("wide:").join(&s.entry.app);
-      let to = if s.gone { 0.0 } else { step };
+      let to = if s.gone { 0.0 } else { STEP };
       let wide = self.m.spring_from(key, 0.0, to, SpringCfg::DEFAULT);
       widths.push(wide.max(0.0));
     }
-    let apps = STEP + widths.iter().sum::<f32>();
-    let apps_end = STEP + (count - 1) as f32 * step;
+    let mut end = Wide {
+      apps: 0.0,
+      status: status_end,
+      widgets: widgets_end,
+    };
+    // Too many scroll, beside Start.
+    let most = view(screen.0, end, count);
+    let all = count as f32 * STEP;
+    self.spots.far = (all - most).max(0.0);
+    if self.grab.as_ref().is_none_or(|g| !g.moved)
+      && let Some(app) = self.reveal.take()
+    {
+      let mut there = self.shown.iter().filter(|s| !s.gone);
+      if let Some(at) = there.position(|s| s.entry.app == app) {
+        self.scroll = reveal(self.scroll, at, most);
+      }
+    }
+    self.scroll = self.scroll.clamp(0.0, self.spots.far);
+    let scroll = self.m.px("scroll", self.scroll, SpringCfg::DEFAULT);
+    end.apps = STEP + all.min(most);
+    let most = self.m.px("apps.room", most, SpringCfg::DEFAULT);
+    let all = widths.iter().sum::<f32>();
+    let seen = all.min(most);
+    let wide = Wide {
+      apps: STEP + seen,
+      status,
+      widgets,
+    };
 
     let state = self.state.read(cx);
     let apart = state.apart;
@@ -967,18 +1040,21 @@ impl Render for View {
       stretched: on(stretch),
       tucked: 0.0,
     };
-    let rest = plan(screen, apps_end, status_end, out);
+    let rest = plan(screen, end, out);
     self.rest = vec![rest.main, rest.tray];
+    if widgets_end > 0.0 {
+      self.rest.push(rest.widget);
+    }
     let (tuck, away) = self.steps_aside(cx);
     self.out = !tuck;
     let shape = self.shape((tuck || away, stretch), apart);
     // It comes to rest on whole pixels: the little it is off goes along.
-    let mut off = rest.off(scale);
+    let mut off: [f32; EDGES] = rest.off(scale);
     for (i, off) in off.iter_mut().enumerate() {
       let key = Key::new("off").number(i as u64);
       *off = self.m.px(key, *off, SpringCfg::DEFAULT);
     }
-    let p = plan(screen, apps, status, shape).moved(off);
+    let p = plan(screen, wide, shape).moved(off);
     let gone = self.m.spring("away", on(away), SpringCfg::DEFAULT);
     let gone = gone.clamp(0.0, 1.0);
 
@@ -1004,13 +1080,16 @@ impl Render for View {
     if p.own > 0.0 {
       parts.push(solid(p.tray, p.own * (1.0 - gone)));
     }
+    if p.beside > 0.0 {
+      parts.push(solid(p.widget, p.beside * (1.0 - gone)));
+    }
     if gone < 1.0 {
       parts.push(solid(p.main, 1.0 - gone));
     }
     let line = p.line * p.there;
     if line > 0.01 {
       let at = Bounds::new(
-        point(p.tray.left() - px(5.), p.main.top() + px(14.)),
+        point(px(p.status - PAD - 5.0), px(p.top + 14.0)),
         size(px(1.), px(HEIGHT - 28.0)),
       );
       let fill = Body {
@@ -1025,10 +1104,12 @@ impl Render for View {
       );
     }
     let mut over = Vec::new();
-    (self.spots.apps, self.spots.step) = (p.apps + STEP, step);
+    let from = p.apps + STEP;
+    self.spots.apps = from - scroll;
+    self.spots.view = (from, from + seen);
     self.spots.top = f32::from(p.main.top());
     if p.there > 0.01 {
-      let top = f32::from(p.tray.top()) - p.sunk;
+      let top = p.top;
       let glow = self.lit(START, &t, cx);
       let start = icon("start", 20.0, t.accent);
       let start = self.button(START, (STEP, BUTTON), glow, start, cx);
@@ -1039,11 +1120,52 @@ impl Render for View {
           cx.listener(|v, _, _, cx| v.open_winoxide(cx)),
         );
       let mut contents = vec![placed(p.apps - (STEP - BUTTON) / 2.0, top, scale, start)];
-      let mut x = p.apps + STEP - (STEP - BUTTON) / 2.0;
+      let from = p.apps + STEP - (STEP - BUTTON) / 2.0;
+      let many = all > seen + 0.5 || scroll.abs() > 0.5;
+      let view = Seen {
+        from,
+        to: from + seen,
+        clip: if many { whole(from, scale) } else { 0.0 },
+      };
+      if self.spots.far > 0.0 {
+        contents.push(Self::scrolls(&view, top, cx));
+      }
+      let mut apps = Vec::new();
+      let mut x = from - scroll;
       for (i, (shown, wide)) in self.shown.clone().iter().zip(&widths).enumerate() {
-        let (el, away) = self.app(shown, i, (x, top, *wide), &t, cx);
-        if away { &mut over } else { &mut contents }.push(el);
+        let held = self.grab.as_ref().is_some_and(|g| {
+          let held = matches!(&g.held, Held::App(app) if *app == shown.entry.app);
+          g.moved && held
+        });
+        if held || view.part(x, *wide) > 0.0 {
+          let (el, away) = self.app(shown, i, (x, top, *wide), &view, &t, cx);
+          if away { &mut over } else { &mut apps }.push(el);
+        }
         x += wide;
+      }
+      if many {
+        let clip = div()
+          .absolute()
+          .left(px(view.clip))
+          .top_0()
+          .w(px(seen))
+          .h_full()
+          .overflow_hidden()
+          .children(apps);
+        contents.push(clip.into_any_element());
+      } else {
+        contents.append(&mut apps);
+      }
+      if widgets > 0.5 {
+        let clip = div()
+          .absolute()
+          .left(px(MARGIN + PAD))
+          .top(px(whole(top + PAD, scale)))
+          .w(px(widgets))
+          .h(px(BUTTON))
+          .overflow_hidden()
+          .children(self.widgets(&widgets_wide, &t, cx));
+        contents.push(clip.into_any_element());
       }
       contents.extend(self.status((p.status, top), &parts_wide, &t, cx, &mut over));
       parts.push(
@@ -1063,13 +1185,18 @@ impl Render for View {
     if gone < 0.5 {
       let grown = |b: Bounds<Pixels>| b.dilate(px(ROOM * p.there));
       // A handle is called from a little above it.
-      let mut main = grown(p.main);
-      let reach = px(REACH).max(main.size.height);
-      main.origin.y = main.bottom() - reach;
-      main.size.height = reach;
-      visible.push(main);
-      if p.there > 0.01 {
-        visible.push(grown(p.tray));
+      let called = |b: Bounds<Pixels>| {
+        let mut b = grown(b);
+        let reach = px(REACH).max(b.size.height);
+        b.origin.y = b.bottom() - reach;
+        b.size.height = reach;
+        b
+      };
+      visible.push(called(p.main));
+      for (piece, own) in [(p.tray, p.own), (p.widget, p.beside)] {
+        if own > 0.01 {
+          visible.push(called(piece));
+        }
       }
     }
     self.now.clone_from(&visible);

@@ -16,6 +16,7 @@ mod other;
 #[cfg(not(target_os = "windows"))]
 pub use other::*;
 
+use crate::media::Media;
 use crate::model::Seen;
 use crate::notice::Notice;
 
@@ -29,6 +30,8 @@ pub enum Event {
   Screens,
   Volume(Option<Volume>),
   Network(Net),
+  /// What programs play, or have paused.
+  Media(Vec<Media>),
   /// The icons other programs show.
   Tray(Vec<Notice>),
   /// The wallpaper or the colors may have changed.

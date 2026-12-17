@@ -1,5 +1,6 @@
 //! The bar of one screen.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -20,6 +21,7 @@ use crate::notice::Press;
 use crate::peek::Peeks;
 use crate::plan::PAD;
 use crate::state::{State, When};
+use crate::strip::Said;
 use crate::sys;
 
 /// The window takes input where the bar is, and a little around it, where its
@@ -91,6 +93,15 @@ pub struct View {
   pub(crate) tracks: Track,
   pub(crate) spots: Spots,
   pub(crate) ghosts: Vec<Ghost>,
+  /// How far the apps are scrolled, and the one that is to be seen.
+  pub(crate) scroll: f32,
+  pub(crate) reveal: Option<String>,
+  /// A drag at the end of them scrolls.
+  pub(crate) rolls: bool,
+  pub(crate) rolling: Task<()>,
+  /// What plays, where it is drawn, and how wide each widget is.
+  pub(crate) said: Said,
+  pub(crate) full: HashMap<&'static str, f32>,
   /// Windows shown small above their app.
   pub(crate) peeks: Peeks,
   /// The tray icon that was last told of the pointer.
@@ -194,6 +205,12 @@ impl View {
       tracks: Track::default(),
       spots: Spots::default(),
       ghosts: Vec::new(),
+      scroll: 0.0,
+      reveal: None,
+      rolls: false,
+      rolling: Task::ready(()),
+      said: Said::default(),
+      full: HashMap::new(),
       peeks: Peeks::default(),
       told: None,
       _kept: kept,
@@ -217,7 +234,16 @@ impl View {
       self.asked = None;
     }
     self.seen = seen;
+    let front = |all: &[Shown]| {
+      let front = all.iter().find(|s| s.entry.front);
+      front.map(|s| s.entry.app.clone())
+    };
+    let was = front(&self.shown);
     follow(&mut self.shown, now);
+    let is = front(&self.shown);
+    if is.is_some() && is != was {
+      self.reveal = is;
+    }
     // Only where the window belongs: elsewhere the icon is just a pin.
     for (id, app, down) in turned {
       if self.shown.iter().any(|s| s.entry.here.contains(&id)) {
@@ -530,6 +556,10 @@ impl View {
         }
       }
       ("drop", _) => self.let_go(cx),
+      ("scroll", _) => {
+        self.scroll = which.parse().unwrap_or_default();
+        cx.notify();
+      }
       ("press", _) => {
         let (which, how) = which.split_once(' ').unwrap_or((which, "left"));
         let (bar, popup) = self.state.read(cx).icons();

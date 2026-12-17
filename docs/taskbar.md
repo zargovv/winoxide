@@ -136,7 +136,7 @@ How way 3 is built (`sys/win/tray.rs`, and `notice.rs` for what is sent):
 
 ## Not yet
 
-The buttons in previews and the copies in progress. An app that is ended by its menu is asked to close, nothing more.
+The copies in progress. An app that is ended by its menu is asked to close, nothing more.
 
 ## Ideas
 
@@ -147,7 +147,7 @@ The buttons in previews and the copies in progress. An app that is ended by its 
   button they offer the pinned folders.
 - **Scroll** over the volume, middle click for a new window.
 - **Shutter's** roll of recent captures.
-- Later: what is playing, unread counts for apps that offer them officially.
+- Later: unread counts for apps that offer them officially.
 
 ## To be aware of
 
@@ -269,6 +269,15 @@ the pointer doesn't count now, nor after it until the bar is down.
 bar. It was held by its button's corner, and the button has another size in each.
 It is held by its middle now: measured, it doesn't move against the pointer.
 
+**Tucked, each piece has a handle**: the apps, the tray when it is apart, and the
+widgets. Any of them calls all of the bar.
+
+**Winoxide's menu hung** with the pointer on it, since lithe's gpui is told when the
+pointer leaves. Where Windows didn't count the pointer as being on the new window, it
+said "left" at once, and again each time it was asked to watch; such messages go
+before painting, so nothing was drawn any more (seen: the thread at 80% of a core, the
+window's region empty). It is asked again after 0.1 s now.
+
 **Winoxide has no button of its own.** A right click on Start opens its menu, which
 has "Windows' taskbar for a moment" under Taskbar.
 
@@ -282,37 +291,60 @@ screen, down to half; beyond that, a click on the icon has the list.
 
 **The pictures** are DWM thumbnails (`DwmRegisterThumbnail`), documented. Windows
 draws them, live, into a small window of ours over the card (`live.rs`); we never
-get the pixels. It belongs to the bar's window, so it is always right above it, lets
-the pointer through, and has round corners from Windows 11 on. It can't move by
-parts of a pixel, so it doesn't: it fades in once the panel is there. Tried on a
-real desktop with a small window alone: live, round, and it fades. A hidden desktop
-doesn't draw them, so the whole of it is still to be seen on a real one, minimized
+get the pixels, so there is nothing to keep in a folder, and no need to: Windows has
+the picture at once. It belongs to the bar's window, so it is always right above it,
+lets the pointer through, and has round corners from Windows 11 on. It can't move by
+parts of a pixel, so it doesn't: it fades in while the panel opens. The sign of a
+window is only drawn where Windows has no picture, not while one is coming. A hidden
+desktop doesn't draw pictures, so this is to be seen on a real one, minimized
 windows above all. Until then the name stays the default.
 
-**Still to come: the buttons** some programs add there (Spotify's previous, play,
-next).
+**What an app plays** is under its cards, with cover, title and buttons
+(`strip.rs`); with "its name" it is a small panel instead of the name. It also works
+for an app that plays without a window.
 
-- A program gives them to the taskbar with `ITaskbarList3::ThumbBarAddButtons`,
-  documented for the program's side; a press goes back as a documented message
-  (`WM_COMMAND` with `THBN_CLICKED`). How they reach the taskbar isn't documented,
-  and nothing was found about it. To find out: whether they can be received as the
-  tray icons are, and how to get those of programs that were there before us.
-- If that is too fragile: for what plays, Windows has an official way
-  (`GlobalSystemMediaTransportControlsSessionManager`): title, cover, previous,
-  play, next. It would cover players such as Spotify, though not other buttons.
+**The buttons of `ThumbBarAddButtons` are left out.** Looked up in
+`explorerframe.dll`: the app's side asks `Shell_TrayWnd` for its property
+`TaskbandHWND` and sends that window messages of its own (`0x44C` to add, `0x44D` to
+change, `0x44E` the pictures), with memory shared with the process that has the
+window. To receive them we would have to be that window for all programs, with
+progress, badges and tabs to be passed on to Explorer, and make every program send
+its buttons anew. Not documented, and a mistake takes these from Explorer's own
+taskbar. Players are reached the official way instead:
+
+## What plays
+
+`sys/win/media.rs` listens to Windows' media sessions
+(`GlobalSystemMediaTransportControlsSessionManager`, documented), as Windows' own
+volume panel does: what plays, its cover, and which buttons work. It only wakes when
+something changes, on a thread of its own, and waits 1.5 s at most for an answer.
+Tried once on a real desktop: two sessions, both with cover and controls.
+
+A session belongs to an app by the id of its windows, or by the name of its file
+(`media::belongs`).
+
+## Widgets
+
+A container in the left corner (`widgets.rs`), with a ground and, tucked, a handle of
+its own. Each widget says how wide it is, or that it isn't there, and draws itself;
+coming, going and making way is the bar's. The apps stay in the middle of the screen
+until they need the space.
+
+The first shows **what plays**. It comes when something plays, stays with that while
+it does, and goes five minutes after a pause. A click brings the app forward.
+"Show what is playing" turns it off.
+
+## Many apps
+
+The apps take half of the screen's width at most, less if the tray and the widgets
+need it. Beyond that they scroll with the wheel, half an icon showing that there are
+more. Start stays. The app that comes forward scrolls into view, and a drag scrolls
+at the ends.
 
 ## Planned
 
 Wanted, in no fixed order. Nothing of it is built.
 
-- **Our own panels** for Start, the volume, notifications and widgets, in place of
-  asking Windows for its. Winoxide itself then lives in Start.
-- **Many apps.** Now they draw closer together, down to 20 px each, and then run
-  out of room. Instead: a limit, beyond which the apps scroll. Start stays where it
-  is, outside what scrolls. To mind: the app that comes forward scrolls into view,
-  a drag scrolls at the ends, and previews and menus follow their icon.
-- **Widgets.** A container at the left of the bar, with a system of its own. The
-  first one shows what is playing, with its controls, and is only there while
-  something plays (`GlobalSystemMediaTransportControlsSessionManager`, also a way to
-  previews' buttons for players). Others, such as the weather, come later, so a
-  widget says itself how wide it is, when it is there and what it opens.
+- **Our own panels** for Start, the volume and notifications, in place of asking
+  Windows for its. Winoxide itself then lives in Start.
+- **More widgets**, such as the weather.

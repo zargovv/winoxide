@@ -5,6 +5,7 @@ use async_channel::Sender as Events;
 use gpui::{Bounds, Point};
 
 use super::{Event, Now, Panel};
+use crate::media::Ask;
 use crate::mica::Paper;
 use crate::notice::Press;
 
@@ -60,6 +61,15 @@ impl Sound {
   }
   pub fn step(&self, _by: f32) {}
   pub fn mute(&self) {}
+}
+
+pub struct Player;
+
+impl Player {
+  pub fn start(_events: Events<Event>) -> std::io::Result<Self> {
+    Ok(Self)
+  }
+  pub fn ask(&self, _source: &str, _what: Ask) {}
 }
 
 #[must_use]
@@ -126,6 +136,9 @@ pub fn papered() -> Option<std::time::SystemTime> {
 }
 
 // Dropping them means something on Windows.
+impl Drop for Player {
+  fn drop(&mut self) {}
+}
 impl Drop for Network {
   fn drop(&mut self) {}
 }

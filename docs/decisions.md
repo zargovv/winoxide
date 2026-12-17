@@ -157,3 +157,9 @@ still hold us.
 41. **A preview's picture only fades.** Windows draws it and places it on whole
     pixels; moving it along with its panel would judder. The panel, the titles and
     the buttons are ours and move as all else.
+42. **Controls of what plays come from Windows' media sessions**, not from the
+    buttons programs add to the taskbar's previews: those go an undocumented way
+    that can only be taken over as a whole ([taskbar.md](taskbar.md)).
+43. **Too many apps scroll**, instead of drawing closer together: an icon keeps its
+    size and its place to click. Start stays outside of it.
+44. **A widget says itself whether it is there**; the bar only gives it a place.

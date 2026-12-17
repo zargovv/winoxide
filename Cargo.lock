@@ -4587,6 +4587,7 @@ dependencies = [
  "settings",
  "windows 0.61.3",
  "windows-core 0.61.2",
+ "windows-future 0.2.1",
 ]
 
 [[package]]

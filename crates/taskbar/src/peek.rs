@@ -20,8 +20,10 @@ use lithe::{Emerge, Key, SpringCfg, hp, interactive, interactive_in, layer, smoo
 use look::Theme;
 
 use crate::bar::{GAP, View};
-use crate::draw::{NAME, Piece, on, placed};
+use crate::draw::{NAME, Piece, SMALL, on, placed};
 use crate::plan::{MARGIN, PAD, Plan, whole};
+use crate::state::Playing;
+use crate::strip::STRIP;
 use crate::sys::{self, Live};
 
 /// How long the pointer rests on an icon, on the next one while there is a
@@ -39,6 +41,10 @@ const HEAD: f32 = 30.0;
 const INSET: f32 = 8.0;
 const AROUND: f32 = 6.0;
 const BETWEEN: f32 = 2.0;
+/// What plays has so much room at least, and over it the name of its window
+/// where there are no cards.
+const PLAYS: f32 = 264.0;
+const LINE: f32 = 24.0;
 /// Smaller than this, nothing can be told apart.
 const SMALLEST: f32 = 0.5;
 
@@ -92,11 +98,61 @@ pub fn cards(shapes: &[f32], most: f32) -> Option<(Vec<Card>, gpui::Size<Pixels>
   Some((made, size(px(all(s)), px(card + AROUND * 2.0))))
 }
 
+/// What is on a panel, and how large that is. All from its upper left corner.
+#[derive(Debug, PartialEq)]
+pub struct Laid {
+  pub cards: Vec<Card>,
+  /// The name of a window that has no card.
+  name: Option<Bounds<Pixels>>,
+  /// What plays, below the rest.
+  strip: Option<Bounds<Pixels>>,
+  pub size: gpui::Size<Pixels>,
+}
+
+/// Puts cards for windows of these `shapes` on a panel, and under them what
+/// `plays`. None if there is nothing, or the cards would be too small.
+#[must_use]
+pub fn lay(shapes: &[f32], plays: bool, most: f32) -> Option<Laid> {
+  if !plays {
+    let (cards, size) = cards(shapes, most)?;
+    return Some(Laid {
+      cards,
+      name: None,
+      strip: None,
+      size,
+    });
+  }
+  let some = cards(shapes, most);
+  if some.is_none() && !shapes.is_empty() {
+    return None;
+  }
+  let bare = some.is_none();
+  let (mut cards, mut panel) = some.unwrap_or((Vec::new(), size(px(0.), px(AROUND + LINE))));
+  let wide = panel.width.max(px(PLAYS + AROUND * 2.0));
+  let aside = point((wide - panel.width) / 2.0, px(0.));
+  for card in &mut cards {
+    card.at.origin += aside;
+    card.picture.origin += aside;
+  }
+  let inner = wide - px(AROUND * 2.0);
+  let top = panel.height;
+  panel = size(wide, top + px(STRIP + AROUND));
+  Some(Laid {
+    cards,
+    name: bare.then(|| Bounds::new(point(px(AROUND), px(AROUND)), size(inner, px(LINE)))),
+    strip: Some(Bounds::new(point(px(AROUND), top), size(inner, px(STRIP)))),
+    size: panel,
+  })
+}
+
 /// The panel of one app, open or on its way out.
 pub struct Peek {
   app: String,
   open: bool,
   windows: Vec<(isize, SharedString)>,
+  /// What it plays, and the app or its window in words.
+  plays: Option<Playing>,
+  name: SharedString,
   /// Where it is, open.
   full: Bounds<Pixels>,
 }
@@ -149,7 +205,7 @@ impl View {
       return Some(fixed.clone());
     }
     let dragged = self.grab.as_ref().is_some_and(|g| g.moved);
-    if !self.state.read(cx).peek || self.menus.is_open() || self.pop || dragged {
+    if self.menus.is_open() || self.pop || dragged {
       return None;
     }
     let pointer = window.mouse_position();
@@ -162,7 +218,9 @@ impl View {
     let app = hovered.strip_prefix("app:")?;
     let mut shown = self.shown.iter().filter(|s| !s.gone);
     let entry = &shown.find(|s| s.entry.app == app)?.entry;
-    let some = !entry.here.is_empty() && self.peeks.done.as_deref() != Some(app);
+    let state = self.state.read(cx);
+    let some = state.peek && !entry.here.is_empty() || state.playing_in(entry).is_some();
+    let some = some && self.peeks.done.as_deref() != Some(app);
     some.then(|| app.to_string())
   }
 
@@ -216,6 +274,8 @@ impl View {
         app,
         open: true,
         windows: Vec::new(),
+        plays: None,
+        name: SharedString::default(),
         full: Bounds::default(),
       });
     }
@@ -252,7 +312,7 @@ impl View {
     button: Bounds<Pixels>,
     p: &Plan,
     window: &Window,
-  ) -> Option<Vec<Card>> {
+  ) -> Option<Laid> {
     let owner = desktop::window_id(window);
     let shapes: Vec<f32> = peek
       .windows
@@ -266,10 +326,11 @@ impl View {
       .collect();
     let scale = self.monitor.scale;
     let screen = f32::from(window.viewport_size().width);
-    let Some((cards, large)) = cards(&shapes, screen - MARGIN * 2.0) else {
+    let Some(laid) = lay(&shapes, peek.plays.is_some(), screen - MARGIN * 2.0) else {
       peek.open = false;
       return None;
     };
+    let large = laid.size;
     let x = f32::from(button.center().x - large.width / 2.0);
     let most = screen - f32::from(large.width) - MARGIN;
     let top = f32::from(p.main.top()) - GAP * 2.0 - f32::from(large.height);
@@ -280,9 +341,10 @@ impl View {
     if peek.open {
       peek.full = Bounds::new(origin, large);
     }
-    Some(cards)
+    Some(laid)
   }
 
+  #[expect(clippy::too_many_lines, reason = "one panel, built in order")]
   fn preview(
     &mut self,
     peek: &mut Peek,
@@ -293,17 +355,27 @@ impl View {
   ) -> Option<(AnyElement, Bounds<Pixels>)> {
     let mut shown = self.shown.iter().filter(|s| !s.gone);
     let here = shown.find(|s| s.entry.app == peek.app);
-    let here = here.map(|s| s.entry.here.clone()).unwrap_or_default();
-    if here.is_empty() {
+    let entry = here.map(|s| s.entry.clone());
+    let state = self.state.read(cx);
+    let plays = entry.as_ref().and_then(|e| state.playing_in(e));
+    let mut here = entry.as_ref().map(|e| e.here.clone()).unwrap_or_default();
+    if !state.peek && self.peeks.fixed.is_none() {
+      here.clear();
+    }
+    if here.is_empty() && plays.is_none() {
       // Its last window was closed: what is seen goes.
       peek.open = false;
-    } else {
-      let seen = &self.state.read(cx).seen.windows;
+    } else if peek.open || peek.windows.is_empty() && peek.plays.is_none() {
+      let seen = &state.seen.windows;
       let title = |id: &isize| {
         let w = seen.iter().find(|w| w.id == *id)?;
         Some((*id, w.title.clone().into()))
       };
       peek.windows = here.iter().filter_map(title).collect();
+      peek.plays = plays;
+      if let Some(entry) = &entry {
+        peek.name = self.name(entry, cx);
+      }
     }
     let key = Key::new("peek:").join(&peek.app);
     let spring = if peek.open {
@@ -317,7 +389,7 @@ impl View {
       return None;
     }
     let button = self.anchors.get(&format!("app:{}", peek.app))?;
-    let cards = self.lay_out(peek, button, p, window)?;
+    let laid = self.lay_out(peek, button, p, window)?;
     let scale = self.monitor.scale;
     let full = peek.full;
     let now = Emerge::of(full, button).now(there);
@@ -332,7 +404,7 @@ impl View {
       shadow: look::shadow(t.shadow, 0.6),
     };
     let mut inside = Vec::new();
-    for (i, (card, (id, title))) in cards.iter().zip(&peek.windows).enumerate() {
+    for (i, (card, (id, title))) in laid.cards.iter().zip(&peek.windows).enumerate() {
       let wait = 0.025 * i.min(6) as f32 * on(peek.open);
       let came = self
         .m
@@ -344,17 +416,42 @@ impl View {
           wait,
         )
         .clamp(0.0, 1.0);
-      let el = self.card(*id, title, *card, &peek.app, t, cx);
+      let live = self.peeks.lives.get(id).and_then(Option::as_ref);
+      let bare = live.and_then(Live::shape).is_none();
+      let el = self.card(*id, title, (*card, bare), &peek.app, t, cx);
       let at = full.origin + card.at.origin;
       let el = placed(f32::from(at.x), f32::from(at.y), scale, el);
       let el = layer(div().absolute().inset_0().child(el)).opacity(came);
       inside.push(el.offset(0.0, (1.0 - came) * 6.0).into_any_element());
-      // Last to come and first to go: it can't go along with the rest.
-      let lit = smooth(0.55, 1.0, there.min(1.0)) * came;
+      // It can't go along with the rest, so it comes once most of the panel is
+      // there. Until then its place is empty, not filled with something else.
+      let lit = smooth(0.4, 0.85, there.min(1.0)) * came;
       let place = Bounds::new(full.origin + card.picture.origin, card.picture.size);
       let place = self.physical(place);
       if let Some(Some(live)) = self.peeks.lives.get_mut(id) {
         live.place(place, lit);
+      }
+    }
+    let on_it = |b: Bounds<Pixels>| (full.origin + b.origin).map(f32::from);
+    if let Some(name) = laid.name {
+      let words = div()
+        .w(name.size.width)
+        .h(name.size.height)
+        .px(px(4.))
+        .flex()
+        .items_center()
+        .child(div().min_w_0().truncate().child(peek.name.clone()))
+        .text_size(px(SMALL))
+        .text_color(t.dim);
+      let at = on_it(name);
+      inside.push(placed(at.x, at.y, scale, words));
+    }
+    if let Some(strip) = laid.strip {
+      let place = format!("plays:{}", peek.app);
+      let wide = f32::from(strip.size.width);
+      let at = on_it(strip);
+      if let Some(el) = self.strip(&place, None, peek.plays.clone(), wide, t, cx) {
+        inside.push(placed(at.x, at.y, scale, el));
       }
     }
     let (zoom, about) = zoom(full, now);
@@ -380,12 +477,12 @@ impl View {
   }
 
   /// A window's card without its picture: its title, a button to close it,
-  /// and the app's icon where there is no picture.
+  /// and a sign where Windows has no picture (`bare`).
   fn card(
     &mut self,
     id: isize,
     title: &SharedString,
-    card: Card,
+    (card, bare): (Card, bool),
     app: &str,
     t: &Theme,
     cx: &mut Context<Self>,
@@ -443,18 +540,20 @@ impl View {
       )
       .child(layer(close).opacity(hover));
     let picture = card.picture - card.at.origin;
-    let none = div()
-      .absolute()
-      .left(picture.left())
-      .top(picture.top())
-      .w(picture.size.width)
-      .h(picture.size.height)
-      .rounded(px(6.))
-      .bg(t.row.opacity(0.5))
-      .flex()
-      .items_center()
-      .justify_center()
-      .child(icon("window", 20.0, t.faint));
+    let none = bare.then(|| {
+      div()
+        .absolute()
+        .left(picture.left())
+        .top(picture.top())
+        .w(picture.size.width)
+        .h(picture.size.height)
+        .rounded(px(6.))
+        .bg(t.row.opacity(0.5))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon("window", 20.0, t.faint))
+    });
     let el = div()
       .id(SharedString::from(key.clone()))
       .relative()
@@ -462,7 +561,7 @@ impl View {
       .h(card.at.size.height)
       .rounded(px(9.))
       .bg(light)
-      .child(none)
+      .children(none)
       .child(head)
       .on_click(cx.listener(move |v, _, _, cx| {
         v.peeks.shut(None);
@@ -505,6 +604,25 @@ mod tests {
       last = card.at.right();
     }
     assert!((panel.width - last - px(AROUND)).abs() < px(0.01));
+  }
+
+  #[test]
+  fn what_plays_is_under_the_cards_or_alone_with_a_name() {
+    let plain = lay(&[0.5], false, 1908.0).expect("one fits");
+    let plays = lay(&[0.5], true, 1908.0).expect("one fits");
+    let strip = plays.strip.expect("something plays");
+    assert!(plain.strip.is_none() && plays.name.is_none());
+    assert!(strip.top() >= plays.cards[0].at.bottom() && strip.bottom() < plays.size.height);
+    let middle = plays.cards[0].at.center().x - plays.size.width / 2.0;
+    assert!(middle.abs() < px(0.01), "a narrow card is in the middle");
+    let alone = lay(&[], true, 1908.0).expect("it needs no window");
+    let (name, strip) = (alone.name.expect("a name"), alone.strip.expect("a strip"));
+    assert!(alone.cards.is_empty() && name.bottom() <= strip.top());
+    assert!(lay(&[], false, 1908.0).is_none());
+    assert!(
+      lay(&[1.6; 40], true, 1908.0).is_none(),
+      "a click has the list"
+    );
   }
 
   #[test]
