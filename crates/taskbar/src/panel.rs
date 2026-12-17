@@ -10,7 +10,7 @@ use lithe::widgets::icon;
 use lithe::{Key, SpringCfg, hp, interactive, layer, mix, press_scale};
 use look::{MenuHost as _, Theme};
 
-use crate::bar::{GAP, View};
+use crate::bar::{GAP, START, View};
 use crate::draw::{NAME, on, placed};
 use crate::plan::{MARGIN, Plan, whole};
 use crate::widgets::MEDIA;
@@ -23,9 +23,14 @@ pub const LINE: f32 = 34.0;
 pub const RULE: f32 = 11.0;
 
 /// The buttons of the bar that open one.
-pub const BUTTONS: [&str; 5] = [MEDIA, "net", "sound", "battery", "clock"];
+pub const BUTTONS: [&str; 6] = [START, MEDIA, "net", "sound", "battery", "clock"];
 /// Every row there is, by its key.
-const ROWS: [&str; 20] = [
+const ROWS: [&str; 25] = [
+  "find",
+  "apps",
+  "pinned",
+  "cells",
+  "start.end",
   "media",
   "notes",
   "list",
@@ -86,6 +91,7 @@ impl Together {
   /// What a button opens, from the left.
   fn columns(self, button: &str) -> &'static [Column] {
     match (self, button) {
+      (_, START) => &[Column::Apps, Column::Pinned],
       (_, MEDIA) => &[Column::Media],
       (Self::All, _) => &[Column::Links, Column::Sound, Column::Notes, Column::Day],
       (_, "clock") => &[Column::Notes, Column::Day],
@@ -99,6 +105,8 @@ impl Together {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Column {
+  Apps,
+  Pinned,
   Links,
   Power,
   Sound,
@@ -155,6 +163,9 @@ impl View {
     let links = columns.contains(&Column::Links) || columns.contains(&Column::Power);
     if columns.contains(&Column::Day) {
       self.month = 0;
+    }
+    if links {
+      self.devices = false;
     }
     let notes = columns.contains(&Column::Notes);
     if notes {
@@ -223,7 +234,8 @@ impl View {
       SpringCfg::SNAPPY
     };
     let key = Key::new("panel:").join(button);
-    let there = self.m.spring(key, on(open), spring);
+    // It is forgotten once it is gone, and comes from nothing again.
+    let there = self.m.spring_from(key, 0.0, on(open), spring);
     let columns = self.columns(button, cx);
     // What is in it is in the one that is open now.
     let taken = self.panel.is_some_and(|b| {
@@ -245,6 +257,8 @@ impl View {
     let mut made = Vec::new();
     for column in columns {
       made.push(match column {
+        Column::Apps => self.app_rows(t, cx),
+        Column::Pinned => self.pinned_rows(t, cx),
         Column::Links => self.links_rows(powered, t, cx),
         Column::Power => self.power_rows(t, cx),
         Column::Sound => self.sound_rows(t, cx),

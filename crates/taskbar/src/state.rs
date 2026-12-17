@@ -1,7 +1,7 @@
 //! What all bars share: the windows there are, the pins, the icons, the
 //! clock. Each screen's bar only draws it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +15,7 @@ use lithe::platform::desktop::{self, Monitor};
 use plugin::{Home, PartOfScreen, Sign};
 
 use crate::Choices;
+use crate::apps::App;
 use crate::bar::View;
 use crate::media::{Ask, Can, Cover, Media, Stage, belongs, ordered};
 use crate::mica::material;
@@ -22,12 +23,17 @@ use crate::model::{Entry, Order, Pin, Seen, Win, arrange, entries, read_pins, wr
 use crate::notice::{Notice, Places, Press};
 use crate::panel::Together;
 use crate::plan::{HEIGHT, MARGIN};
+use crate::queue::{Give, queue};
 use crate::sys::{
-  self, Aside, Event, Layout, Layouts, Linked, Links, Listener, Mixer, Mode, Net, Network, Notes,
-  Now, Player, Radio, SYSTEM, Sound, Tray, Voice, Volume,
+  self, Aside, End, Event, Layout, Layouts, Linked, Links, Listener, Mixer, Mode, Net, Network,
+  Notes, Now, Player, Radio, SYSTEM, Sound, Tray, Voice, Volume,
 };
 
 const PINS: &str = "taskbar-pins.txt";
+/// The apps in Start, one a line.
+const STARTERS: &str = "start-pins.txt";
+/// The list of apps is asked for again after this.
+const STALE: Duration = Duration::from_secs(20);
 const PLACES: &str = "taskbar-tray.txt";
 /// Our own apps, as their windows call themselves, and as Winoxide does.
 pub const OURS: [(&str, &str, &str, u16); 2] = [
@@ -42,6 +48,12 @@ pub const ICON: f32 = 24.0;
 const CHANGED: Duration = Duration::from_millis(400);
 /// How long Windows may take to do what the user asked for.
 const LATE: Duration = Duration::from_secs(5);
+/// So many icons are looked up at a time.
+const LOOKERS: usize = 4;
+/// And to find a device that may be off.
+const JOINS: Duration = Duration::from_secs(12);
+/// How large icons are among those in Start.
+pub const LARGE: f32 = 32.0;
 /// How long what was paused stays in the widget.
 const PAUSED: Duration = Duration::from_secs(300);
 /// A cover that is gone is still drawn for a moment.
@@ -169,7 +181,7 @@ pub struct State {
   order: Order,
   pub pins: Vec<Pin>,
   pub known: HashMap<String, Known>,
-  asked: async_channel::Sender<Asked>,
+  asked: Give<Asked>,
   /// The sides icons are needed in.
   sides: Vec<u32>,
   events: Events<Event>,
@@ -207,6 +219,22 @@ pub struct State {
   wish: Option<(Wish, Instant)>,
   /// Which of the panels are one.
   pub together: Together,
+  /// All apps there are, when they were asked for, and which are in Start.
+  pub apps: Arc<Vec<App>>,
+  pub listed: bool,
+  asked_at: Option<Instant>,
+  listing: Task<()>,
+  pub starters: Vec<String>,
+  /// The user hasn't chosen those yet.
+  unchosen: bool,
+  /// Icons that are there in the size Start has them, too.
+  large: HashSet<String>,
+  /// Start is Windows' own.
+  pub theirs: bool,
+  /// A test: the session isn't ended.
+  dry: bool,
+  /// A Bluetooth device that is to be connected, or not.
+  joining: Option<(u128, bool, Instant)>,
   pub notes: Notes,
   listener: Option<Listener>,
   /// The screen whose bar shows them, and when the latest that was seen came.
@@ -252,21 +280,14 @@ impl State {
       peek,
       widgets,
       together,
+      theirs,
     }: Choices,
     cx: &mut Context<Self>,
   ) -> Self {
-    let pins = settings::path(PINS).and_then(|f| std::fs::read_to_string(f).ok());
-    let pins = pins.map_or_else(
-      || {
-        let ours = OURS.map(|(app, ..)| Pin {
-          app: app.into(),
-          program: String::new(),
-        });
-        ours.into()
-      },
-      |text| read_pins(&text),
-    );
+    let pins = kept_pins();
     let places = settings::path(PLACES).and_then(|f| std::fs::read_to_string(f).ok());
+    let starters = settings::path(STARTERS).and_then(|f| std::fs::read_to_string(f).ok());
+    let starters = starters.map(|t| t.lines().map(Into::into).collect());
     let sound = Sound::start(events.clone());
     if let Err(e) = &sound {
       eprintln!("taskbar: no volume: {e}");
@@ -321,6 +342,16 @@ impl State {
       linked: None,
       wish: None,
       together,
+      apps: Arc::default(),
+      listed: false,
+      asked_at: None,
+      listing: Task::ready(()),
+      unchosen: starters.is_none(),
+      starters: starters.unwrap_or_default(),
+      large: HashSet::new(),
+      theirs,
+      dry: check,
+      joining: None,
       notes: Notes::default(),
       listener,
       noting: None,
@@ -345,7 +376,7 @@ impl State {
       _learning: learning,
     };
     // Looked at once, so that the panel has something to show at first.
-    drop(Linked::start(state.events.clone()));
+    drop(Linked::start(Links::default(), state.events.clone()));
     state.learn();
     state.paint(Duration::ZERO, cx);
     state
@@ -544,22 +575,26 @@ impl State {
 
   /// Icons and names are looked up on a thread of their own, which ends when
   /// nobody can ask it any more.
-  fn learning(cx: &mut Context<Self>) -> (async_channel::Sender<Asked>, Task<()>) {
-    let (asked, todo) = async_channel::unbounded::<Asked>();
+  fn learning(cx: &mut Context<Self>) -> (Give<Asked>, Task<()>) {
+    let (asked, todo) = queue::<Asked>();
     let (tell, learned) = async_channel::unbounded();
-    let thread = std::thread::Builder::new()
-      .name("taskbar-icons".into())
-      .spawn(move || {
-        icons::prepare();
-        while let Ok((app, program, sides)) = todo.recv_blocking() {
-          let found = look_up(&app, &program, &sides);
-          if tell.send_blocking((app, found)).is_err() {
-            return;
+    // Some icons take seconds: the others don't wait for them.
+    for _ in 0..LOOKERS {
+      let (todo, tell) = (todo.clone(), tell.clone());
+      let thread = std::thread::Builder::new()
+        .name("taskbar-icons".into())
+        .spawn(move || {
+          icons::prepare();
+          while let Some((app, program, sides)) = todo.next() {
+            let found = look_up(&app, &program, &sides);
+            if tell.send_blocking((app, found)).is_err() {
+              return;
+            }
           }
-        }
-      });
-    if let Err(e) = thread {
-      eprintln!("taskbar: no icons: {e}");
+        });
+      if let Err(e) = thread {
+        eprintln!("taskbar: no icons: {e}");
+      }
     }
     let learning = cx.spawn(async move |this, cx| {
       while let Ok((app, (icons, name))) = learned.recv().await {
@@ -594,7 +629,7 @@ impl State {
       .collect();
     for (app, program) in new {
       if self.known.insert(app.clone(), Known::default()).is_none() {
-        let _ = self.asked.try_send((app, program, self.sides.clone()));
+        self.asked.push((app, program, self.sides.clone()));
       }
     }
   }
@@ -617,8 +652,11 @@ impl State {
           let all: HashMap<_, _> = all.collect();
           for (app, program) in all {
             let asked = (app.clone(), program.clone(), self.sides.clone());
-            let _ = self.asked.try_send(asked);
+            self.asked.push(asked);
           }
+          // Start asks again for what it shows.
+          self.asked_at = None;
+          self.large.clear();
         }
         self.opening = Self::open(SETTLED, cx);
         return;
@@ -736,7 +774,7 @@ impl State {
       let app = self.app_of(&voice.id);
       if voice.id.contains('\\') && !self.known.contains_key(app) {
         let asked = (app.to_string(), voice.id.clone(), self.sides.clone());
-        let _ = self.asked.try_send(asked);
+        self.asked.push(asked);
       }
     }
     // They keep their places, whoever plays: Windows goes last.
@@ -763,6 +801,14 @@ impl State {
         self.wish = None;
       }
     }
+    let joined = |d: &sys::Paired| {
+      self
+        .joining
+        .is_some_and(|(id, on, _)| d.id == id && d.connected == on)
+    };
+    if now.devices.iter().any(joined) {
+      self.joining = None;
+    }
     self.links = now;
   }
 
@@ -773,7 +819,7 @@ impl State {
     } else if let Some((at, _)) = &mut self.linked {
       *at = screen;
     } else {
-      let linked = Linked::start(self.events.clone());
+      let linked = Linked::start(self.links.clone(), self.events.clone());
       self.linked = linked.ok().map(|l| (screen, l));
     }
   }
@@ -909,7 +955,7 @@ impl State {
       if !note.app.is_empty() && !self.known.contains_key(&note.app) {
         self.known.insert(note.app.clone(), Known::default());
         let asked = (note.app.clone(), String::new(), self.sides.clone());
-        let _ = self.asked.try_send(asked);
+        self.asked.push(asked);
       }
     }
     self.notes = now;
@@ -979,6 +1025,143 @@ impl State {
     }
     self.keep_pins(cx);
     cx.notify();
+  }
+
+  /// Asks Windows which apps there are, unless it was just asked.
+  pub fn list_apps(&mut self, cx: &mut Context<Self>) {
+    if self.asked_at.is_some_and(|at| at.elapsed() < STALE) {
+      return;
+    }
+    self.asked_at = Some(Instant::now());
+    self.listing = cx.spawn(async move |this, cx| {
+      let all = cx.background_spawn(async { sys::apps() }).await;
+      this.update(cx, |s, cx| s.hear_apps(all, cx)).ok();
+    });
+  }
+
+  fn hear_apps(&mut self, mut all: Vec<App>, cx: &mut Context<Self>) {
+    all.retain(|a| OURS.iter().all(|(own, ..)| *own != a.id));
+    all.extend(OURS.map(|(id, _, name, _)| App {
+      id: id.into(),
+      name: name.into(),
+      program: String::new(),
+    }));
+    if self.unchosen {
+      // At first, what is on the bar.
+      let own = |p: &Pin| all.iter().find(|a| a.id == p.app || a.window() == p.app);
+      let own = self.pins.iter().filter_map(own).map(|a| a.id.clone());
+      self.starters = own.collect();
+    }
+    let chosen = self.starters.iter().filter(|id| !self.large.contains(*id));
+    let chosen: Vec<_> = chosen.cloned().collect();
+    for id in chosen {
+      self.look_at(&id, true);
+    }
+    self.listed = true;
+    self.apps = Arc::new(all);
+    cx.notify();
+  }
+
+  /// Has the icons of these looked up if they aren't known.
+  pub fn look_for(&mut self, ids: &[String]) {
+    // The last that is asked for comes first.
+    for id in ids.iter().rev() {
+      if !self.known.contains_key(id) {
+        self.look_at(id, false);
+      }
+    }
+  }
+
+  /// Has an app's icon looked up by its id, also as large as in Start.
+  fn look_at(&mut self, id: &str, large: bool) {
+    let mut wanted = self.sides.clone();
+    if large {
+      self.large.insert(id.into());
+      wanted.extend(sides(LARGE));
+      wanted.sort_unstable();
+      wanted.dedup();
+    }
+    self.known.entry(id.into()).or_default();
+    self.asked.push((id.into(), String::new(), wanted));
+  }
+
+  /// Puts an app in Start, or takes it out.
+  pub fn keep_in_start(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+    self.unchosen = false;
+    self.starters.retain(|s| s != id);
+    if on {
+      self.starters.push(id.into());
+      self.look_at(id, true);
+    }
+    self.keep(STARTERS, self.starters.join("\n"), cx);
+    cx.notify();
+  }
+
+  pub fn pin_app(&mut self, app: &str, program: &str, on: bool, cx: &mut Context<Self>) {
+    self.pin(app, on, cx);
+    if let Some(pin) = self.pins.iter_mut().find(|p| p.app == app)
+      && pin.program.is_empty()
+    {
+      pin.program = program.into();
+      self.learn();
+      self.keep_pins(cx);
+    }
+  }
+
+  /// The program of an app, if a window or a pin tells it.
+  #[must_use]
+  pub fn program_of(&self, app: &str) -> String {
+    let windows = self.seen.windows.iter().map(|w| (&w.app, &w.program));
+    let pins = self.pins.iter().map(|p| (&p.app, &p.program));
+    let mut all = windows.chain(pins);
+    all
+      .find(|(a, _)| *a == app)
+      .map(|(_, p)| p.clone())
+      .unwrap_or_default()
+  }
+
+  /// Starts an app from Windows' list, as Windows would.
+  pub fn start(&self, id: &str, cx: &Context<Self>) {
+    if OURS.iter().any(|(own, ..)| *own == id) {
+      return self.launch(id, cx);
+    }
+    let (id, home) = (id.to_string(), self.home.clone());
+    cx.background_spawn(async move {
+      if let Err(why) = sys::launch(&id, "") {
+        home.say("It did not start", &why);
+      }
+    })
+    .detach();
+  }
+
+  pub fn end_session(&self, how: End, cx: &Context<Self>) {
+    if self.dry {
+      eprintln!("taskbar: would end the session: {how:?}");
+      return;
+    }
+    let home = self.home.clone();
+    cx.background_spawn(async move {
+      if let Err(why) = sys::end_session(how) {
+        home.say("Windows did not do it", &why);
+      }
+    })
+    .detach();
+  }
+
+  /// Connects a Bluetooth device, or lets go of it.
+  pub fn join(&mut self, id: u128, on: bool, cx: &mut Context<Self>) {
+    self.joining = Some((id, on, Instant::now()));
+    if let Some((_, linked)) = &self.linked {
+      linked.connect(id, on);
+    }
+    cx.notify();
+  }
+
+  /// Whether a device is just being connected, or let go.
+  #[must_use]
+  pub fn joining(&self, id: u128) -> Option<bool> {
+    let (which, on, at) = self.joining?;
+    (which == id && at.elapsed() < JOINS).then_some(on)
   }
 
   /// Starts an app, or one more window of it.
@@ -1195,6 +1378,41 @@ impl State {
     self.heard(Event::Media(all), cx);
   }
 
+  /// What apps called so offer, but not what was opened with them.
+  fn demo_jumps(&self, which: &str) {
+    let mut known: Vec<_> = self
+      .apps
+      .iter()
+      .map(|a| (a.window(), a.program.clone()))
+      .collect();
+    known.retain(|(app, program)| (app.clone() + program).to_lowercase().contains(which));
+    for (app, program) in known {
+      for group in sys::jumps(&app, &program) {
+        let tasks = group.kind == crate::jump::Kind::Tasks;
+        let names: Vec<_> = group.rows.iter().map(|(n, _)| n.as_str()).collect();
+        let names = if tasks {
+          names.join(", ")
+        } else {
+          String::new()
+        };
+        eprintln!("jumps: {app}: {} rows, tasks: {names}", group.rows.len());
+      }
+    }
+  }
+
+  fn demo_counts(&self) {
+    let all = &self.links.devices;
+    let of = |f: fn(&sys::Paired) -> bool| all.iter().filter(|d| f(d)).count();
+    eprintln!(
+      "apps {}, in start {}; paired {}, connected {}, can {}",
+      self.apps.len(),
+      self.starters.len(),
+      all.len(),
+      of(|d| d.connected),
+      of(|d| d.can)
+    );
+  }
+
   /// For `TASKBAR_DEMO`, on the main screen: `apart`, `together`, `tuck`, `keep`, `stretch`, `all`, `own`; `click 2`, `menu 2`, `menu start`: the
   /// third app; `front 2`: as if it was in front; `key down`; `over`: the pointer is there; `out`;
   /// `name app:…`: the pointer rests on something; `pop`: the tray's popup; `grab app 1`, `grab tray 0`,
@@ -1208,6 +1426,8 @@ impl State {
       "tuck" => self.choose(self.apart, When::Tuck, cx),
       "keep" => self.choose(self.apart, When::Keep, cx),
       "stretch" => self.choose(self.apart, When::Stretch, cx),
+      _ if step.starts_with("jumps ") => self.demo_jumps(&step[6..]),
+      "apps" | "paired" => self.demo_counts(),
       // How many there really are, but not what they say.
       "count" => eprintln!("notes: {}, new {}", self.notes.all.len(), self.news()),
       // Takes those away that a test sent, by their title.
@@ -1297,6 +1517,21 @@ impl State {
       }
     }
   }
+}
+
+/// Those on the bar. At first, our own.
+fn kept_pins() -> Vec<Pin> {
+  let pins = settings::path(PINS).and_then(|f| std::fs::read_to_string(f).ok());
+  pins.map_or_else(
+    || {
+      let ours = OURS.map(|(app, ..)| Pin {
+        app: app.into(),
+        program: String::new(),
+      });
+      ours.into()
+    },
+    |text| read_pins(&text),
+  )
 }
 
 /// The sides something this large has, in pixels, on the screens there are.

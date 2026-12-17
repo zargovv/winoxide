@@ -6,13 +6,16 @@ use gpui::{
   StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use lithe::widgets::icon;
-use lithe::{Key, SegmentedStyle, SpringCfg, hp, interactive, layer, mix, press_scale, segmented};
+use lithe::{
+  Key, SegmentedStyle, SpringCfg, hp, interactive, layer, mix, press_scale, scroll_area, segmented,
+  swap_style,
+};
 use look::Theme;
 
 use crate::bar::View;
 use crate::draw::{NAME, SMALL, on};
 use crate::panel::{INNER, LINE, Row, row, ruled};
-use crate::sys::{self, Battery, Links, Mode, Net, Panel, Radio};
+use crate::sys::{self, Battery, Links, Mode, Net, Paired, Panel, Radio};
 
 /// The network, or the battery, in two lines.
 const HEAD: f32 = 52.0;
@@ -22,6 +25,10 @@ const BETWEEN: f32 = 6.0;
 const AFTER: f32 = 4.0;
 const ACROSS: usize = 3;
 const MODE: f32 = 64.0;
+/// Above the Bluetooth devices, and each of them: where there are more, one
+/// is cut, which shows it.
+const TOP: f32 = 34.0;
+const DEVICE: f32 = 32.0;
 
 /// What a tile does.
 #[derive(Clone, Copy)]
@@ -56,9 +63,10 @@ fn tiles(links: &Links) -> Vec<Tile> {
     });
   }
   if let Some(on) = links.bluetooth {
-    let label = match links.devices.as_slice() {
-      [only] if on => only.as_str(),
-      [_, ..] if on => &format!("{} devices", links.devices.len()),
+    let there: Vec<_> = links.devices.iter().filter(|d| d.connected).collect();
+    let label = match there.as_slice() {
+      [only] if on => only.name.as_str(),
+      [_, ..] if on => &format!("{} devices", there.len()),
       _ => "Bluetooth",
     };
     let does = Does::Turn(Radio::Bluetooth, "ms-settings:bluetooth");
@@ -173,7 +181,9 @@ impl View {
     });
     let each: Vec<_> = each.collect();
     let grid = div().relative().h(px(high)).children(each);
-    rows.push(row("tiles", high, grid.into_any_element()));
+    let there = self.devices && links.bluetooth == Some(true);
+    let grid = self.turned(there, grid.into_any_element(), &links, high, t, cx);
+    rows.push(row("tiles", high, grid));
     if powered && let Some(mode) = links.mode {
       rows.push(ruled("mode", MODE, self.mode(mode, t, cx), t));
     }
@@ -182,6 +192,144 @@ impl View {
     });
     rows.push(ruled("links.end", LINE, end, t));
     rows
+  }
+
+  /// The tiles, or in their place the Bluetooth devices.
+  fn turned(
+    &mut self,
+    there: bool,
+    tiles: AnyElement,
+    links: &Links,
+    high: f32,
+    t: &Theme,
+    cx: &Context<Self>,
+  ) -> AnyElement {
+    let reduced = self.m.reduced();
+    let mut tiles = Some(tiles);
+    let mut drawn = Vec::new();
+    for l in self.m.swap("tiles:devices", u64::from(there)) {
+      let el = if l.id == 0 {
+        tiles.take()
+      } else {
+        Some(self.paired(&links.devices, high, t, cx))
+      };
+      let Some(el) = el else { continue };
+      let style = swap_style(l, reduced);
+      let way = if l.id == 0 { -1.0 } else { 1.0 };
+      let off = if reduced {
+        0.0
+      } else {
+        way * (1.0 - l.presence) * 20.0
+      };
+      let el = layer(div().absolute().inset_0().child(el));
+      let el = el.opacity(style.opacity).blur(style.blur * 0.4);
+      drawn.push(el.offset(off, 0.0));
+    }
+    let all = div().relative().w(px(INNER)).h(px(high)).children(drawn);
+    all.into_any_element()
+  }
+
+  fn paired(&mut self, devices: &[Paired], high: f32, t: &Theme, cx: &Context<Self>) -> AnyElement {
+    let back = self.small("devices:back", "Bluetooth", Some("back"), t, cx, |v, cx| {
+      v.devices = false;
+      cx.notify();
+    });
+    let more = self.small("devices:more", "Settings", None, t, cx, |v, cx| {
+      v.leave_for(|| sys::open_page("ms-settings:bluetooth"), cx);
+    });
+    let head = div().h(px(TOP)).flex().items_center().child(back);
+    let head = head.child(div().flex_1()).child(more);
+    let rows: Vec<_> = devices.iter().map(|d| self.device(d, t, cx)).collect();
+    let rows = div().w(px(INNER)).flex().flex_col().children(rows);
+    let (handle, rails, style) = (self.around.clone(), self.rails.clone(), t.bars());
+    let list = scroll_area(self, "devices", &handle, &rails, &style, cx, rows);
+    div()
+      .child(head)
+      .child(div().w(px(INNER)).h(px(high - TOP - AFTER)).child(list))
+      .into_any_element()
+  }
+
+  fn small(
+    &mut self,
+    key: &'static str,
+    words: &'static str,
+    glyph: Option<&'static str>,
+    t: &Theme,
+    cx: &Context<Self>,
+    act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+  ) -> AnyElement {
+    let (hover, press) = hp(self, key);
+    let ink = mix(t.dim, t.text, hover);
+    let content = div().flex().items_center().gap(px(8.)).text_color(ink);
+    let content = content
+      .children(glyph.map(|g| icon(g, 14.0, ink)))
+      .child(words);
+    let button = div()
+      .id(key)
+      .h(px(TOP - 4.0))
+      .px(px(10.))
+      .rounded(px(7.))
+      .flex()
+      .items_center()
+      .text_size(px(NAME))
+      .bg(t.row.opacity(hover.clamp(0.0, 1.0)))
+      .child(layer(content).scale(press_scale(press, 0.04)))
+      .on_click(cx.listener(move |v, _, _, cx| act(v, cx)));
+    interactive(key, button, cx).into_any_element()
+  }
+
+  /// A click connects it or lets go of it, where Windows can be asked to.
+  fn device(&mut self, device: &Paired, t: &Theme, cx: &Context<Self>) -> AnyElement {
+    let Paired {
+      id,
+      ref name,
+      connected,
+      can,
+    } = *device;
+    let key = format!("device:{id}");
+    let (hover, press) = hp(self, &key);
+    let wants = self.state.read(cx).joining(id);
+    let words = match (wants, connected) {
+      (Some(true), false) => "Connecting…",
+      (Some(false), true) => "Disconnecting…",
+      (_, true) => "Connected",
+      _ => "",
+    };
+    let lit = self
+      .m
+      .spring(
+        Key::new(&key).join(".lit"),
+        on(connected),
+        SpringCfg::SNAPPY,
+      )
+      .clamp(0.0, 1.0);
+    let content = div()
+      .size_full()
+      .px(px(10.))
+      .flex()
+      .items_center()
+      .gap(px(10.))
+      .text_size(px(NAME))
+      .text_color(mix(t.dim, t.text, lit.max(hover.clamp(0.0, 1.0))))
+      .child(icon("bluetooth", 16.0, mix(t.faint, t.accent, lit)))
+      .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+      .child(div().text_size(px(SMALL)).text_color(t.dim).child(words));
+    let row = div()
+      .id(SharedString::from(key.clone()))
+      .flex_none()
+      .w(px(INNER))
+      .h(px(DEVICE))
+      .rounded(px(7.))
+      .bg(t.row.opacity(hover.clamp(0.0, 1.0)))
+      .child(layer(content).scale(press_scale(press, 0.02)))
+      .on_click(cx.listener(move |v, _, _, cx| {
+        if can {
+          v.state.update(cx, |s, cx| s.join(id, !connected, cx));
+        } else {
+          v.leave_for(|| sys::open_page("ms-settings:bluetooth"), cx);
+        }
+      }));
+    interactive(&key, row, cx).into_any_element()
   }
 
   pub(crate) fn power_rows(&mut self, t: &Theme, cx: &mut Context<Self>) -> Vec<Row> {
@@ -328,6 +476,7 @@ impl View {
     cx: &Context<Self>,
   ) -> AnyElement {
     let key = format!("leads:{name}");
+    let blue = name == "bluetooth";
     let (hover, press) = hp(self, &key);
     let sign = layer(icon("chevron", 10.0, ink)).scale(press_scale(press, 0.12));
     let corner = div()
@@ -344,7 +493,12 @@ impl View {
       .occlude()
       .child(sign)
       .on_click(cx.listener(move |v, _, _, cx| {
-        v.leave_for(move || sys::open_page(page), cx);
+        if blue {
+          v.devices = true;
+          cx.notify();
+        } else {
+          v.leave_for(move || sys::open_page(page), cx);
+        }
       }));
     interactive(&key, corner, cx).into_any_element()
   }
@@ -399,14 +553,24 @@ mod tests {
   fn only_radios_that_are_there_have_a_switch() {
     let keys = |links: &Links| tiles(links).iter().map(|t| t.key).collect::<Vec<_>>();
     assert!(!keys(&Links::default()).contains(&"wifi"));
+    let device = |name: &str| Paired {
+      id: 0,
+      name: name.into(),
+      connected: true,
+      can: true,
+    };
+    let away = Paired {
+      connected: false,
+      ..device("Speaker")
+    };
     let mut links = Links {
       bluetooth: Some(true),
-      devices: vec!["Headphones".into()],
+      devices: vec![device("Headphones"), away],
       ..Links::default()
     };
     assert_eq!(keys(&links)[0], "bluetooth");
     assert_eq!(tiles(&links)[0].label, "Headphones");
-    links.devices.push("Mouse".into());
+    links.devices.push(device("Mouse"));
     assert_eq!(tiles(&links)[0].label, "2 devices");
     links.bluetooth = Some(false);
     assert_eq!(tiles(&links)[0].label, "Bluetooth");

@@ -5,8 +5,6 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use async_channel::Sender as Events;
-use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
-use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::Radios::{Radio as Device, RadioAccessStatus, RadioKind, RadioState};
 use windows::Networking::Connectivity::NetworkInformation;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
@@ -14,15 +12,16 @@ use windows::Win32::System::LibraryLoader::{
   GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::core::{GUID, HSTRING, PCSTR, Result, s, w};
+use windows::core::{GUID, PCSTR, Result, s, w};
 
-use crate::sys::{Event, Links, Mode, Radio};
+use crate::sys::{Event, Links, Mode, Paired, Radio};
 
 const LOOK: Duration = Duration::from_secs(2);
 
 enum Order {
   Radio(Radio, bool),
   Mode(Mode),
+  Connect(u128, bool),
 }
 
 /// Tells of it for as long as this is there.
@@ -31,7 +30,8 @@ pub struct Linked(Sender<Order>);
 impl Linked {
   /// # Errors
   /// If there can be no thread for it.
-  pub fn start(events: Events<Event>) -> std::io::Result<Self> {
+  /// `last` is what was known before: what takes long is first said again.
+  pub fn start(last: Links, events: Events<Event>) -> std::io::Result<Self> {
     let (orders, todo) = channel();
     // Nobody waits for its end: Windows may take its time to answer.
     std::thread::Builder::new()
@@ -41,7 +41,7 @@ impl Linked {
         unsafe {
           let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        serve(&todo, &events);
+        serve(last, &todo, &events);
         // SAFETY: as above.
         unsafe { CoUninitialize() };
       })?;
@@ -52,26 +52,38 @@ impl Linked {
     let _ = self.0.send(Order::Radio(radio, on));
   }
 
+  /// Connects a paired device that plays sound, or lets go of it.
+  pub fn connect(&self, id: u128, on: bool) {
+    let _ = self.0.send(Order::Connect(id, on));
+  }
+
   pub fn run_at(&self, mode: Mode) {
     let _ = self.0.send(Order::Mode(mode));
   }
 }
 
-fn serve(todo: &Receiver<Order>, events: &Events<Event>) {
+fn serve(last: Links, todo: &Receiver<Order>, events: &Events<Event>) {
   // What is known at once goes first: devices take longer.
   let mut now = Links {
     network: network(),
     mode: mode(),
-    ..Links::default()
+    ..last
   };
   let tell = |now: &Links| events.try_send(Event::Links(now.clone())).is_ok();
   if !tell(&now) {
     return;
   }
   loop {
-    now = look();
+    // The radios say at once how they are, the devices take longer.
+    now = look(now.devices);
     if !tell(&now) {
       return;
+    }
+    if now.bluetooth == Some(true) {
+      now.devices = super::paired::paired();
+      if !tell(&now) {
+        return;
+      }
     }
     match todo.recv_timeout(LOOK) {
       Ok(Order::Radio(radio, on)) => {
@@ -83,13 +95,14 @@ fn serve(todo: &Receiver<Order>, events: &Events<Event>) {
         }
       }
       Ok(Order::Mode(mode)) => run_at(mode),
+      Ok(Order::Connect(id, on)) => super::paired::connect(id, on),
       Err(RecvTimeoutError::Timeout) => {}
       Err(RecvTimeoutError::Disconnected) => return,
     }
   }
 }
 
-fn look() -> Links {
+fn look(devices: Vec<Paired>) -> Links {
   let radios = radios().unwrap_or_default();
   let is = |kind| {
     let mut all = radios.iter().filter(|(k, _)| *k == kind);
@@ -102,7 +115,7 @@ fn look() -> Links {
     wifi: is(RadioKind::WiFi),
     bluetooth,
     devices: if bluetooth == Some(true) {
-      devices()
+      devices
     } else {
       Vec::new()
     },
@@ -148,33 +161,6 @@ fn turn(radio: Radio, on: bool) -> Result<()> {
     }
   }
   Ok(())
-}
-
-/// What is connected over Bluetooth, of both its kinds.
-fn devices() -> Vec<String> {
-  let on = BluetoothConnectionStatus::Connected;
-  let kinds = [
-    BluetoothDevice::GetDeviceSelectorFromConnectionStatus(on),
-    BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(on),
-  ];
-  let named = |selector: &HSTRING| -> Result<Vec<String>> {
-    let found = DeviceInformation::FindAllAsyncAqsFilter(selector)?.get()?;
-    let names = found
-      .into_iter()
-      .filter_map(|d| Some(d.Name().ok()?.to_string()));
-    Ok(names.filter(|n| !n.is_empty()).collect())
-  };
-  let mut all = Vec::new();
-  for name in kinds
-    .into_iter()
-    .flatten()
-    .flat_map(|s| named(&s).unwrap_or_default())
-  {
-    if !all.contains(&name) {
-      all.push(name);
-    }
-  }
-  all
 }
 
 const EFFICIENT: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);

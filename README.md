@@ -61,7 +61,7 @@ quit it first.
 what is on it. It is off until its row in the menu is ticked. While it is on,
 Windows' own is hidden; that comes back as it was when you switch it off, quit,
 or after a crash. A click brings a window forward or minimizes it, a right click has the
-rest, a middle click opens one more, and dragging puts it elsewhere; scroll over
+rest and what the app itself offers, such as a new private window, a middle click opens one more, and dragging puts it elsewhere; scroll over
 the volume to change it, or click it for what plays and the volume of each program. The arrow opens the other programs' tray icons: drag
 them onto the bar to keep them in sight, or back. "Each screen shows apps" in its settings
 chooses between a screen's own windows and all of them. "Tray icons" there
@@ -71,8 +71,12 @@ shown in the left corner with its controls, and above its app's icon; more apps 
 fit scroll. With more than one keyboard layout, the one in use is shown (ENG); a
 click has the others.
 
+**Start** opens Winoxide's own menu: type to find an app, or pick a pinned one, and the power button
+has the ways to leave. Windows' own is one click away in it, or opens instead (Taskbar, "A click on
+Start opens"). The Windows key still opens Windows'.
+
 The network, the sound, the battery and the clock each open a panel: what is connected, with
-switches for Wi-Fi and Bluetooth, how loud each program is, the power mode, and the notifications
+switches for Wi-Fi and Bluetooth and the paired devices, how loud each program is, the power mode, and the notifications
 beside a calendar. Where several things play, the wheel goes through them. They
 can also be one panel (Taskbar, "A click on the tray opens").
 

@@ -1,12 +1,15 @@
 //! Windows.
 
 mod act;
+mod apps;
 mod aside;
+mod jump;
 mod links;
 mod live;
 mod media;
 mod net;
 mod notes;
+mod paired;
 mod paper;
 mod sound;
 mod status;
@@ -18,7 +21,9 @@ pub use act::{
   close, forward, keep_out_of_focus, launch, minimize, open_page, open_panel, pick_output,
   under_ours,
 };
+pub use apps::{apps, end_session, launch_as_admin};
 pub use aside::{Aside, put_back, put_back_by};
+pub use jump::{jump_to, jumps};
 pub use links::Linked;
 pub use live::Live;
 pub use media::Player;

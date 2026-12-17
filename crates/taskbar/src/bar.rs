@@ -17,11 +17,13 @@ use plugin::PartOfScreen;
 use crate::LEND;
 use crate::drag::{Grab, Held, Spots, Track};
 use crate::draw::{Ghost, Tip};
+use crate::jump::{Group, Jump, Kind};
 use crate::model::{Click, Entry, Seen, Shown, click, covered, focused, follow, swung};
 use crate::notice::Press;
 use crate::panel::BUTTONS;
 use crate::peek::Peeks;
 use crate::plan::PAD;
+use crate::start::Search;
 use crate::state::{State, When};
 use crate::strip::Said;
 use crate::sys;
@@ -33,6 +35,8 @@ pub const ROOM: f32 = 8.0;
 const LINGER: Duration = Duration::from_millis(450);
 /// And once it has slipped through to the screen below: it comes back.
 const SLIPPED: Duration = Duration::from_millis(900);
+/// How long a menu waits for what the app has to add.
+const PATIENCE: Duration = Duration::from_millis(150);
 /// Between the bar and what opens above it.
 pub const GAP: f32 = 4.0;
 /// What Start's button goes by.
@@ -50,6 +54,15 @@ pub enum Do {
   Menu,
   /// Windows' own bar, for a while.
   Lend,
+  /// A row the app itself has, and its program.
+  Jump(Jump, String),
+  /// Start an app from Windows' list, also with all rights.
+  Start(String),
+  Admin(String),
+  /// It is in our Start, or no longer.
+  Starter(String, bool),
+  /// An app and its program are on the bar, or no longer.
+  PinApp(String, String, bool),
   /// Type with this layout.
   Type(isize),
   /// The bar's space on its screen is kept free, though others are tucked.
@@ -106,6 +119,16 @@ pub struct View {
   pub(crate) wheel: f32,
   pub(crate) spun: f32,
   pub(crate) strips: ScrollHandle,
+  /// The Bluetooth devices are shown in place of the tiles.
+  pub(crate) devices: bool,
+  pub(crate) around: ScrollHandle,
+  pub(crate) search: Search,
+  pub(crate) listed: ScrollHandle,
+  pub(crate) grid: ScrollHandle,
+  /// The power button has become the ways to leave.
+  pub(crate) ending: bool,
+  /// What an app offers is being asked for.
+  asking: Task<()>,
   /// The apps whose notifications are all shown.
   pub(crate) opened: HashSet<String>,
   pub(crate) noted: ScrollHandle,
@@ -165,7 +188,7 @@ impl MenuHost for View {
     cx.notify();
   }
 
-  fn chose(&mut self, act: Do, _: &mut Window, cx: &mut Context<Self>) -> bool {
+  fn chose(&mut self, act: Do, window: &mut Window, cx: &mut Context<Self>) -> bool {
     let state = self.state.clone();
     match act {
       Do::Forward(id) => Self::aside(cx, move || sys::forward(id)),
@@ -184,6 +207,36 @@ impl MenuHost for View {
       Do::Pin(app, on) => {
         self.give_back(cx);
         state.update(cx, |s, cx| s.pin(&app, on, cx));
+      }
+      Do::Jump(jump, program) => {
+        self.set_panel(None, cx);
+        let home = state.read(cx).home.clone();
+        Self::aside(cx, move || {
+          if let Err(why) = sys::jump_to(&jump, &program) {
+            home.say("It did not open", &why);
+          }
+        });
+      }
+      Do::Start(id) => {
+        self.set_panel(None, cx);
+        state.update(cx, |s, cx| s.start(&id, cx));
+      }
+      Do::Admin(id) => {
+        self.set_panel(None, cx);
+        let home = state.read(cx).home.clone();
+        Self::aside(cx, move || {
+          if let Err(why) = sys::launch_as_admin(&id) {
+            home.say("It did not start", &why);
+          }
+        });
+      }
+      Do::Starter(id, on) => {
+        self.search_again(window, cx);
+        state.update(cx, |s, cx| s.keep_in_start(&id, on, cx));
+      }
+      Do::PinApp(app, program, on) => {
+        self.search_again(window, cx);
+        state.update(cx, |s, cx| s.pin_app(&app, &program, on, cx));
       }
       Do::Tasks => state.read(cx).home.open("tasks", false),
       Do::Menu => self.open_winoxide(cx),
@@ -258,6 +311,13 @@ impl View {
       wheel: 0.0,
       spun: 0.0,
       strips: ScrollHandle::new(),
+      devices: false,
+      around: ScrollHandle::new(),
+      search: Search::new(window, cx),
+      listed: ScrollHandle::new(),
+      grid: ScrollHandle::new(),
+      ending: false,
+      asking: Task::ready(()),
       opened: HashSet::new(),
       noted: ScrollHandle::new(),
       sliders: Sliders::default(),
@@ -348,6 +408,7 @@ impl View {
       |b| self.on_screen(point(b.center().x, b.top() - px(PAD + GAP))),
     );
     self.menus.shut();
+    self.set_panel(None, cx);
     self.asked = Some(START.into());
     self.state.read(cx).home.menu(at);
     cx.notify();
@@ -397,9 +458,83 @@ impl View {
     entry.here.iter().filter_map(row).collect()
   }
 
+  /// Does it once it is known what rows an app has, or after a moment without.
+  pub(crate) fn with_jumps(
+    &mut self,
+    app: String,
+    program: String,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+    then: impl FnOnce(&mut Self, Vec<Group>, &mut Window, &mut Context<Self>) + 'static,
+  ) {
+    let work = cx.background_spawn(async move { sys::jumps(&app, &program) });
+    let late = cx.background_executor().timer(PATIENCE);
+    self.asking = cx.spawn_in(window, async move |this, cx| {
+      let late = async {
+        late.await;
+        Vec::new()
+      };
+      let jumps = crate::first(work, late).await;
+      this
+        .update_in(cx, |v, window, cx| then(v, jumps, window, cx))
+        .ok();
+    });
+  }
+
+  /// What an app offers: its lists lead to more rows, and what it can do is
+  /// there at once.
+  pub(crate) fn jump_rows(
+    &self,
+    app: &str,
+    jumps: Vec<Group>,
+    cx: &Context<Self>,
+  ) -> Vec<MenuItem<Do>> {
+    let s = self.state.read(cx);
+    let program = s.program_of(app);
+    let (mut lists, mut tasks) = (Vec::new(), Vec::new());
+    for Group { kind, rows } in jumps {
+      let rows = rows.into_iter().map(|(label, jump)| MenuItem {
+        mark: Mark::None,
+        ..MenuItem::new("", cut(&label), Do::Jump(jump, program.clone()))
+      });
+      let name = match kind {
+        Kind::Tasks => {
+          tasks.extend(rows);
+          continue;
+        }
+        Kind::Recent => "Recent".to_string(),
+        Kind::Frequent => "Frequent".to_string(),
+        Kind::Named(name) => cut(&name),
+      };
+      lists.push(MenuItem::leading(name, rows.collect()));
+    }
+    lists.extend(tasks);
+    lists
+  }
+
   pub(crate) fn app_menu(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+    let entry = entry.clone();
+    let (app, program) = (entry.app.clone(), entry.program.clone());
+    self.with_jumps(app, program, window, cx, move |v, jumps, window, cx| {
+      v.entry_menu(&entry, jumps, window, cx);
+    });
+  }
+
+  fn entry_menu(
+    &mut self,
+    entry: &Entry,
+    jumps: Vec<Group>,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) {
     let mut rows = self.windows(entry, cx);
     let some = !rows.is_empty();
+    let mut jumps = self.jump_rows(&entry.app, jumps, cx);
+    if let Some(first) = jumps.first_mut().filter(|_| some) {
+      first.apart = true;
+    }
+    let before = some || !jumps.is_empty();
+    rows.append(&mut jumps);
     let name = self.name(entry, cx);
     let open = if some {
       "New window".into()
@@ -407,7 +542,7 @@ impl View {
       format!("Open {name}")
     };
     let open = MenuItem::new("newwindow", open, Do::Launch(entry.app.clone()));
-    rows.push(if some { open.apart() } else { open });
+    rows.push(if before { open.apart() } else { open });
     let (glyph, label) = if entry.pinned {
       ("unpin", "Unpin")
     } else {
@@ -494,7 +629,7 @@ impl View {
     let was = self.menus.is_open();
     if let Pressed::Chose(act) = self.menus.key(key) {
       look::choose(self, act, window, cx);
-    } else if was && !self.menus.is_open() {
+    } else if was && !self.menus.is_open() && !self.search_again(window, cx) {
       self.give_back(cx);
     }
     cx.notify();
@@ -623,6 +758,28 @@ impl View {
     }
   }
 
+  fn demo_start(&mut self, name: &str, which: &str, window: &mut Window, cx: &mut Context<Self>) {
+    match name {
+      "find" => {
+        let typed = which.to_string();
+        self.search.field.update(cx, |f, cx| {
+          f.set_text(&typed, cx);
+          cx.emit(lithe::text_field::TextFieldEvent::Changed);
+        });
+      }
+      "devices" => self.devices = which == "on",
+      "ending" => self.ending = which == "on",
+      // The menu of the app that is found first.
+      _ => {
+        let s = self.state.read(cx);
+        let first = crate::apps::found(&s.apps, which).first().copied().cloned();
+        if let (Some(app), Some(at)) = (first, self.panel_at) {
+          self.start_menu(&app, at.center(), window, cx);
+        }
+      }
+    }
+  }
+
   fn demo_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if let Some(b) = self.rest.first() {
       let at = point(b.left() + px(3.0), b.center().y);
@@ -664,6 +821,8 @@ impl View {
       }
       ("unpeek", _) => self.peeks.shut(None),
       ("pop", _) => self.toggle_pop(window, cx),
+      ("panel", _) if which == START => self.toggle_start(window, cx),
+      ("find" | "devices" | "ending" | "right", _) => self.demo_start(name, which, window, cx),
       ("panel", _) => {
         if let Some(button) = BUTTONS.into_iter().find(|b| *b == which) {
           self.toggle_panel(button, window, cx);

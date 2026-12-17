@@ -4,7 +4,9 @@
 use async_channel::Sender as Events;
 use gpui::{Bounds, Point};
 
-use super::{Event, Mode, Now, Panel, Radio};
+use super::{End, Event, Links, Mode, Now, Panel, Radio};
+use crate::apps::App;
+use crate::jump::{Group, Jump};
 use crate::media::Ask;
 use crate::mica::Paper;
 use crate::notice::Press;
@@ -105,11 +107,34 @@ pub fn open_page(_page: &str) {}
 pub struct Linked;
 
 impl Linked {
-  pub fn start(_events: Events<Event>) -> std::io::Result<Self> {
+  pub fn start(_last: Links, _events: Events<Event>) -> std::io::Result<Self> {
     Ok(Self)
   }
   pub fn turn(&self, _radio: Radio, _on: bool) {}
   pub fn run_at(&self, _mode: Mode) {}
+  pub fn connect(&self, _id: u128, _on: bool) {}
+}
+
+#[must_use]
+pub fn apps() -> Vec<App> {
+  Vec::new()
+}
+
+#[must_use]
+pub fn jumps(_app: &str, _program: &str) -> Vec<Group> {
+  Vec::new()
+}
+
+pub fn jump_to(_jump: &Jump, _program: &str) -> Result<(), String> {
+  Ok(())
+}
+
+pub fn launch_as_admin(_id: &str) -> Result<(), String> {
+  Ok(())
+}
+
+pub fn end_session(_how: End) -> Result<(), String> {
+  Ok(())
 }
 
 pub struct Listener;

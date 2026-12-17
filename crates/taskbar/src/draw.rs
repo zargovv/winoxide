@@ -27,7 +27,7 @@ use crate::plan::{
   reveal, view, whole,
 };
 use crate::state::{ICON, When};
-use crate::sys::{self, Battery, Layout, Net, Panel, Volume};
+use crate::sys::{Battery, Layout, Net, Volume};
 use crate::widgets::{MEDIA, PLAYS};
 
 /// How the bar settles on the edge. It is the widest thing on the screen, so
@@ -1277,7 +1277,7 @@ impl Render for View {
       let start = self.start_icon(&t, cx);
       let start = self.button(START, (STEP, BUTTON), glow, start, cx);
       let start = start
-        .on_click(cx.listener(|_, _, _, cx| Self::aside(cx, || sys::open_panel(Panel::Start))))
+        .on_click(cx.listener(|v, _, window, cx| v.toggle_start(window, cx)))
         .on_mouse_up(
           MouseButton::Right,
           cx.listener(|v, _, _, cx| v.open_winoxide(cx)),
@@ -1439,7 +1439,8 @@ impl View {
   /// A press anywhere closes what it isn't on.
   fn pressed(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
     self.again = false;
-    if !self.menus.contains(at) && self.menus.shut() {
+    let on_menu = self.menus.contains(at);
+    if !on_menu && self.menus.shut() {
       let on = self.ptr.hovered.as_ref().map(AsRef::<str>::as_ref);
       self.again = on.is_some() && on == self.asked.as_deref();
       cx.notify();
@@ -1454,7 +1455,7 @@ impl View {
     }
     let on_panel = self.panel_at.is_some_and(|p| p.contains(&at));
     // The buttons see to it themselves.
-    if !on_panel && hovered.is_none_or(|k| !BUTTONS.contains(&k.as_ref())) {
+    if !on_panel && !on_menu && hovered.is_none_or(|k| !BUTTONS.contains(&k.as_ref())) {
       self.set_panel(None, cx);
     }
   }

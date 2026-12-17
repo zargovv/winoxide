@@ -7,10 +7,12 @@
   allow(dead_code, reason = "only Windows has a taskbar to replace")
 )]
 
+mod apps;
 mod bar;
 mod day;
 mod drag;
 mod draw;
+mod jump;
 mod links;
 mod media;
 mod mica;
@@ -21,6 +23,8 @@ mod notice;
 mod panel;
 mod peek;
 mod plan;
+mod queue;
+mod start;
 mod state;
 mod strip;
 mod sys;
@@ -46,6 +50,7 @@ const APPS: &str = "apps";
 const PEEK: &str = "resting";
 const WIDGETS: &str = "playing";
 const PANELS: &str = "panels";
+const OPENS: &str = "start";
 /// Windows' own bar, for a while.
 const LENT: &str = "lend";
 const LEND: &str = "Windows' taskbar for a moment";
@@ -140,6 +145,15 @@ const ICONS: lithe::assets::Files = &[
     include_bytes!("../../../assets/taskbar/project.svg"),
   ),
   (
+    "power.svg",
+    include_bytes!("../../../assets/taskbar/power.svg"),
+  ),
+  (
+    "search.svg",
+    include_bytes!("../../../assets/icons/search.svg"),
+  ),
+  ("back.svg", include_bytes!("../../../assets/icons/back.svg")),
+  (
     "bell.svg",
     include_bytes!("../../../assets/taskbar/bell.svg"),
   ),
@@ -200,6 +214,8 @@ struct Choices {
   peek: bool,
   /// What plays is shown beside the apps.
   widgets: bool,
+  /// A click on Start opens Windows' own.
+  theirs: bool,
   /// Which of the panels are one.
   together: Together,
   /// The screens where the space is kept free though it is tucked elsewhere.
@@ -219,6 +235,7 @@ fn choices() -> Choices {
     all: SETTINGS.get(APPS).is_some_and(|v| v == "all"),
     peek: SETTINGS.get(PEEK).is_some_and(|v| v == "windows"),
     widgets: SETTINGS.get(WIDGETS).is_none_or(|v| v != "off"),
+    theirs: SETTINGS.get(OPENS).is_some_and(|v| v == "windows"),
     together: {
       let kept = SETTINGS.get(PANELS);
       let mut all = Together::ALL.into_iter();
@@ -247,6 +264,7 @@ impl Plugin for Bar {
       peek,
       widgets,
       together,
+      theirs: start,
       ..
     } = choices();
     let rests = ["Its name", "Its windows, live"];
@@ -258,6 +276,12 @@ impl Plugin for Bar {
       Control::choice(APPS, "Each screen shows apps", &whose, usize::from(all)).apart(),
       Control::choice(PEEK, "Resting on an app shows", &rests, usize::from(peek)),
       Control::switch(WIDGETS, "Show what is playing", widgets),
+      Control::choice(
+        OPENS,
+        "A click on Start opens",
+        &["Winoxide's menu", "Windows' own"],
+        usize::from(start),
+      ),
       Control::choice(
         PANELS,
         "A click on the tray opens",
@@ -280,6 +304,7 @@ impl Plugin for Bar {
       (APPS, Value::At(at)) => SETTINGS.put(APPS, if at == 1 { "all" } else { "own" }),
       (PEEK, Value::At(at)) => SETTINGS.put(PEEK, if at == 1 { "windows" } else { "name" }),
       (WIDGETS, Value::On(on)) => SETTINGS.put(WIDGETS, if on { "on" } else { "off" }),
+      (OPENS, Value::At(at)) => SETTINGS.put(OPENS, if at == 1 { "windows" } else { "ours" }),
       (PANELS, Value::At(at)) => SETTINGS.put(PANELS, Together::at(at).id()),
       (TRAY, Value::At(at)) => SETTINGS.put(TRAY, if at == 1 { "apart" } else { "together" }),
       (WHEN, Value::At(at)) => SETTINGS.put(WHEN, When::at(at).id()),
@@ -300,6 +325,7 @@ impl Plugin for Bar {
 /// From being switched on to being switched off.
 fn live(link: Link, cx: &mut gpui::App) {
   lithe::platform::steady_text(cx);
+  lithe::text_field::bind_keys(cx);
   let (events, heard) = async_channel::unbounded();
   let started = sys::Aside::put(events.clone()).and_then(|aside| {
     let watch = sys::Watch::start(events.clone(), aside.tell())?;
@@ -338,6 +364,7 @@ fn live(link: Link, cx: &mut gpui::App) {
           (LENT, _) => s.lend(),
           (PEEK, Value::At(at)) => s.show_windows(at == 1, cx),
           (WIDGETS, Value::On(on)) => s.show_widgets(on, cx),
+          (OPENS, Value::At(at)) => s.theirs = at == 1,
           (PANELS, Value::At(at)) => s.together = Together::at(at),
           (TRAY, Value::At(at)) => s.choose(at == 1, s.when, cx),
           (WHEN, Value::At(at)) => s.choose(s.apart, When::at(at), cx),

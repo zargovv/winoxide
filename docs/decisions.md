@@ -224,3 +224,15 @@ still hold us.
     so nothing depends on it but how soon we ask: all that is shown comes from the official way.
 67. **Notifications stay Windows'.** We show and take away, and don't put our own pop-ups in
     place of its, nor switch them off.
+68. **Two ways to connect, by what Windows has.** Only what plays sound can be asked to connect
+    over Bluetooth. The other devices are in the same list, and lead to the settings instead of
+    having a switch that does nothing.
+69. **An app's own rows are read from Windows' file.** There is no official way to another app's
+    list, and without it a menu lacks what the user knows from Windows. It is only read, and
+    anything unexpected in it means no rows.
+70. **The menu waits a moment rather than change under the pointer.** Rows that come late would move
+    what is about to be clicked.
+71. **Start leaves the Windows key alone.** Taking it needs a hook on the whole keyboard. That is to be
+    the user's choice, with the other keys, and not a side effect of a new menu.
+72. **Leaving takes two clicks.** The power button becomes the choices in its own row: no window to
+    confirm, and nothing that shuts down under a single click.

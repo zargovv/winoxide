@@ -412,7 +412,8 @@ side, so none has to scroll away. Where the screen is too narrow for that, each 
 | What | How | Ours |
 | --- | --- | --- |
 | Wi-Fi, Bluetooth on and off | `Windows.Devices.Radios` | a switch; if Windows refuses, its page opens |
-| What is connected over Bluetooth | `Windows.Devices.Enumeration` | its name on the tile |
+| What is paired over Bluetooth | `Windows.Devices.Enumeration` | the corner of the tile opens the list |
+| Connecting what plays sound | `KSPROPSETID_BtAudio`, one-shot reconnect and disconnect | a click on it. Windows has no such way for other kinds: they connect by themselves, and a click leads to the settings |
 | The network's name | `NetworkInformation` | yes. The list of Wi-Fi networks needs the location permission since 24H2, so it stays Windows' |
 | Power mode | `PowerSetUserConfiguredACPowerMode`, and `DC` on battery | a switch, hidden where Windows has none |
 | Airplane mode, night light, nearby sharing, accessibility | nothing official to switch them | a tile that opens its settings |
@@ -420,7 +421,7 @@ side, so none has to scroll away. Where the screen is too narrow for that, each 
 | Everything else | Windows' quick settings | a line at the end (`Win+A`) |
 
 How it is built (`sys/win/links.rs`): a thread that is there only while such a panel is open
-looks every 2 seconds. What the user switched is shown at once and isn't taken back by an answer
+looks every 2 seconds. It begins with what was known last time, so no tile comes late. What the user switched is shown at once and isn't taken back by an answer
 from before it.
 
 ## Several things that play
@@ -454,7 +455,38 @@ Windows is asked; no file there is opened. Our own look rings as well, which is 
 a ring it is asked every 3 minutes, and every 3 seconds while the panel is open. If the folder
 moves one day, only the dot comes later.
 
+## Start
+
+A panel of the bar like the others (`start.rs`), with a search and all apps on the left, and what
+is pinned on the right. **A click on Start opens**, in the menu, chooses between it and Windows' own.
+
+- **Typing** finds an app by the start of its name, of a word, by its initials (`vsc`), or by what
+  is in it (`apps.rs`). The arrows go through the list, Enter opens, Escape closes.
+- **Pinned** starts with what is on the bar. Windows tells nobody what is pinned in its own Start.
+- **The power button** turns into Lock, Sign out, Sleep, Restart and Shut down: two clicks, so none
+  of them is a slip. Programs are asked first and may say no, as with Windows' own.
+- **A right click** has what the app offers itself, Open, Run as administrator, and pinning here and
+  on the bar. On the Start button it still has Winoxide's menu.
+
+The apps are those of `shell:AppsFolder`, asked for on another thread when Start opens, and not again
+for 20 s. An icon is looked up when its row is first seen, by four threads that take the last
+one wanted first (`queue.rs`): some icons take Windows seconds, and 290 at once kept the visible ones waiting.
+
+## What apps offer themselves
+
+"New private window" and the like are the rows an app has put on its own menu (a *jump list*,
+`sys/win/jump.rs`). Windows lets each app write its list, and has no way to read another's. It is
+in a file in `%APPDATA%\Microsoft\Windows\Recent\CustomDestinations`, named by a checksum of the app's
+id. So that file is read, and never written. It isn't documented: if it isn't as expected, the menu
+just has no such rows. The files an app opened last come from Windows (`IApplicationDocumentLists`).
+
+They are read when the menu is asked for, off the window's thread. The menu waits 150 ms at most, and
+then opens without them rather than have rows move under the pointer.
+
 ## What moves
+
+- **Panels grow from the bar each time.** A spring that is new starts where it is going, and a
+  closed panel's is forgotten: so they were just there, unless clicked again before they were gone.
 
 - **An icon steps forward when its window gets the focus**, and the one that had it steps
   back, half as far (`model::focused`). Less than minimizing, which swings. A window that comes
@@ -467,7 +499,8 @@ moves one day, only the dot comes later.
 
 Wanted, in no fixed order. Nothing of it is built.
 
-- **Our own Start**, in place of asking Windows for its. Winoxide itself then lives in it.
+- **The Windows key for our Start.** It needs a keyboard hook, so it comes with the other keys
+  (Ctrl+Shift+Esc, Alt+Tab), as an option that is off at first.
 - **More widgets**, such as the weather.
 - **Our own windows in place of Windows' popups.** Explorer's Properties is the
   first (`sheet.rs`), and `look::question` asks. Next could be "Open with", the

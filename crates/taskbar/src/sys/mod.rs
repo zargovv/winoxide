@@ -207,9 +207,30 @@ pub struct Links {
   pub network: Option<String>,
   pub wifi: Option<bool>,
   pub bluetooth: Option<bool>,
-  /// What is connected over Bluetooth.
-  pub devices: Vec<String>,
+  /// What is paired over Bluetooth, the connected first.
+  pub devices: Vec<Paired>,
   pub mode: Option<Mode>,
+}
+
+/// A Bluetooth device the user has paired.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paired {
+  /// The whole of it, whatever it consists of.
+  pub id: u128,
+  pub name: String,
+  pub connected: bool,
+  /// Windows connects it when asked: it plays sound.
+  pub can: bool,
+}
+
+/// The ways to leave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+  Lock,
+  SignOut,
+  Sleep,
+  Restart,
+  ShutDown,
 }
 
 impl Links {
