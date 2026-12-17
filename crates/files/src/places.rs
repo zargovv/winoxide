@@ -292,7 +292,7 @@ impl Explorer {
       } else if e.modifiers().control {
         this.open_tab(to.clone(), false, cx);
       } else {
-        this.go(to.clone(), cx);
+        this.go(&to, cx);
       }
     }))
     .on_mouse_down(

@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::act::OURS;
-use crate::lone::Lone;
+use crate::lone::{Lone, Others};
 use crate::sys::Event;
 
 /// No keyboard has it, and Windows does nothing with it.
@@ -129,13 +129,15 @@ fn serve(events: Events<Event>, ready: &std::sync::mpsc::Sender<Option<u32>>) {
   }
 }
 
-/// Another key or a button is down, or a button was since this was last asked.
-fn held() -> bool {
+fn others() -> Others {
   // SAFETY: plain queries. All are asked: that clears what was.
   let state = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key.0)) };
-  let keys = [VK_CONTROL, VK_MENU, VK_SHIFT].map(|k| state(k) < 0);
-  let buttons = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(|k| state(k) != 0);
-  keys.into_iter().chain(buttons).any(|on| on)
+  let keys = [VK_CONTROL, VK_MENU, VK_SHIFT].map(state);
+  let buttons = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(state);
+  Others {
+    down: keys.iter().chain(&buttons).any(|s| *s < 0),
+    pressed: buttons.iter().any(|s| *s & 1 != 0),
+  }
 }
 
 /// The key comes up for Windows as well, but with another pressed before: it
@@ -174,7 +176,7 @@ unsafe extern "system" fn heard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let Ok(mut e) = e.try_borrow_mut() else {
           return false;
         };
-        e.as_mut().is_some_and(|e| e.lone.key(key, up, held))
+        e.as_mut().is_some_and(|e| e.lone.key(key, up, others))
       });
     if alone && ASKED.load(Ordering::Relaxed) && taken(key) {
       return LRESULT(1);

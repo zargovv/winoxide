@@ -9,7 +9,7 @@ taskbar can be switched on in its menu.
 | --- | --- |
 | `crates/tasks-core` | Task Manager's model: snapshots, grouping, rates, startup entries, services, actions |
 | `crates/tasks` | The Task Manager |
-| `crates/files-core` | Explorer's model: folders, order, selection, and the helper process that drags, copies and opens |
+| `crates/files-core` | Explorer's model: folders, order, selection, views, and the processes that drag, copy and open, and that look at files |
 | `crates/files` | The Explorer |
 | `crates/winoxide` | The program: the tray icon, its menu, and the guard that restarts it after a crash |
 | `crates/plugin` | How it runs an app: on a window thread of its own |
@@ -42,6 +42,8 @@ menu, `Esc` backs out.
 `Ctrl+A`, `Alt+Enter` (properties), `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+L`, `Alt+←/→/↑`. Typing jumps to a
 name; `Ctrl+H` shows hidden files. Tabs: `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`,
 `Ctrl+1`…`9`, and `Ctrl+Shift+T` brings back the last one closed.
+Views: `Ctrl+Shift+1`…`3` or `Ctrl`+wheel for details, a grid and large pictures.
+A folder keeps the one chosen for it, and those below it have it too.
 A click on the tab that is shown scrolls to the top. Closed and opened again, also with
 Winoxide itself, it has the same tabs, as far down, in the same place.
 

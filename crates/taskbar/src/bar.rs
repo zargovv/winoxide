@@ -15,6 +15,7 @@ use look::{Contents, Mark, MenuHost, MenuItem, Menus, Pressed};
 use plugin::PartOfScreen;
 
 use crate::LEND;
+use crate::brought::Files;
 use crate::drag::{Grab, Held, Spots, Track};
 use crate::draw::{Ghost, Tip};
 use crate::jump::{Group, Jump, Kind};
@@ -154,6 +155,7 @@ pub struct View {
   /// What is dragged, and whether a drag has just ended: the click that
   /// comes with that is none.
   pub(crate) grab: Option<Grab>,
+  pub(crate) files: Files,
   pub(crate) landed: bool,
   pub(crate) tracks: Track,
   pub(crate) spots: Spots,
@@ -353,6 +355,7 @@ impl View {
       signed: "lock",
       typed: Vec::new(),
       grab: None,
+      files: Files::default(),
       landed: false,
       tracks: Track::default(),
       spots: Spots::default(),
@@ -393,10 +396,20 @@ impl View {
       front.map(|s| s.entry.app.clone())
     };
     let was = front(&self.shown);
+    let calls = |all: &[Shown]| -> Vec<String> {
+      let calls = all.iter().filter(|s| s.entry.wants);
+      calls.map(|s| s.entry.app.clone()).collect()
+    };
+    let called = calls(&self.shown);
     follow(&mut self.shown, now);
     let is = front(&self.shown);
     if is.is_some() && is != was {
       self.reveal = is;
+    }
+    for app in calls(&self.shown) {
+      if !called.contains(&app) {
+        self.push(&app, false);
+      }
     }
     // Only where the window belongs: elsewhere the icon is just a pin.
     for (id, app, down) in turned {
@@ -821,6 +834,17 @@ impl View {
         });
       }
       "pins" => self.demo_pins(which, window, cx),
+      // As if the windows of an app asked for the user, or not any more.
+      "calls" => {
+        let nth = which.parse().ok().and_then(|i: usize| self.shown.get(i));
+        let app = nth.map(|s| s.entry.app.clone());
+        self.state.update(cx, |s, cx| {
+          for w in &mut s.seen.windows {
+            w.wants = Some(&w.app) == app.as_ref();
+          }
+          cx.notify();
+        });
+      }
       "devices" => self.devices = which == "on",
       "ending" => self.ending = which == "on",
       // The menu of the app that is found first.
@@ -875,7 +899,7 @@ impl View {
       ("unpeek", _) => self.peeks.shut(None),
       ("pop", _) => self.toggle_pop(window, cx),
       ("panel", _) if which == START => self.toggle_start(window, cx),
-      ("find" | "pins" | "devices" | "ending" | "right", _) => {
+      ("find" | "pins" | "devices" | "ending" | "right" | "calls", _) => {
         self.demo_start(name, which, window, cx);
       }
       ("panel", _) => {

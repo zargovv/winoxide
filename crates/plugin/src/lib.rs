@@ -8,6 +8,7 @@ mod door;
 mod host;
 mod pulse;
 mod scene;
+pub mod shelf;
 mod sign;
 
 use gpui::{AnyWindowHandle, Task};

@@ -21,7 +21,8 @@ pub struct Kind {
 mod win;
 #[cfg(target_os = "windows")]
 pub use win::{
-  description, of_app, of_handle, of_kind, of_program, of_program_at, ours, ours_at, prepare,
+  description, of_app, of_file, of_handle, of_kind, of_program, of_program_at, ours, ours_at,
+  prepare,
 };
 
 #[cfg(not(target_os = "windows"))]
@@ -66,6 +67,11 @@ mod other {
   }
 
   #[must_use]
+  pub fn of_file(_path: &str, _side: u32) -> Option<(Option<Icon>, String)> {
+    None
+  }
+
+  #[must_use]
   pub fn description(_path: &str) -> Option<String> {
     None
   }
@@ -77,5 +83,6 @@ mod other {
 }
 #[cfg(not(target_os = "windows"))]
 pub use other::{
-  description, of_app, of_handle, of_kind, of_program, of_program_at, ours, ours_at, prepare,
+  description, of_app, of_file, of_handle, of_kind, of_program, of_program_at, ours, ours_at,
+  prepare,
 };

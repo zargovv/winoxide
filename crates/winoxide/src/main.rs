@@ -2,7 +2,8 @@
 //! window thread of its own in this process (see `plugin`).
 //!
 //! What can hang or needs admin rights runs in processes of their own, which
-//! are this same program: `--work` (`files_core::helper`), `--perform`
+//! are this same program: `--work` (`files_core::helper`), `--look`
+//! (`files_core::looks`), `--perform`
 //! (`tasks_core::action`) and `--guard` ([`guard`]).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -66,6 +67,7 @@ fn helper(args: &[OsString]) -> Option<ExitCode> {
   };
   match args.first()?.to_str()? {
     files_core::helper::FLAG => files_core::helper::serve(),
+    files_core::looks::FLAG => files_core::looks::serve(),
     tasks_core::action::FLAG => return Some(tasks::perform(&text())),
     guard::FLAG => guard::serve(&text()),
     RESTORE => taskbar::put_back(),

@@ -3,11 +3,12 @@
 use files_core::format;
 use files_core::order::Column;
 use files_core::selection::{Reach, Selection};
+use files_core::views::{self, View};
 use files_core::{Entry, sys};
 use gpui::{
   AnyElement, AppContext as _, ClickEvent, Context, InteractiveElement as _, IntoElement,
   MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-  Styled as _, div, img, prelude::FluentBuilder as _, px,
+  Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use lithe::widgets::icon;
 use lithe::{Key, SpringCfg, hp, interactive, layer, scroll_area};
@@ -17,9 +18,6 @@ use crate::app::{Explorer, PATIENCE, Press, State, on_press};
 use crate::drag::{Dragged, Ghost, describe, title};
 use crate::menu::MenuOf;
 
-pub const ROW: f32 = 32.0;
-/// Above the first row.
-pub const TOP: f32 = 4.0;
 const HEAD: f32 = 34.0;
 const COLUMNS: [(&str, Column, f32); 3] = [
   ("Date modified", Column::Modified, 160.0),
@@ -28,7 +26,8 @@ const COLUMNS: [(&str, Column, f32); 3] = [
 ];
 
 impl Explorer {
-  pub fn page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+  pub fn page(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    self.lay_out(window);
     let heading = self.heading(cx);
     let heads = self.column_heads(cx);
     let list = self.rows(cx);
@@ -40,7 +39,8 @@ impl Explorer {
         .relative()
         .flex_1()
         .min_h_0()
-        .child(self.anchors.track("list")),
+        .child(self.anchors.track("list"))
+        .child(Self::view_wheel(cx)),
       &self.path,
       None,
       cx,
@@ -118,14 +118,27 @@ impl Explorer {
           .font_weight(gpui::FontWeight::SEMIBOLD)
           .child(title(&self.path)),
       )
-      .child(button)
+      .child(
+        div()
+          .flex_none()
+          .flex()
+          .items_center()
+          .gap(px(10.))
+          .child(self.view_switch(cx))
+          .child(button),
+      )
   }
 
   fn column_heads(&mut self, cx: &Context<Self>) -> impl IntoElement + use<> {
     let t = self.theme;
+    // What is no table needs no heads: they fold away.
+    let open = f32::from(u8::from(self.view == View::Details));
+    let open = self.m.spring("heads", open, SpringCfg::SNAPPY);
     let mut head = div()
       .flex_none()
-      .h(px(HEAD))
+      .h(px((HEAD * open).max(0.0).round()))
+      .opacity(open.clamp(0.0, 1.0))
+      .overflow_hidden()
       .px(px(8.))
       .flex()
       .border_b_1()
@@ -232,41 +245,50 @@ impl Explorer {
     }
     let view = f32::from(self.list.bounds().size.height).max(720.0);
     let scrolled = (-f32::from(self.list.offset().y)).max(0.0);
-    let first = ((scrolled / ROW) as usize).saturating_sub(4);
-    let last = (((scrolled + view) / ROW) as usize + 5).min(self.shown.len());
-    let mut content = div()
-      .relative()
-      .w_full()
-      // Room below to press on nothing.
-      .h(px(self.shown.len() as f32 * ROW + 40.0));
+    let l = self.layout;
+    let seen = l.seen(scrolled, view, self.shown.len());
+    let first = seen.start;
+    let mut content = div().relative().w_full().h(px(l.height(self.shown.len())));
     let entries = self.entries.clone();
     let wave = std::mem::take(&mut self.wave);
-    for i in first.min(last)..last {
+    for i in seen {
       let Some(entry) = self.shown.get(i).and_then(|e| entries.get(*e)) else {
         break;
       };
-      let row = self.row(entry, cx);
-      let row = wave.carry(self, i - first, row);
+      let row = if self.view == View::Details {
+        self.row(entry, cx)
+      } else {
+        self.tile(entry, i, cx)
+      };
+      let row = wave.carry(self, (i - first) / l.columns, row);
+      let (left, top) = l.at(i);
       content = content.child(
         div()
           .absolute()
-          .top(px(i as f32 * ROW + TOP))
-          .left(px(8.))
-          .right(px(8.))
-          .h(px(ROW))
+          .top(px(top))
+          .left(px(left))
+          .w(px(l.wide))
+          .h(px(l.tall))
           .child(row),
       );
     }
     self.wave = wave;
+    self.looks.ask();
     // One mark for the one chosen, which slides to the next.
-    let one = (self.picked.len() == 1)
+    let one = (self.picked.len() == 1 && self.view == View::Details)
       .then(|| self.picked.lead())
       .flatten();
     let one = one.and_then(|n| self.shown.iter().position(|i| entries[*i].name == n));
     let glide = self.marked == (self.visit, self.sort, entries.len());
     self.marked = (self.visit, self.sort, entries.len());
-    let mark = look::marker(self, &t, one.map(|i| i as f32 * ROW), ROW, glide);
-    content = content.child(div().absolute().top(px(TOP)).left(px(8.)).children(mark));
+    let mark = look::marker(self, &t, one.map(|i| i as f32 * l.tall), l.tall, glide);
+    content = content.child(
+      div()
+        .absolute()
+        .top(px(l.top))
+        .left(px(views::SIDE))
+        .children(mark),
+    );
     content = content.children(self.swept());
     let (handle, bars, style) = (self.list.clone(), self.bars.clone(), t.bars());
     scroll_area(self, "files", &handle, &bars, &style, cx, content)
@@ -362,7 +384,7 @@ impl Explorer {
   }
 
   /// Selecting, opening, the menu, and dragging.
-  fn pressable_row(
+  pub fn pressable_row(
     &self,
     row: gpui::Stateful<gpui::Div>,
     entry: &Entry,
@@ -442,7 +464,7 @@ impl Explorer {
       .into_any_element()
   }
 
-  fn name(&self, entry: &Entry) -> AnyElement {
+  pub fn name(&self, entry: &Entry) -> AnyElement {
     let t = self.theme;
     if let Some(r) = self.renaming.as_ref().filter(|r| r.name == entry.name) {
       return div()

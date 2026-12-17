@@ -267,3 +267,20 @@ still hold us.
     it does: a word we don't know means two buttons rather than one too few.
 83. **Folders in Start are made by dropping an app on another**, without a command for an empty one. A
     folder with one app is that app again.
+84. **An app that calls looks nothing like the focused one**: an amber dot, and no lit ground. Before, it was
+    the same pill in the same color, and was taken for the window in front.
+85. **The Windows key counts only buttons that are down.** `GetAsyncKeyState` also tells of any click
+    since it was last asked, and a click between two presses passed for one held with the key: Windows' Start
+    opened instead of ours. While Windows' own is open, the key is Windows'.
+86. **Plugins share what is pinned through a small shelf** (`plugin::shelf`), not through each other:
+    Explorer says what to pin, and the taskbar says what is. With no taskbar there is no such row.
+87. **A view goes for a folder and all below it** (`files-core/views.rs`). One for all folders would
+    turn Downloads into a wall of icons for the sake of the photos; one for each would have to be chosen in every
+    album. What a folder would have from above anyway isn't written down.
+88. **What files look like is asked in a process of its own** (`--look`, `looks.rs`): thumbnails
+    come from whatever other programs have installed. Two at once, only for what is in view. One that
+    takes over 8 s is ended and that file does without; with nothing to do, they end after 20 s. Pictures are
+    kept in memory up to 96 MB, never on disk: Windows has its own cache. Files still in the cloud aren't
+    fetched for it.
+89. **Where entries are is told by one model** (`views::Layout`), for drawing, the box that selects,
+    the arrow keys and scrolling alike. Details are a grid with one column.

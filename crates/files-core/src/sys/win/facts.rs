@@ -15,14 +15,15 @@ use windows::Win32::UI::Shell::PropertiesSystem::{
 };
 use windows::Win32::UI::Shell::{
   ASSOCF_NONE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW, IShellItem2, IShellItemImageFactory,
-  SHCreateItemFromParsingName, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
+  SHCreateItemFromParsingName, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, Result};
 
-use super::offers::picture;
+use super::offers::{picture, raw};
 use super::{text, wide};
 use crate::helper::say;
 use crate::job::{FACTS_SIDE, Fact, Word};
+use crate::looks::Look;
 
 /// Text Windows made for us, which is ours to free.
 fn taken(words: PWSTR) -> String {
@@ -63,6 +64,37 @@ pub fn folder_behind(path: &Path) -> Option<PathBuf> {
     shown(&store, &PKEY_Link_TargetParsingPath)
   };
   Some(PathBuf::from(to)).filter(|p| p.is_absolute() && p.is_dir())
+}
+
+/// The picture of a file, as large as it fits into a square, or its icon.
+pub fn look(path: &Path, side: u32) -> Result<Option<Look>> {
+  let square = SIZE {
+    cx: side as i32,
+    cy: side as i32,
+  };
+  // A folder's would be made of what is in it. What is still in the cloud
+  // stays there.
+  let plain = path.is_dir() || super::is_away(path);
+  // SAFETY: plain COM calls on live objects.
+  unsafe {
+    let images: IShellItemImageFactory = SHCreateItemFromParsingName(&wide(path), None)?;
+    let own = (!plain)
+      .then(|| images.GetImage(square, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY))
+      .and_then(Result::ok);
+    let is_own = own.is_some();
+    let bitmap = match own {
+      Some(own) => own,
+      None => images.GetImage(square, SIIGBF_RESIZETOFIT | SIIGBF_ICONONLY)?,
+    };
+    let found = raw(bitmap, side as i32);
+    let _ = DeleteObject(bitmap.into());
+    Ok(found.map(|(wide, tall, bgra)| Look {
+      wide: wide as u32,
+      tall: tall as u32,
+      bgra,
+      own: is_own,
+    }))
+  }
 }
 
 /// Says what there is, as it comes: the picture is what takes longest.

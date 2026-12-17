@@ -199,7 +199,7 @@ impl Explorer {
     self.expected = None;
     // Another order than the last one would undo this one's.
     self.sort = tab.sort;
-    self.enter(tab.path, cx);
+    self.enter(&tab.path, cx);
     self.back = tab.back;
     self.forward = tab.forward;
     if tab.entries.is_empty() {
@@ -209,6 +209,7 @@ impl Explorer {
       self.picked = tab.picked;
       self.refilter();
       self.list.set_offset(tab.scrolled);
+      self.placed = Some((-f32::from(tab.scrolled.y), 0));
       self.arrived();
     }
     cx.notify();

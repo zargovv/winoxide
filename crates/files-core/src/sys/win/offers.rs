@@ -486,6 +486,13 @@ fn plain(label: &str) -> String {
 
 /// A picture no larger than `most`, centered in a square.
 pub fn picture(bitmap: HBITMAP, most: i32) -> Option<(u32, Vec<u8>)> {
+  let (w, h, pixels) = raw(bitmap, most)?;
+  Some(square(w, h, &pixels))
+}
+
+/// How wide and tall a bitmap is, and its pixels from the top: their colors
+/// as they are, beside their opacity.
+pub fn raw(bitmap: HBITMAP, most: i32) -> Option<(usize, usize, Vec<u8>)> {
   /// A number this small isn't one but stands for one of Windows' own.
   const SYSTEM: isize = 16;
   let handle = bitmap.0 as isize;
@@ -495,7 +502,7 @@ pub fn picture(bitmap: HBITMAP, most: i32) -> Option<(u32, Vec<u8>)> {
   let mut about = BITMAP::default();
   // SAFETY: `about` and `out` are as large as stated; the screen's context is
   // given back.
-  let (w, h, out) = unsafe {
+  let (w, h, mut out) = unsafe {
     let size = size_of::<BITMAP>() as i32;
     if GetObjectW(bitmap.into(), size, Some((&raw mut about).cast())) == 0 {
       return None;
@@ -534,28 +541,35 @@ pub fn picture(bitmap: HBITMAP, most: i32) -> Option<(u32, Vec<u8>)> {
     }
     (w as usize, h as usize, out)
   };
-  Some(square(w, h, &out))
+  unmixed(&mut out);
+  Some((w, h, out))
 }
 
-/// Menu pictures come with their colors multiplied by their opacity, old ones
+/// Pictures come with their colors multiplied by their opacity, old ones
 /// without any.
+fn unmixed(pixels: &mut [u8]) {
+  let (pixels, _) = pixels.as_chunks_mut::<4>();
+  let solid = pixels.iter().all(|p| p[3] == 0);
+  for [b, g, r, a] in pixels {
+    if solid {
+      *a = 255;
+    } else if *a != 0 && *a != 255 {
+      for c in [b, g, r] {
+        *c = (u32::from(*c) * 255 / u32::from(*a)).min(255) as u8;
+      }
+    }
+  }
+}
+
+/// In the middle of a square.
 fn square(w: usize, h: usize, pixels: &[u8]) -> (u32, Vec<u8>) {
   let (pixels, _) = pixels.as_chunks::<4>();
-  let solid = pixels.iter().all(|p| p[3] == 0);
   let side = w.max(h);
   let (left, top) = ((side - w) / 2, (side - h) / 2);
   let mut out = vec![0u8; side * side * 4];
-  for (i, [b, g, r, a]) in pixels.iter().copied().enumerate() {
+  for (i, pixel) in pixels.iter().enumerate() {
     let at = ((top + i / w) * side + left + i % w) * 4;
-    let a = if solid { 255 } else { a };
-    let full = |c: u8| {
-      if a == 0 || solid {
-        c
-      } else {
-        (u32::from(c) * 255 / u32::from(a)).min(255) as u8
-      }
-    };
-    out[at..at + 4].copy_from_slice(&[full(b), full(g), full(r), a]);
+    out[at..at + 4].copy_from_slice(pixel);
   }
   (side as u32, out)
 }

@@ -115,6 +115,10 @@ leads somewhere by itself.
   is always in view, and `+` never leaves.
 - Delete means the Recycle Bin. With Shift it is for good, and asks first.
 - A click on the tab that is shown goes back to the top of its folder.
+- Three views: details, a grid, and large pictures. The view belongs to the folder it was
+  chosen in and to all below it. What is selected, or else the top row, stays in
+  view when it changes, and tiles glide to their new places when they are sorted or
+  the window's width changes.
 - What we don't do yet is one click away in Windows Explorer.
 - All our apps show a file in this Explorer, selected: Task Manager's "Location",
   Shutter's pictures. A shortcut to a folder goes there in the same tab.

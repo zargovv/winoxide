@@ -16,6 +16,7 @@ use files_core::pins::{self, Edit};
 use files_core::selection::{Reach, Selection};
 use files_core::session::{self, Session};
 use files_core::state;
+use files_core::views::{self, Layout, View};
 use files_core::{Drive, Entry, Place, sys};
 use gpui::{
   App, AppContext as _, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable as _,
@@ -28,12 +29,12 @@ use look::{AskHost as _, Asked, FONT, Menus, Pressed, Reply, Theme, Wave};
 use plugin::{At, More};
 
 use crate::drag::{Aim, describe, title};
-use crate::list::ROW;
 use crate::menu::{Do, MenuOf, Offered};
 use crate::pictures::{Fetched, Pictures};
 use crate::places::Pins;
 use crate::sweep::Sweep;
 use crate::tabs::Tabs;
+use crate::thumbs::Thumbs;
 
 /// How far the folder has answered.
 pub enum State {
@@ -129,6 +130,9 @@ pub struct Explorer {
   pub expected: Option<(OsString, bool)>,
   /// Its row, and for how many frames it has waited to be shown.
   to_show: Option<(usize, u8)>,
+  /// How far down other contents are to be scrolled, as soon as they have been
+  /// laid out: before that they can't be. And how many frames it waited.
+  pub placed: Option<(f32, u8)>,
   /// How far down the folder is scrolled once it is read, and for which visit.
   pub resume: Option<(u64, Pixels)>,
   /// What was remembered last, for the next start.
@@ -146,6 +150,14 @@ pub struct Explorer {
   pub leaving: Vec<Place>,
   pub drives: Vec<Drive>,
   pub pictures: Pictures,
+  pub looks: Thumbs,
+  pub view: View,
+  /// Where the entries are, as last drawn.
+  pub layout: Layout,
+  /// Pixels of the screen to each of ours.
+  pub scale: f32,
+  /// What the wheel has turned toward the next view.
+  pub turned: f32,
 
   /// Asks for another window.
   more: More,
@@ -211,28 +223,16 @@ impl Explorer {
       cx.new(|cx| TextField::new(theme.search(), window, cx).placeholder("Search this folder"));
     let mut m = Motion::new();
     m.set_reduced(lithe::platform::reduced_motion("FILES_REDUCED_MOTION"));
-    let subs = vec![
-      cx.subscribe(&search, |this, _, e: &TextFieldEvent, cx| {
-        if matches!(e, TextFieldEvent::Changed) {
-          this.searched(cx);
-        }
-      }),
-      cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-        if window.is_window_active() {
-          // Of several windows, the one used last is the one that comes back.
-          this.kept = Session::default();
-          Self::look_for_hidden(cx);
-        }
-      }),
-      cx.on_release(Self::keep_session),
-      cx.observe_window_appearance(window, |this, window, cx| {
-        this.set_theme(&Theme::of(window.appearance()), cx);
-      }),
-    ];
+    let subs = Self::hear(&search, window, cx);
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
     let (pictures, fetched) = Pictures::new();
-    let follows = vec![Self::show_pictures(fetched, cx), Self::follow_drives(cx)];
+    let (looks, seen) = Thumbs::new();
+    let follows = vec![
+      Self::show_pictures(fetched, cx),
+      Self::show_looks(seen, cx),
+      Self::follow_drives(cx),
+    ];
     let usual = sys::places();
     let places = pins::load(&usual);
     let first = usual.first().map(|p| p.path.clone());
@@ -263,6 +263,7 @@ impl Explorer {
       press: Press::Plain,
       paths: Arc::default(),
       expected: None,
+      placed: None,
       resume: None,
       kept: Session::default(),
       place: None,
@@ -275,6 +276,11 @@ impl Explorer {
       leaving: Vec::new(),
       drives: Vec::new(),
       pictures,
+      looks,
+      view: View::default(),
+      layout: Layout::new(View::default(), 0.0),
+      scale: 1.0,
+      turned: 0.0,
       more,
       helpers,
       jobs: Vec::new(),
@@ -306,6 +312,31 @@ impl Explorer {
     };
     new.begin(start, last, first, cx);
     new
+  }
+
+  fn hear(
+    search: &Entity<TextField>,
+    window: &mut Window,
+    cx: &mut Context<Self>,
+  ) -> Vec<Subscription> {
+    vec![
+      cx.subscribe(search, |this, _, e: &TextFieldEvent, cx| {
+        if matches!(e, TextFieldEvent::Changed) {
+          this.searched(cx);
+        }
+      }),
+      cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+        if window.is_window_active() {
+          // Of several windows, the one used last is the one that comes back.
+          this.kept = Session::default();
+          Self::look_for_hidden(cx);
+        }
+      }),
+      cx.on_release(Self::keep_session),
+      cx.observe_window_appearance(window, |this, window, cx| {
+        this.set_theme(&Theme::of(window.appearance()), cx);
+      }),
+    ]
   }
 
   fn set_theme(&mut self, theme: &Theme, cx: &mut Context<Self>) {
@@ -367,14 +398,14 @@ impl Explorer {
   }
 
   /// Opens a folder and remembers the one we leave.
-  pub fn go(&mut self, to: PathBuf, cx: &mut Context<Self>) {
+  pub fn go(&mut self, to: &Path, cx: &mut Context<Self>) {
     if to == self.path {
       self.reload(cx);
       return;
     }
     let from = self.path.clone();
     // Going up, the folder we come from is selected.
-    let up = from.parent() == Some(&to);
+    let up = from.parent() == Some(to);
     self.expected = from.file_name().filter(|_| up).map(|n| (n.into(), false));
     self.back.push(from);
     self.forward.clear();
@@ -385,7 +416,7 @@ impl Explorer {
     if let Some(to) = self.back.pop() {
       self.forward.push(self.path.clone());
       self.expected = None;
-      self.enter(to, cx);
+      self.enter(&to, cx);
     }
   }
 
@@ -393,13 +424,13 @@ impl Explorer {
     if let Some(to) = self.forward.pop() {
       self.back.push(self.path.clone());
       self.expected = None;
-      self.enter(to, cx);
+      self.enter(&to, cx);
     }
   }
 
   pub fn go_up(&mut self, cx: &mut Context<Self>) {
-    if let Some(up) = self.path.parent() {
-      self.go(up.to_path_buf(), cx);
+    if let Some(up) = self.path.parent().map(Path::to_path_buf) {
+      self.go(&up, cx);
     }
   }
 
@@ -409,13 +440,16 @@ impl Explorer {
     self.wave.begin();
   }
 
-  pub fn enter(&mut self, to: PathBuf, cx: &mut Context<Self>) {
+  pub fn enter(&mut self, to: &Path, cx: &mut Context<Self>) {
     self.sweep = None;
     self.to_show = None;
+    self.placed = None;
     if let Some(drive) = self.drives.iter().find(|d| to.starts_with(&d.root)) {
       Self::ask_drive(drive.clone(), cx);
     }
-    self.path = to;
+    // Windows' own functions don't all take what is typed, such as `C:\\Users`.
+    self.path = to.components().collect();
+    self.view = views::view(&self.path);
     self.visit += 1;
     // At once: what is listed must never belong to another folder.
     self.entries = Arc::default();
@@ -628,8 +662,33 @@ impl Explorer {
     cx.notify();
   }
 
-  fn view_height(&self) -> f32 {
+  /// Up or down by so many rows of what is drawn.
+  fn step_rows(&mut self, by: isize, reach: Reach, cx: &mut Context<Self>) {
+    let by = self.layout.rows(self.lead_at(), by, self.shown.len());
+    self.step(by, reach, cx);
+  }
+
+  /// Where the one last selected is listed.
+  pub fn lead_at(&self) -> Option<usize> {
+    let lead = self.picked.lead()?;
+    let at = |i: &usize| self.entries[*i].name == lead;
+    self.shown.iter().position(at)
+  }
+
+  pub fn view_height(&self) -> f32 {
     f32::from(self.list.bounds().size.height)
+  }
+
+  fn place_list(&mut self) {
+    const FRAMES: u8 = 4;
+    let Some((down, frames)) = self.placed.take() else {
+      return;
+    };
+    self.list.set_offset(point(px(0.), px(-down)));
+    if f32::from(self.list.max_offset().y) + 1.0 < down && frames < FRAMES {
+      self.placed = Some((down, frames + 1));
+    }
+    self.m.request_frame();
   }
 
   /// Shows the row that was waited for, once the list has been laid out with
@@ -639,7 +698,7 @@ impl Explorer {
     let Some((row, frames)) = self.to_show else {
       return;
     };
-    let needed = (row as f32 + 1.0) * ROW - self.view_height();
+    let needed = self.layout.at(row).1 + self.layout.tall - self.view_height();
     let laid_out = self.view_height() > 0.0 && f32::from(self.list.max_offset().y) + 1.0 > needed;
     // The scrollbar hears of it a frame later.
     self.to_show = Some((row, if laid_out { FRAMES } else { frames + 1 }));
@@ -651,12 +710,15 @@ impl Explorer {
   }
 
   pub fn show_row(&mut self, row: usize) {
-    let (top, view) = (row as f32 * ROW, self.view_height());
+    let l = self.layout;
+    // With what is around it.
+    let (top, view) = (l.at(row).1 - l.top, self.view_height());
+    let tall = l.tall + l.top * 2.0;
     let at = -f32::from(self.list.offset().y);
     if top < at {
       self.bars.scroll_to("files", top);
-    } else if view > 0.0 && top + ROW > at + view {
-      self.bars.scroll_to("files", top + ROW - view);
+    } else if view > 0.0 && top + tall > at + view {
+      self.bars.scroll_to("files", top + tall - view);
     }
   }
 
@@ -672,7 +734,7 @@ impl Explorer {
       .map(|e| (self.path.join(&e.name), e.folder))
       .collect();
     if let [(path, true)] = chosen.as_slice() {
-      self.go(path.clone(), cx);
+      self.go(path, cx);
       return;
     }
     if chosen.len() > MOST {
@@ -746,7 +808,7 @@ impl Explorer {
       Word::Offer(offer) => self.offered.take(id, offer),
       // Not for a job of this window.
       Word::Fact(_) | Word::Picture(..) => {}
-      Word::Folder(to) => self.go(to, cx),
+      Word::Folder(to) => self.go(&to, cx),
       Word::Offered => self.show_offers(id, cx),
       Word::Done => {
         let Under { job, .. } = self.jobs.remove(at);
@@ -905,7 +967,7 @@ impl Explorer {
           this.address = None;
           window.focus(&this.focus, cx);
           match to {
-            Some(to) => this.go(to, cx),
+            Some(to) => this.go(&to, cx),
             None => this.tell(r"Type a full path, such as C:\Users", cx),
           }
           cx.notify();
@@ -945,6 +1007,9 @@ impl Explorer {
       "t" => self.open_tab(self.path.clone(), true, cx),
       "w" => self.close_tab(self.tabs.at, window, cx),
       "tab" => self.turn_tab(if shift { -1 } else { 1 }, cx),
+      n @ ("1" | "2" | "3") if shift => {
+        self.set_view(View::ALL[n.parse().unwrap_or(1) - 1], cx);
+      }
       n @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
         // The last one for 9, however many there are.
         let last = self.tabs.len() - 1;
@@ -1015,12 +1080,13 @@ impl Explorer {
     } else {
       Reach::Only
     };
-    let page = ((self.view_height() / ROW) as isize - 1).max(1);
+    let page = ((self.view_height() / self.layout.tall) as isize - 1).max(1);
+    let grid = self.layout.columns > 1;
     match k.key.as_str() {
-      "up" => self.step(-1, reach, cx),
-      "down" => self.step(1, reach, cx),
-      "pageup" => self.step(-page, reach, cx),
-      "pagedown" => self.step(page, reach, cx),
+      "up" => self.step_rows(-1, reach, cx),
+      "down" => self.step_rows(1, reach, cx),
+      "pageup" => self.step_rows(-page, reach, cx),
+      "pagedown" => self.step_rows(page, reach, cx),
       "enter" => self.open_selected(cx),
       "menu" => self.menu_by_key(false, cx),
       "f10" if k.modifiers.shift => self.menu_by_key(true, cx),
@@ -1028,6 +1094,8 @@ impl Explorer {
       "f4" => self.edit_address(window, cx),
       "f2" => self.rename(window, cx),
       _ if searching => {}
+      "left" if grid => self.step(-1, reach, cx),
+      "right" if grid => self.step(1, reach, cx),
       "home" => self.step(isize::MIN, reach, cx),
       "end" => self.step(isize::MAX, reach, cx),
       "delete" if k.modifiers.shift => self.ask_erase(cx),
@@ -1110,6 +1178,12 @@ impl Explorer {
           eprintln!("not in the menu: {arg}");
         }
       }
+      "view" => {
+        let named = |v: &View| v.name().eq_ignore_ascii_case(arg);
+        if let Some(view) = View::ALL.into_iter().find(named) {
+          self.set_view(view, cx);
+        }
+      }
       "shut" => self.close_menu(),
       "tab" => self.open_tab(self.path.join(arg), true, cx),
       "show" => self.show_tab(arg.parse().unwrap_or(0), cx),
@@ -1126,6 +1200,7 @@ impl Explorer {
       "pull" => self.pull_pin(point(px(3.), px(arg.parse().unwrap_or(0.0))), cx),
       "letgo" => {
         self.let_pin_go(cx);
+        self.end_sweep(cx);
       }
       "unpin" => {
         let found = self.places.iter().find(|p| p.name == arg);
@@ -1149,11 +1224,12 @@ impl Explorer {
       return cx.notify();
     }
     match name {
-      "go" => self.go(PathBuf::from(arg), cx),
+      "go" => self.go(Path::new(arg), cx),
       "back" => self.go_back(cx),
       "up" => self.go_up(cx),
-      "down" => self.step(1, Reach::Only, cx),
-      "more" => self.step(1, Reach::Range, cx),
+      "down" => self.step_rows(1, Reach::Only, cx),
+      "right" => self.step(1, Reach::Only, cx),
+      "more" => self.step_rows(1, Reach::Range, cx),
       // A box from one place in the window to another, then let go of.
       "sweep" | "sweepto" => {
         let n: Vec<f32> = arg.split(',').filter_map(|n| n.parse().ok()).collect();
@@ -1172,9 +1248,6 @@ impl Explorer {
           };
           self.sweep_to(point(px(to.0), px(to.1)), cx);
         }
-      }
-      "letgo" => {
-        self.end_sweep(cx);
       }
       "pick" => self.pick(OsStr::new(arg), Reach::Only, cx),
       "open" => self.open_selected(cx),
@@ -1315,13 +1388,14 @@ impl Render for Explorer {
     }
     self.note_session(window, cx);
     self.m.begin_frame();
+    self.place_list();
     self.show_expected();
     let t = self.theme;
     let (base, on_page) = t.over_mica();
     let tab_bar = self.tab_bar(window, cx);
     let toolbar = self.toolbar(window, cx);
     let sidebar = self.sidebar(cx);
-    let page = self.page(cx);
+    let page = self.page(window, cx);
     let footer = self.footer(cx);
     let menus = look::menus(self, &t, window, cx);
     let question = look::question(self, &t, crate::tabs::BAR, cx);

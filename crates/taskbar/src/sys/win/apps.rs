@@ -20,7 +20,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, Interface as _, PCWSTR, PWSTR, Result, w};
 
-use crate::apps::App;
+use crate::apps::{App, is_file};
 use crate::sys::End;
 
 /// All there are, as Windows' own Start has them. Takes a moment.
@@ -79,7 +79,11 @@ fn listed() -> Result<Vec<App>> {
 /// In words for the user.
 pub fn launch_as_admin(id: &str) -> std::result::Result<(), String> {
   icons::prepare();
-  let what = HSTRING::from(format!(r"shell:AppsFolder\{id}"));
+  let what = if is_file(id) {
+    HSTRING::from(id)
+  } else {
+    HSTRING::from(format!(r"shell:AppsFolder\{id}"))
+  };
   let none = PCWSTR::null();
   // SAFETY: the texts live through the call.
   let done = unsafe { ShellExecuteW(None, w!("runas"), &what, none, none, SW_SHOWNORMAL) };

@@ -11,6 +11,8 @@ mod places;
 mod sheet;
 mod sweep;
 mod tabs;
+mod thumbs;
+mod views;
 
 use std::time::Instant;
 
@@ -27,6 +29,7 @@ const ICONS: lithe::assets::Files = lithe::embed!(
   "copy.svg",
   "cut.svg",
   "desktop.svg",
+  "details.svg",
   "disk.svg",
   "documents.svg",
   "down.svg",
@@ -34,9 +37,11 @@ const ICONS: lithe::assets::Files = lithe::embed!(
   "file.svg",
   "folder.svg",
   "forward.svg",
+  "grid.svg",
   "hidden.svg",
   "home.svg",
   "info.svg",
+  "large.svg",
   "link.svg",
   "more.svg",
   "music.svg",

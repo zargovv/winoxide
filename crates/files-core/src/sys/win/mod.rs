@@ -36,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::{Error, HSTRING, PCSTR, PCWSTR, w};
 
 use crate::job::Job;
+use crate::looks::Look;
 use crate::path::Held;
 
 pub use about::{cluster, disk, is_blocked, mark, marks, on_disk, unblock, why};
@@ -104,6 +105,12 @@ pub fn perform(job: &Job) -> Result<(), String> {
       Err(explain(&e))
     }
   })
+}
+
+/// The picture of a file, or its icon if it has none. Only in a process for it.
+#[must_use]
+pub fn look(path: &Path, side: u32) -> Option<Look> {
+  facts::look(path, side).ok().flatten()
 }
 
 fn canceled(e: &Error) -> bool {

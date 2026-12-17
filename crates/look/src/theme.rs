@@ -32,6 +32,8 @@ pub struct Theme {
   pub danger: Hsla,
   pub on_danger: Hsla,
   pub good: Hsla,
+  /// Something asks for the user: never what is selected or in front.
+  pub calls: Hsla,
   pub shadow: Hsla,
   dark: bool,
 }
@@ -73,6 +75,7 @@ impl Theme {
       danger: c(0xE5484D),
       on_danger: c(0xFFFFFF),
       good: c(0x4CC38A),
+      calls: c(0xFFB02E),
       shadow: ca(0x00000073),
       dark: true,
     }
@@ -98,6 +101,7 @@ impl Theme {
       danger: c(0xC93A40),
       on_danger: c(0xFFFFFF),
       good: c(0x2A8C5C),
+      calls: c(0xD97706),
       shadow: ca(0x00000030),
       dark: false,
     }

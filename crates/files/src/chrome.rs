@@ -220,7 +220,7 @@ impl Explorer {
     .on_click(cx.listener(move |this, _, _, cx| {
       // Or the field below would be typed in.
       cx.stop_propagation();
-      this.go(to.clone(), cx);
+      this.go(&to, cx);
     }))
     .child(div().min_w_0().truncate().child(name))
     .into_any_element()

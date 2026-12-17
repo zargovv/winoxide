@@ -8,12 +8,13 @@ use files_core::job::{Job, Offer};
 use files_core::order::Column;
 use files_core::path::crumbs;
 use files_core::pins::Edit;
+use files_core::views::View;
 use gpui::{ClipboardItem, Context, Pixels, Point, Window, point, px};
 use icons::Icon;
 use look::{Contents, Mark, MenuHost, MenuItem, Menus, picture};
+use plugin::shelf::{self, Put};
 
 use crate::app::Explorer;
-use crate::list::ROW;
 use crate::sheet::Known;
 
 /// What the context menu is about.
@@ -42,12 +43,15 @@ pub enum Do {
   Rename,
   Delete,
   Pins(Edit),
+  /// In Winoxide's Start, or no longer.
+  Start(Put),
   CopyPath(Vec<PathBuf>),
   Properties(Vec<PathBuf>),
   Reveal(PathBuf),
   Terminal(PathBuf),
   NewFolder,
   Sort(Column),
+  View(View),
   Hidden,
   Refresh,
   /// Everything Windows' Explorer would offer.
@@ -107,6 +111,27 @@ fn rows(offers: &mut std::iter::Peekable<std::vec::IntoIter<Offer>>, depth: usiz
     });
   }
   out
+}
+
+/// What opens something by itself, and so belongs in Start.
+const STARTS: [&str; 8] = ["exe", "lnk", "url", "appref-ms", "bat", "cmd", "msc", "msi"];
+
+/// Pins it in Winoxide's Start, if there is one. What is in there already can
+/// always be taken out.
+fn start_item(path: &Path, folder: bool) -> Option<Item> {
+  let is = shelf::holds(path)?;
+  let kind = path.extension().unwrap_or_default().to_string_lossy();
+  let fits = folder || STARTS.contains(&kind.to_lowercase().as_str());
+  let (glyph, label) = if is {
+    ("unpin", "Unpin from Start")
+  } else {
+    ("pin", "Pin to Start")
+  };
+  let put = Put {
+    paths: vec![path.into()],
+    on: !is,
+  };
+  (is || fits).then(|| MenuItem::new(glyph, label, Do::Start(put)))
 }
 
 impl Explorer {
@@ -275,8 +300,11 @@ impl Explorer {
     let mut rows = vec![open];
     if let Some(f) = &folder {
       rows.push(self.pin_item(f).apart());
+      rows.extend(start_item(f, true));
     } else if !many {
       rows.push(MenuItem::new("open", "Open with…", Do::OpenWith));
+      let pin = paths.first().and_then(|p| start_item(p, false));
+      rows.extend(pin.map(MenuItem::apart));
     }
     let copy = MenuItem::new("link", "Copy as path", Do::CopyPath(paths.clone()));
     let copy = copy.hint("Ctrl+Shift+C");
@@ -330,6 +358,14 @@ impl Explorer {
       mark: Mark::Glyph("sort"),
       ..MenuItem::leading("Sort by", sorts.into())
     };
+    let views = View::ALL.map(|view| MenuItem {
+      mark: Mark::Tick(view == self.view),
+      ..MenuItem::new("", view.name(), Do::View(view)).hint(crate::views::shortcut(view))
+    });
+    let view = MenuItem {
+      mark: Mark::Glyph(crate::views::glyph(self.view)),
+      ..MenuItem::leading("View", views.into())
+    };
     Contents {
       strip: vec![
         MenuItem::new("paste", "Paste", Do::Paste),
@@ -337,6 +373,7 @@ impl Explorer {
         MenuItem::new("restart", "Refresh", Do::Refresh),
       ],
       rows: vec![
+        view,
         sort,
         MenuItem::new("hidden", hide, Do::Hidden).hint("Ctrl+H"),
         MenuItem::new("terminal", "Open in Terminal", Do::Terminal(here.clone())).apart(),
@@ -402,15 +439,20 @@ impl Explorer {
       .picked
       .lead()
       .filter(|n| self.picked.has(n))
-      .and_then(|n| self.shown.iter().position(|i| self.entries[*i].name == n));
-    let (of, y) = match row {
+      .and_then(|_| self.lead_at());
+    let (of, (x, y)) = match row {
       Some(i) => {
-        let y = (i as f32 + 0.5) * ROW + f32::from(self.list.offset().y);
-        (MenuOf::Selection, y.max(0.0))
+        let l = self.layout;
+        let (x, y) = l.at(i);
+        let y = y + l.tall * 0.5 + f32::from(self.list.offset().y);
+        (
+          MenuOf::Selection,
+          (x + (l.wide * 0.5).min(52.0), y.max(0.0)),
+        )
       }
-      None => (MenuOf::Folder, 20.0),
+      None => (MenuOf::Folder, (60.0, 20.0)),
     };
-    self.open_menu(of, point(list.x + px(60.), list.y + px(y)), cx);
+    self.open_menu(of, point(list.x + px(x), list.y + px(y)), cx);
     if all {
       self.ask_offers(true, cx);
     }
@@ -559,7 +601,7 @@ impl MenuHost for Explorer {
           self.start(Job::OpenWith(path), cx);
         }
       }
-      Do::Go(path) => self.go(path, cx),
+      Do::Go(path) => self.go(&path, cx),
       Do::Tab(path) => self.open_tab(path, true, cx),
       Do::Window(path) => self.new_window(&path),
       Do::Cut => self.keep(true, cx),
@@ -568,6 +610,7 @@ impl MenuHost for Explorer {
       Do::Rename => self.rename(window, cx),
       Do::Delete if window.modifiers().shift => self.ask_erase(cx),
       Do::Delete => self.recycle(cx),
+      Do::Start(put) => shelf::put(put),
       Do::Pins(edit) => {
         // Moving is seldom done with one step.
         let stays = matches!(edit, Edit::Shift(..));
@@ -584,6 +627,7 @@ impl MenuHost for Explorer {
       }
       Do::NewFolder => self.new_folder(cx),
       Do::Sort(column) => self.sort_by(column, cx),
+      Do::View(view) => self.set_view(view, cx),
       Do::Hidden => self.toggle_hidden(cx),
       Do::Refresh => self.reload(cx),
       Do::More | Do::Offer(_) => {}

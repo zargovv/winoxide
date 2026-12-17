@@ -487,6 +487,10 @@ is pinned on the right. **A click on Start opens**, in the menu, chooses between
 - **Pinned** starts with what is on the bar. Windows tells nobody what is pinned in its own Start.
   They are dragged into order (`pinned.rs`); dropped on the middle of another, an app goes into
   that, and they are a folder. New ones grow in, and those that leave shrink.
+- **Dragged in**: apps from the list on the left, and files and folders from any
+  Explorer (`brought.rs`). Held over the Start button, files open Start. A place opens among the pins for
+  them, and nothing is kept until they are let go of. Our Explorer's menu has "Pin to Start" too, for
+  programs, shortcuts and folders (`plugin::shelf`).
 - **Folders** open out of their cell. The name is changed by typing over it; apps are dragged around in
   it, and out of it. One app left is no folder any more. Also in the right-click menus: into
   another folder, out of it, take it apart. `start-pins.txt` has an app a line, as before; a folder is
@@ -499,6 +503,14 @@ is pinned on the right. **A click on Start opens**, in the menu, chooses between
 The apps are those of `shell:AppsFolder`, asked for on another thread when Start opens, and not again
 for 20 s. An icon is looked up when its row is first seen, by four threads that take the last
 one wanted first (`queue.rs`): some icons take Windows seconds, and 290 at once kept the visible ones waiting.
+
+The Windows key opens and closes it. While Windows' own Start or search is open, the key is left to
+Windows, which closes that with it.
+
+## An app that calls
+
+An app that wants attention has an amber dot at its icon and a short amber mark below. The focused
+window has a lit ground and a long mark in the accent: the two share neither color nor shape.
 
 ## What apps offer themselves
 

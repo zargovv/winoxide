@@ -21,6 +21,7 @@ use look::{Contents, Mark, MenuHost as _, MenuItem, Theme};
 use crate::apps::App;
 use crate::bar::{Do, View};
 use crate::board::{Folder, Over, Tile, Which, over};
+use crate::brought::Brought;
 use crate::drag::{SLACK, pulled};
 use crate::draw::{on, placed};
 use crate::panel::INNER;
@@ -45,7 +46,9 @@ const OUT: f32 = 14.0;
 const END: f32 = 30.0;
 const ROLL: f32 = 420.0;
 /// Where the cells are: what is dragged is measured from there.
-const PLACE: &str = "start.grid";
+pub(crate) const PLACE: &str = "start.grid";
+/// How far one that is dragged out of the list has come to the pointer.
+const REACH: Key = Key::new("pins.reach");
 const SHEET: &str = "start.folder";
 
 /// One that is drawn, also while it goes.
@@ -56,6 +59,8 @@ struct Drawn {
   gone: bool,
   /// It went into this folder.
   into: Option<u64>,
+  /// It has no place: it goes where it is.
+  adrift: bool,
 }
 
 /// The folder an app is in.
@@ -84,6 +89,7 @@ fn follow(old: &[Drawn], now: &[Tile]) -> (Vec<Drawn>, Vec<(Which, u64)>) {
       slot,
       gone: false,
       into: None,
+      adrift: false,
     }
   });
   let mut all: Vec<Drawn> = each.collect();
@@ -108,6 +114,9 @@ struct Carry {
   at: Point<Pixels>,
   /// From its middle to the pointer.
   hold: Point<f32>,
+  /// Where its cell was if it was taken by something else: it comes from
+  /// there to the pointer.
+  starts: Option<Point<f32>>,
   moved: bool,
   speed: VelocityTracker,
 }
@@ -128,8 +137,10 @@ pub struct Pinned {
   fresh: bool,
   scroll: ScrollHandle,
   carry: Option<Carry>,
+  /// What comes from elsewhere.
+  pub(crate) brought: Option<Brought>,
   /// What the carried one would go into.
-  onto: Option<Which>,
+  pub(crate) onto: Option<Which>,
   open: Option<u64>,
   sheets: Vec<Sheet>,
   naming: Entity<TextField>,
@@ -157,6 +168,7 @@ impl Pinned {
       fresh: true,
       scroll: ScrollHandle::new(),
       carry: None,
+      brought: None,
       onto: None,
       open: None,
       sheets: Vec::new(),
@@ -170,6 +182,7 @@ impl Pinned {
     self.cells.clear();
     self.sheets.clear();
     (self.carry, self.onto, self.open) = (None, None, None);
+    self.brought = None;
     self.scroll.set_offset(Point::default());
   }
 
@@ -180,6 +193,13 @@ impl Pinned {
   fn carries(&self, which: &Which) -> Option<&Carry> {
     let carry = self.carry.as_ref().filter(|c| c.moved);
     carry.filter(|c| c.which == *which)
+  }
+
+  /// What is carried from the list, until it is over the cells.
+  fn afloat(&self) -> Option<&Which> {
+    let carry = self.carry.as_ref().filter(|c| c.moved)?;
+    let brought = self.brought.as_ref()?;
+    (!brought.is_over()).then_some(&carry.which)
   }
 }
 
@@ -206,7 +226,19 @@ impl View {
     let tiles = self.state.read(cx).tiles();
     let none = tiles.is_empty();
     self.roll_pins(tall(tiles.len()));
-    let (cells, came) = follow(&self.pins.cells, &tiles);
+    let (mut cells, came) = follow(&self.pins.cells, &tiles);
+    if let Some(Which::App(id)) = self.pins.afloat().cloned()
+      && !self.state.read(cx).board().has(&id)
+    {
+      cells.retain(|d| d.tile != Tile::App(id.clone()));
+      cells.push(Drawn {
+        tile: Tile::App(id),
+        slot: tiles.len(),
+        gone: false,
+        into: None,
+        adrift: true,
+      });
+    }
     self.come_out("top", &self.pins.cells.clone(), came);
     let mut held = Vec::new();
     let from = point(0.0, f32::from(self.pins.scroll.offset().y));
@@ -217,7 +249,7 @@ impl View {
     let sheets = self.folders(t, &mut held, cx);
     let dim = sheets.iter().map(|(p, _)| *p).fold(0.0, f32::max);
     let grid = if none {
-      let words = "Right-click an app to pin it here";
+      let words = "Drag an app here, or right-click it";
       let words = div().pt(px(40.)).w_full().text_center().child(words);
       words.text_color(t.dim).into_any_element()
     } else {
@@ -274,6 +306,7 @@ impl View {
     cx: &mut Context<Self>,
   ) -> (Vec<Drawn>, Vec<AnyElement>) {
     let scale = self.monitor.scale;
+    self.m.spring(REACH, 1.0, SpringCfg::SNAPPY);
     let places: Vec<(Which, usize)> = all.iter().map(|d| (d.tile.which(), d.slot)).collect();
     let (mut kept, mut shown) = (Vec::new(), Vec::new());
     for d in all {
@@ -281,7 +314,8 @@ impl View {
       let key = key_in(list, &which);
       let [x, y, there] = [".x", ".y", ".there"].map(|k| key.join(k));
       let carried = !d.gone && self.pins.carries(&which).is_some();
-      let first = on(self.pins.fresh || carried);
+      let new = self.pins.brought.as_ref().is_some_and(|b| b.is(&which));
+      let first = on(!new && (self.pins.fresh || carried));
       let is = self
         .m
         .spring_from(there, first, on(!d.gone), SpringCfg::DEFAULT);
@@ -297,7 +331,12 @@ impl View {
           .find(|(w, _)| *w == Which::Folder(id))
           .map(|(_, slot)| *slot)
       });
-      let to = place(to.unwrap_or(d.slot));
+      let to = if d.gone && d.adrift {
+        let now = |key: Key| self.m.value(key).unwrap_or_default();
+        point(now(x), now(y))
+      } else {
+        place(to.unwrap_or(d.slot))
+      };
       let at = if let Some(at) = carried.then(|| self.carried_at()).flatten() {
         let at = at - from;
         self.m.set(x, at.x);
@@ -317,9 +356,14 @@ impl View {
         .m
         .spring(key.join(".goes"), on(sinks), SpringCfg::SNAPPY);
       let el = self.cell(&d, key, (is, raised, sunk), t, cx);
+      // Files are at the pointer already: here is only where they go.
+      let faint = new && !carried && self.pins.onto.is_some();
+      let faint = self
+        .m
+        .spring(key.join(".faint"), on(faint), SpringCfg::SNAPPY);
       let el = layer(el)
         .scale((0.5 + 0.5 * is) * (1.0 + 0.08 * raised - 0.24 * sunk))
-        .opacity(is.clamp(0.0, 1.0));
+        .opacity((is * (1.0 - 0.7 * faint)).clamp(0.0, 1.0));
       if carried || raised > 0.02 && !d.gone {
         let at = at + from;
         held.push(placed(at.x, at.y, scale, el));
@@ -337,9 +381,40 @@ impl View {
     let place = self.anchors.get(PLACE)?;
     let at = (carry.at - place.origin).map(f32::from) - carry.hold;
     let half = point(WIDE / 2.0, CELL / 2.0);
+    if self.pins.brought.is_some() {
+      let way = self.m.value(REACH).unwrap_or(1.0);
+      let to = at - half;
+      let from = carry.starts.unwrap_or(to);
+      return Some(from + (to - from) * way);
+    }
     let x = pulled(at.x, (half.x, INNER - half.x), 14.0);
     let y = pulled(at.y, (half.y, GRID - half.y), 14.0);
     Some(point(x, y) - half)
+  }
+
+  /// An app of the list is pressed: it may be dragged among the pins.
+  pub(crate) fn take_app(&mut self, id: &str, at: Point<Pixels>, cx: &Context<Self>) {
+    self.landed = false;
+    let which = Which::App(id.into());
+    let key = key_in("top", &which);
+    let there = self.state.read(cx).board().around(id).is_none();
+    let starts = [".x", ".y"].map(|side| self.m.value(key.join(side)));
+    let down = f32::from(self.pins.scroll.offset().y);
+    self.pins.brought = Some(Brought::new(vec![id.into()]));
+    self.pins.carry = Some(Carry {
+      which,
+      inside: None,
+      from: at,
+      at,
+      // By its icon.
+      hold: point(0.0, 5.0 + (LARGE - CELL) / 2.0),
+      starts: match starts {
+        [Some(x), Some(y)] if there => Some(point(x, y + down)),
+        _ => None,
+      },
+      moved: false,
+      speed: VelocityTracker::default(),
+    });
   }
 
   fn cell(
@@ -360,8 +435,8 @@ impl View {
     let (face, label) = match &d.tile {
       Tile::App(id) => {
         let s = self.state.read(cx);
-        let app = s.apps.iter().find(|a| a.id == *id);
-        let label: SharedString = app.map(|a| a.name.clone()).unwrap_or_default().into();
+        let app = s.app(id);
+        let label: SharedString = app.map(|a| a.name).unwrap_or_default().into();
         let picture = self.picture(id, LARGE, t, cx);
         // What another is held over gets the ground a folder has.
         let ground = div()
@@ -481,8 +556,7 @@ impl View {
   ) {
     match which {
       Which::App(id) => {
-        let apps = &self.state.read(cx).apps;
-        let app: Option<App> = apps.iter().find(|a| a.id == *id).cloned();
+        let app: Option<App> = self.state.read(cx).app(id);
         if let Some(app) = app {
           self.start_menu(&app, at, window, cx);
         }
@@ -787,6 +861,7 @@ impl View {
       from: at,
       at,
       hold: (at - grid.origin).map(f32::from) - middle,
+      starts: None,
       moved: false,
       speed: VelocityTracker::default(),
     });
@@ -805,6 +880,11 @@ impl View {
       }
       carry.moved = true;
       self.ptr.pressed = None;
+      if let (Some(_), Which::App(id)) = (&self.pins.brought, &carry.which) {
+        self.m.set(REACH, 0.0);
+        let id = id.clone();
+        self.state.update(cx, |s, _| s.show_large(&id));
+      }
     }
     cx.notify();
     let Some(grid) = self.anchors.get(PLACE) else {
@@ -812,6 +892,10 @@ impl View {
     };
     let (which, hold, inside) = (carry.which.clone(), carry.hold, carry.inside);
     let middle = (at - grid.origin).map(f32::from) - hold;
+    if self.pins.brought.is_some() {
+      let over = grid.dilate(px(OUT)).contains(&at);
+      return self.bring(over.then_some(middle), cx);
+    }
     if let (Some(id), Which::App(app)) = (inside, &which) {
       let sheet = self.anchors.get(SHEET).map(|b| b.dilate(px(OUT)));
       if sheet.is_some_and(|b| b.contains(&at)) {
@@ -851,7 +935,7 @@ impl View {
   }
 
   /// The others make room for it, or one of them takes it in.
-  fn put_pin(&mut self, which: &Which, middle: Point<f32>, cx: &mut Context<Self>) {
+  pub(crate) fn put_pin(&mut self, which: &Which, middle: Point<f32>, cx: &mut Context<Self>) {
     let all: Vec<Which> = self
       .state
       .read(cx)
@@ -881,9 +965,9 @@ impl View {
     let Some(carry) = self.pins.carry.take() else {
       return;
     };
-    let onto = self.pins.onto.take();
     cx.notify();
     if !carry.moved {
+      self.pins.brought = None;
       return;
     }
     self.landed = true;
@@ -893,6 +977,11 @@ impl View {
     for (side, speed) in [(".x", x), (".y", y)] {
       self.m.release(key.join(side), speed * 0.35);
     }
+    if self.pins.brought.is_some() {
+      self.settle(cx);
+      return;
+    }
+    let onto = self.pins.onto.take();
     self.state.update(cx, |s, cx| {
       if let (Which::App(app), Some(onto)) = (&carry.which, &onto) {
         s.change_board(|b| b.join(app, onto), cx);
@@ -935,11 +1024,29 @@ impl View {
       ("pull", _) => {
         let way = which.split_once(',');
         let way = way.and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+        // What is taken out of the list is pulled over the cells.
+        let from = self
+          .anchors
+          .get(PLACE)
+          .filter(|_| self.pins.brought.is_some());
         if let Some((x, y)) = way {
-          self.pull_pin(point(px(x), px(y)), cx);
+          let from = from.map(|b| b.origin).unwrap_or_default();
+          self.pull_pin(from + point(px(x), px(y)), cx);
         }
       }
-      ("drop", _) => self.drop_pin(cx),
+      ("drop", _) => {
+        self.drop_pin(cx);
+        self.drop_files(cx);
+      }
+      // Out of the list: the one that is found first.
+      ("take", _) => {
+        let s = self.state.read(cx);
+        let first = crate::apps::found(&s.apps, which).first().copied();
+        if let (Some(id), Some(at)) = (first.map(|a| a.id.clone()), self.panel_at) {
+          self.take_app(&id, at.origin + point(px(40.), px(120.)), cx);
+        }
+      }
+      ("files", _) => self.demo_files(which, window, cx),
       ("open", Some(Which::Folder(id))) => self.open_folder(id, false, window, cx),
       ("shut", _) => {
         self.shut_folder(cx);
@@ -960,6 +1067,28 @@ impl View {
       }
       _ => eprintln!("no such step: pins {what} {which}"),
     }
+  }
+}
+
+impl View {
+  /// `x,y path`: a file is held there over the cells. `start path`: over the
+  /// button of Start.
+  fn demo_files(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
+    let Some((at, path)) = what.split_once(' ') else {
+      return;
+    };
+    let way = at.split_once(',');
+    let way = way.and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+    let at = match (
+      way,
+      self.anchors.get(PLACE),
+      self.anchors.get(crate::bar::START),
+    ) {
+      (Some((x, y)), Some(grid), _) => grid.origin + point(px(x), px(y)),
+      (_, _, Some(start)) => start.center(),
+      _ => return,
+    };
+    self.files_at(&[path.into()], at, window, cx);
   }
 }
 

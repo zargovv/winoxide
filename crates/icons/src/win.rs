@@ -96,10 +96,20 @@ pub fn ours_at(number: u16, side: u32) -> Option<Icon> {
 /// must be [prepared](prepare).
 #[must_use]
 pub fn of_app(id: &str, side: u32) -> Option<(Option<Icon>, String)> {
+  of_item(&format!(r"shell:AppsFolder\{id}"), side)
+}
+
+/// The icon and name of a file or folder as Windows shows them, also of a
+/// shortcut. The disk is asked, and the thread must be [prepared](prepare).
+#[must_use]
+pub fn of_file(path: &str, side: u32) -> Option<(Option<Icon>, String)> {
+  of_item(path, side)
+}
+
+fn of_item(place: &str, side: u32) -> Option<(Option<Icon>, String)> {
   // SAFETY: what is handed out is freed here.
   unsafe {
-    let place = HSTRING::from(format!(r"shell:AppsFolder\{id}"));
-    let item: IShellItem = SHCreateItemFromParsingName(&place, None).ok()?;
+    let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(place), None).ok()?;
     let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
     let text = name.to_string().unwrap_or_default();
     CoTaskMemFree(Some(name.as_ptr().cast()));

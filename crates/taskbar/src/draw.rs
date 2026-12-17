@@ -21,7 +21,7 @@ use look::{FONT, MenuHost as _, Theme};
 use crate::bar::{GAP, ROOM, START, View, cut};
 use crate::drag::{CELL, Held, ICON_STEP, INSET};
 use crate::mica::GRAIN;
-use crate::model::{Shown, maximized};
+use crate::model::{Entry, Shown, maximized};
 use crate::notice::{Notice, Press};
 use crate::panel::BUTTONS;
 use crate::plan::{
@@ -43,6 +43,8 @@ const PUSH: f32 = 175.0;
 /// How an icon steps forward as its window gets the focus, and the one before
 /// steps back: some 8 % larger, and half of that smaller.
 const NOD: SpringCfg = SpringCfg::new(0.42, 0.6);
+/// On an app that asks for the user.
+const DOT: f32 = 8.0;
 const NODS: &str = ".nod";
 const FORWARD: f32 = 2.4;
 const BACK: f32 = -1.2;
@@ -260,6 +262,74 @@ impl View {
     t.row.opacity(hover.max(held).clamp(0.0, 1.0) * 0.8)
   }
 
+  /// The icon of an app, with what is to be seen about it.
+  fn app_face(
+    &mut self,
+    entry: &Entry,
+    name: Key,
+    front: f32,
+    t: &Theme,
+    cx: &Context<Self>,
+  ) -> Div {
+    let wants = name.join(".wants");
+    let wants = self.m.spring(wants, on(entry.wants), SpringCfg::PLAYFUL);
+    // How much of it is at work, as a mark under it.
+    let mark = match (entry.here.len(), entry.elsewhere.is_empty()) {
+      (0, true) => 0.0,
+      (0, false) => 4.0,
+      (1, _) if entry.front => 16.0,
+      (1, _) => 6.0,
+      (_, _) if entry.front => 20.0,
+      _ => 12.0,
+    };
+    let mark = self.m.px(name.join(".mark"), mark, SpringCfg::DEFAULT);
+    let mark = mark.max(0.0);
+    let scale = self.monitor.scale;
+    let picture = self.state.read(cx).known.get(&entry.app);
+    let picture = picture.and_then(|k| k.icon.at(ICON, scale));
+    // Down with a window that is minimized, up with one that comes back.
+    let swing = self.m.px(name.join(SWINGS), 0.0, SWING);
+    let picture = div().size(px(ICON)).child(picture.map_or_else(
+      || icon("program", ICON, t.dim).into_any_element(),
+      |i| img(i).size(px(ICON)).into_any_element(),
+    ));
+    let nod = self.m.spring(name.join(NODS), 0.0, NOD);
+    let picture = layer(picture)
+      .offset(0.0, swing)
+      .scale(1.0 - swing * 0.008 + nod);
+    // It asks for the user with a dot, and is never lit for that: that is how
+    // the window in front looks.
+    let dot = (wants > 0.01).then(|| {
+      let dot = div().absolute().top(px(5.)).right(px(5.));
+      let dot = dot.size(px(DOT)).rounded_full().bg(t.calls);
+      layer(dot).scale(wants.max(0.0)).offset(0.0, swing)
+    });
+    let line = paint(
+      move |laid| {
+        let from = laid.center().x - px(mark / 2.0);
+        Bounds::new(point(from, laid.bottom() - px(4.)), size(px(mark), px(3.)))
+      },
+      Body {
+        fill: mix(
+          mix(t.faint, t.calls, wants.clamp(0.0, 1.0)),
+          t.accent,
+          front,
+        ),
+        radius: 1.5,
+        ..Body::default()
+      },
+    );
+    div()
+      .size(px(BUTTON))
+      .relative()
+      .flex()
+      .items_center()
+      .justify_center()
+      .child(picture)
+      .children(dot)
+      .child(line.absolute().inset_0())
+  }
+
   /// The button of an app, `wide` as it is on its way in or out. True if it
   /// is off its place, over the others.
   fn app(
@@ -283,54 +353,10 @@ impl View {
     let front = self
       .m
       .spring(front, on(entry.front || open), SpringCfg::SNAPPY);
-    let wants = name.join(".wants");
-    let wants = self.m.spring(wants, on(entry.wants), SpringCfg::DEFAULT);
-    // How much of it is at work, as a mark under it.
-    let mark = match (entry.here.len(), entry.elsewhere.is_empty()) {
-      (0, true) => 0.0,
-      (0, false) => 4.0,
-      (1, _) if entry.front || entry.wants => 16.0,
-      (1, _) => 6.0,
-      (_, _) if entry.front || entry.wants => 20.0,
-      _ => 12.0,
-    };
-    let mark = self.m.px(name.join(".mark"), mark, SpringCfg::DEFAULT);
-    let mark = mark.max(0.0);
-    let scale = self.monitor.scale;
-    let picture = self.state.read(cx).known.get(&entry.app);
-    let picture = picture.and_then(|k| k.icon.at(ICON, scale));
-    // Down with a window that is minimized, up with one that comes back.
-    let swing = self.m.px(name.join(SWINGS), 0.0, SWING);
-    let picture = div().size(px(ICON)).child(picture.map_or_else(
-      || icon("program", ICON, t.dim).into_any_element(),
-      |i| img(i).size(px(ICON)).into_any_element(),
-    ));
-    let nod = self.m.spring(name.join(NODS), 0.0, NOD);
-    let picture = layer(picture)
-      .offset(0.0, swing)
-      .scale(1.0 - swing * 0.008 + nod);
     let raised = self.lift(&key);
     let light = t.row.opacity((hover * 0.8 + front * 0.6).clamp(0.0, 1.0));
-    let light = mix(light, t.selected, wants);
-    let line = paint(
-      move |laid| {
-        let from = laid.center().x - px(mark / 2.0);
-        Bounds::new(point(from, laid.bottom() - px(4.)), size(px(mark), px(3.)))
-      },
-      Body {
-        fill: mix(t.faint, t.accent, front.max(wants)),
-        radius: 1.5,
-        ..Body::default()
-      },
-    );
-    let content = div()
-      .size(px(BUTTON))
-      .relative()
-      .flex()
-      .items_center()
-      .justify_center()
-      .child(picture)
-      .child(line.absolute().inset_0());
+    let content = self.app_face(entry, name, front, t, cx);
+    let scale = self.monitor.scale;
     // It fades as it scrolls out at an end.
     let part = view.part(x, wide);
     let there = (wide / STEP).clamp(0.0, 1.0);
@@ -621,12 +647,13 @@ impl View {
       let mark = layer(mark).scale(0.5 + 0.5 * there);
       mark.opacity(there.clamp(0.0, 1.0))
     });
-    div()
+    let nod = self.m.spring(Key::new(START).join(NODS), 0.0, NOD);
+    let sign = div()
       .relative()
       .size(px(20.))
       .child(icon("start", 20.0, t.accent))
-      .children(mark)
-      .into_any_element()
+      .children(mark);
+    layer(sign).scale(1.0 + nod).into_any_element()
   }
 
   /// The layout that is typed with. One gives way to the next.
@@ -1124,6 +1151,14 @@ impl View {
     }
   }
 
+  /// Something was pinned in Start from elsewhere.
+  pub(crate) fn start_nods(&mut self, cx: &mut Context<Self>) {
+    if !self.m.reduced() {
+      self.m.kick(Key::new(START).join(NODS), FORWARD * 1.5);
+      cx.notify();
+    }
+  }
+
   fn shape(&mut self, (tuck, stretch): (bool, bool), apart: bool) -> Shape {
     Shape {
       apart: self.m.spring("apart", on(apart), SpringCfg::MORPH),
@@ -1167,6 +1202,7 @@ impl Render for View {
   #[expect(clippy::too_many_lines, reason = "one view, built in order")]
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     self.m.begin_frame();
+    self.tend_files(window, cx);
     let ghosts = std::mem::take(&mut self.ghosts);
     let t = Theme::of(window.appearance());
     let viewport = window.viewport_size();
@@ -1443,6 +1479,7 @@ impl Render for View {
       .font_family(FONT)
       .text_size(px(SMALL))
       .on_mouse_move(cx.listener(|v, _, _, cx| v.called(cx)))
+      .on_drag_move(cx.listener(Self::files_over))
       .on_mouse_down(
         MouseButton::Right,
         cx.listener(|v, e: &MouseDownEvent, window, cx| v.bar_menu(e.position, window, cx)),

@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::about::{Disk, Trait};
 use crate::job::Job;
+use crate::looks::Look;
 use crate::path::Held;
 use crate::{Drive, Place};
 
@@ -20,6 +21,11 @@ pub fn let_go_of_pointer() {}
 /// Always.
 pub fn perform(_job: &Job) -> Result<(), String> {
   Err("Only on Windows".into())
+}
+
+#[must_use]
+pub fn look(_path: &Path, _side: u32) -> Option<Look> {
+  None
 }
 
 #[must_use]

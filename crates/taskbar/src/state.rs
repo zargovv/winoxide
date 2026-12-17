@@ -2,6 +2,7 @@
 //! clock. Each screen's bar only draws it.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -12,12 +13,13 @@ use gpui::{
   size,
 };
 use lithe::platform::desktop::{self, Monitor};
-use plugin::{Home, PartOfScreen, Sign};
+use plugin::{At, Home, PartOfScreen, Sign};
 
 use crate::Choices;
-use crate::apps::App;
+use crate::apps::{App, is_file};
 use crate::bar::View;
 use crate::board::{Board, Folder, Tile, Which};
+use crate::brought::{Stock, missing};
 use crate::buttons::{AppButton, Buttons};
 use crate::media::{Ask, Can, Cover, Guess, Media, Stage, belongs, ordered};
 use crate::mica::material;
@@ -282,6 +284,7 @@ pub struct State {
   opening: Task<()>,
   _clock: Task<()>,
   _signs: Task<()>,
+  pub(crate) stock: Stock,
   _learning: Task<()>,
 }
 
@@ -307,25 +310,16 @@ impl State {
   ) -> Self {
     let pins = kept_pins();
     let places = settings::path(PLACES).and_then(|f| std::fs::read_to_string(f).ok());
-    let starters = settings::path(STARTERS).and_then(|f| std::fs::read_to_string(f).ok());
-    let board = starters.map(|t| Board::of(&t));
+    let board = settings::path(STARTERS).and_then(|f| std::fs::read_to_string(f).ok());
+    let board = board.map(|t| Board::of(&t));
+    let places = places.map(|t| Places::of(&t)).unwrap_or_default();
     let sound = Sound::start(events.clone());
     if let Err(e) = &sound {
       eprintln!("taskbar: no volume: {e}");
     }
     // A check of ours doesn't look at what the user plays.
     let check = std::env::var("WINOXIDE_TASKBAR").is_ok_and(|v| v == "leave");
-    let player = (!check).then(|| Player::start(events.clone()));
-    let player = player.transpose().unwrap_or_else(|e| {
-      eprintln!("taskbar: not told what plays: {e}");
-      None
-    });
-    let hears = !check || std::env::var("TASKBAR_NOTES").is_ok();
-    let listener = hears.then(|| Listener::start(events.clone()));
-    let listener = listener.transpose().unwrap_or_else(|e| {
-      eprintln!("taskbar: no notifications: {e}");
-      None
-    });
+    let (player, listener) = Self::ears(check, &events);
     let (asked, learning) = Self::learning(cx);
     let mut state = Self {
       home,
@@ -351,7 +345,7 @@ impl State {
       tray: None,
       wanted: (icons, false),
       notices: Vec::new(),
-      places: places.map(|t| Places::of(&t)).unwrap_or_default(),
+      places,
       buttons: HashMap::new(),
       replaced: Vec::new(),
       pictures: HashMap::new(),
@@ -401,6 +395,7 @@ impl State {
       opening: Self::open(Duration::ZERO, cx),
       _clock: Self::clock(cx),
       _signs: Self::watch_signs(cx),
+      stock: Stock::new(cx),
       _learning: learning,
     };
     // Looked at once, so that the panel has something to show at first.
@@ -408,6 +403,22 @@ impl State {
     state.learn();
     state.paint(Duration::ZERO, cx);
     state
+  }
+
+  /// What tells of music and of notifications.
+  fn ears(check: bool, events: &Events<Event>) -> (Option<Player>, Option<Listener>) {
+    let player = (!check).then(|| Player::start(events.clone()));
+    let player = player.transpose().unwrap_or_else(|e| {
+      eprintln!("taskbar: not told what plays: {e}");
+      None
+    });
+    let hears = !check || std::env::var("TASKBAR_NOTES").is_ok();
+    let listener = hears.then(|| Listener::start(events.clone()));
+    let listener = listener.transpose().unwrap_or_else(|e| {
+      eprintln!("taskbar: no notifications: {e}");
+      None
+    });
+    (player, listener)
   }
 
   fn watch_signs(cx: &mut Context<Self>) -> Task<()> {
@@ -525,6 +536,7 @@ impl State {
   pub fn open_with(&mut self, theirs: bool, win_key: bool, cx: &mut Context<Self>) {
     (self.theirs, self.win_key) = (theirs, win_key);
     self.tend_key(cx);
+    self.tell_shelf();
   }
 
   /// Listens for the Windows key only where it opens our Start.
@@ -545,9 +557,10 @@ impl State {
   }
 
   /// Under something that fills a screen, and beside Windows' own bar, the key
-  /// is Windows'.
+  /// is Windows'. So it is while Windows' own Start or search is open: it
+  /// closes them.
   fn ask_key(&self) {
-    let free = self.seen.filled.is_none() && !self.lent;
+    let free = self.seen.filled.is_none() && !self.seen.start && !self.lent;
     WinKey::ask(self.listener_of_key.is_some() && free);
   }
 
@@ -1192,6 +1205,16 @@ impl State {
     self.listing = cx.spawn(async move |this, cx| {
       let all = cx.background_spawn(async { sys::apps() }).await;
       this.update(cx, |s, cx| s.hear_apps(all, cx)).ok();
+      // A disk that sleeps doesn't keep the apps waiting.
+      let Ok(files) = this.read_with(cx, |s, _| s.files()) else {
+        return;
+      };
+      let gone = cx.background_spawn(async { missing(files) }).await;
+      let told = |s: &mut Self, cx: &mut Context<Self>| {
+        s.note_missing(gone);
+        cx.notify();
+      };
+      this.update(cx, told).ok();
     });
   }
 
@@ -1219,6 +1242,8 @@ impl State {
     }
     self.listed = true;
     self.apps = Arc::new(all);
+    self.tell_shelf();
+    self.take_waiting(cx);
     cx.notify();
   }
 
@@ -1245,6 +1270,23 @@ impl State {
     self.asked.push((id.into(), String::new(), wanted));
   }
 
+  #[must_use]
+  pub fn knows_apps(&self) -> bool {
+    self.listed
+  }
+
+  #[must_use]
+  pub fn board(&self) -> &Board {
+    &self.board
+  }
+
+  /// Has its icon as large as it is among the pins.
+  pub fn show_large(&mut self, id: &str) {
+    if !self.large.contains(id) {
+      self.look_at(id, true);
+    }
+  }
+
   /// Puts an app in Start, or takes it out.
   pub fn keep_in_start(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
     self.unchosen = false;
@@ -1266,6 +1308,7 @@ impl State {
   }
 
   pub fn keep_board(&self, cx: &Context<Self>) {
+    self.tell_shelf();
     self.keep(STARTERS, self.board.text(), cx);
   }
 
@@ -1288,7 +1331,7 @@ impl State {
   /// What is pinned in Start, but for apps that aren't there any more.
   #[must_use]
   pub fn tiles(&self) -> Vec<Tile> {
-    let there = |id: &String| self.apps.iter().any(|a| a.id == *id);
+    let there = |id: &String| self.app(id).is_some();
     let each = self.board.tiles().iter().filter_map(|t| match t {
       Tile::App(id) => there(id).then(|| t.clone()),
       Tile::Folder(f) => self.folder(f.id).map(Tile::Folder),
@@ -1299,9 +1342,7 @@ impl State {
   #[must_use]
   pub fn folder(&self, id: u64) -> Option<Folder> {
     let mut folder = self.board.folder(id)?.clone();
-    folder
-      .apps
-      .retain(|id| self.apps.iter().any(|a| a.id == *id));
+    folder.apps.retain(|id| self.app(id).is_some());
     (!folder.apps.is_empty()).then_some(folder)
   }
 
@@ -1334,8 +1375,13 @@ impl State {
       return self.launch(id, cx);
     }
     let (id, home) = (id.to_string(), self.home.clone());
+    let file = self.apps.iter().all(|a| a.id != id);
     cx.background_spawn(async move {
-      if let Err(why) = sys::launch(&id, "") {
+      if file && Path::new(&id).is_dir() {
+        return home.show(At::folder(id));
+      }
+      let (app, program) = if file { ("", &*id) } else { (&*id, "") };
+      if let Err(why) = sys::launch(app, program) {
         home.say("It did not start", &why);
       }
     })
@@ -1809,6 +1855,11 @@ fn look_up(app: &str, program: &str, sides: &[u32]) -> (Vec<icons::Icon>, String
     if let Some(name) = names.into_iter().next() {
       return (icons.into_iter().flatten().collect(), name);
     }
+  }
+  if program.is_empty() && is_file(app) {
+    let found = sides.iter().filter_map(|side| icons::of_file(app, *side));
+    let icons = found.filter_map(|(icon, _)| icon).collect();
+    return (icons, App::of_file(app).name);
   }
   let file = program.rsplit('\\').next().unwrap_or_default();
   let plain = file.rsplit_once('.').map_or(file, |(name, _)| name);

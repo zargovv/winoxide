@@ -11,7 +11,7 @@ use lithe::widgets::icon;
 use lithe::{hp, interactive, layer, mix, press_scale, scroll_area, swap_style};
 use look::{Contents, Mark, MenuHost as _, MenuItem, Theme};
 
-use crate::apps::{App, Line, found, lines, seen};
+use crate::apps::{App, Line, found, is_file, lines, seen};
 use crate::bar::{Do, START, View};
 use crate::draw::{NAME, SMALL};
 use crate::panel::{INNER, LINE, Row, row, ruled};
@@ -233,6 +233,7 @@ impl View {
         whose.child("Winoxide")
       }));
     let (id, right) = (app.id.clone(), app.clone());
+    let held = app.id.clone();
     let el = div()
       .id(SharedString::from(key.clone()))
       .flex_none()
@@ -241,7 +242,15 @@ impl View {
       .rounded(px(8.))
       .bg(t.row.opacity(lit))
       .child(layer(content).scale(press_scale(press, 0.02)))
-      .on_click(cx.listener(move |v, _, _, cx| v.start_app(&id, cx)))
+      .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |v, e: &MouseDownEvent, _, cx| v.take_app(&held, e.position, cx)),
+      )
+      .on_click(cx.listener(move |v, _, _, cx| {
+        if !std::mem::take(&mut v.landed) {
+          v.start_app(&id, cx);
+        }
+      }))
       .on_mouse_down(
         MouseButton::Right,
         cx.listener(move |v, e: &MouseDownEvent, window, cx| {
@@ -404,8 +413,11 @@ impl View {
       let words = ["Pin to Start", "Unpin from Start"];
       rows.push(row(here, words, Do::Starter(id, !here)).apart());
       rows.extend(folders);
-      let words = ["Pin to the taskbar", "Unpin from the taskbar"];
-      rows.push(row(on_bar, words, Do::PinApp(name, app.program, !on_bar)));
+      // The bar is for programs: what else is in Start has no windows.
+      if !(is_file(&app.id) && app.program.is_empty()) {
+        let words = ["Pin to the taskbar", "Unpin from the taskbar"];
+        rows.push(row(on_bar, words, Do::PinApp(name, app.program, !on_bar)));
+      }
       v.asked = None;
       let contents = Contents {
         strip: Vec::new(),

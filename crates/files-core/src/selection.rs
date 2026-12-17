@@ -96,19 +96,22 @@ impl Selection {
   }
 
   /// What a box drawn over `lines` selects, beside what was selected `before`
-  /// it: those lines as well, or with `flip` the other way around. `down` is
-  /// which end of it the pointer is at.
+  /// it: those as well, or with `flip` the other way around. `down` is which
+  /// end of it the pointer is at.
   pub fn sweep(
     &mut self,
     order: &[&OsStr],
     before: &Self,
-    lines: std::ops::Range<usize>,
+    lines: &[usize],
     flip: bool,
     down: bool,
   ) {
     self.names.clone_from(&before.names);
-    let lines = order.get(lines).unwrap_or_default();
-    for name in lines {
+    let lines: Vec<&OsStr> = lines
+      .iter()
+      .filter_map(|i| order.get(*i).copied())
+      .collect();
+    for name in &lines {
       if !self.names.insert((*name).to_owned()) && flip {
         self.names.remove(*name);
       }
@@ -191,15 +194,15 @@ mod tests {
     before.pick(&order, OsStr::new("b"), Reach::Only);
     let has = |s: &Selection| order.map(|n| s.has(n));
     let mut s = before.clone();
-    s.sweep(&order, &before, 1..4, false, true);
+    s.sweep(&order, &before, &[1, 2, 3], false, true);
     assert_eq!(has(&s), [false, true, true, true, false]);
     assert_eq!(s.lead(), Some(OsStr::new("d")));
     // Drawn back, it lets go of what it isn't over anymore.
-    s.sweep(&order, &before, 2..3, false, false);
+    s.sweep(&order, &before, &[2], false, false);
     assert_eq!(has(&s), [false, true, true, false, false]);
-    s.sweep(&order, &before, 1..3, true, true);
+    s.sweep(&order, &before, &[1, 2], true, true);
     assert_eq!(has(&s), [false, false, true, false, false]);
-    s.sweep(&order, &Selection::default(), 5..5, false, true);
+    s.sweep(&order, &Selection::default(), &[], false, true);
     assert!(s.is_empty() && s.lead().is_none());
   }
 }

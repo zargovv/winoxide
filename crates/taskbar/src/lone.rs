@@ -9,14 +9,23 @@ pub struct Lone {
   used: bool,
 }
 
+/// What else the hands are at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Others {
+  /// Another key or a button of the mouse is down now.
+  pub down: bool,
+  /// A button was pressed since this was last asked.
+  pub pressed: bool,
+}
+
 /// The two there are.
 const KEYS: [u16; 2] = [0x5B, 0x5C];
 
 impl Lone {
   /// A key went down, or `up`. True for the Windows key that comes up with
-  /// nothing pressed meanwhile. `held` says whether another key or a button of
-  /// the mouse is down, or was since the last time.
-  pub fn key(&mut self, key: u16, up: bool, held: impl FnOnce() -> bool) -> bool {
+  /// nothing pressed meanwhile. What was pressed before it went down doesn't
+  /// count, but `others` is asked then too: that forgets it.
+  pub fn key(&mut self, key: u16, up: bool, others: impl FnOnce() -> Others) -> bool {
     if !KEYS.contains(&key) {
       self.used = true;
       return false;
@@ -24,7 +33,7 @@ impl Lone {
     if !up {
       if self.down.is_none() {
         self.down = Some(key);
-        self.used = held();
+        self.used = others().down;
       } else if self.down != Some(key) {
         self.used = true;
       }
@@ -35,7 +44,8 @@ impl Lone {
       return false;
     }
     let alone = self.down.take().is_some() && !self.used;
-    alone && !held()
+    let others = others();
+    alone && !others.down && !others.pressed
   }
 }
 
@@ -52,9 +62,27 @@ mod tests {
   fn all(keys: &[(u16, bool, bool)]) -> Vec<bool> {
     let mut lone = Lone::default();
     let each = keys.iter();
+    let others = |down| Others {
+      down,
+      pressed: down,
+    };
     each
-      .map(|(k, up, held)| lone.key(*k, *up, || *held))
+      .map(|(k, up, held)| lone.key(*k, *up, || others(*held)))
       .collect()
+  }
+
+  #[test]
+  fn a_click_before_it_is_none_with_it() {
+    let clicked = Others {
+      down: false,
+      pressed: true,
+    };
+    let mut lone = Lone::default();
+    assert!(!lone.key(WIN, false, || clicked));
+    assert!(lone.key(WIN, true, Others::default));
+    // While it is held, one counts.
+    assert!(!lone.key(WIN, false, Others::default));
+    assert!(!lone.key(WIN, true, || clicked));
   }
 
   #[test]

@@ -59,7 +59,7 @@ pub enum Job {
 /// More than any selection needs; a guard against nonsense.
 const LIMIT: u32 = 1 << 26;
 
-fn put(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn put(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
   let len = u32::try_from(bytes.len())
     .ok()
     .filter(|l| *l < LIMIT)
@@ -79,7 +79,7 @@ fn length(from: &mut impl Read) -> io::Result<u32> {
   }
 }
 
-fn get(from: &mut impl Read) -> io::Result<OsString> {
+pub(crate) fn get(from: &mut impl Read) -> io::Result<OsString> {
   let mut bytes = vec![0; length(from)? as usize];
   from.read_exact(&mut bytes)?;
   // SAFETY: written by `put` from `as_encoded_bytes`, by this same program:

@@ -7,6 +7,7 @@ pub mod folder;
 pub mod format;
 pub mod helper;
 pub mod job;
+pub mod looks;
 pub mod order;
 pub mod path;
 pub mod pins;
@@ -14,6 +15,7 @@ pub mod selection;
 pub mod session;
 pub mod state;
 pub mod sys;
+pub mod views;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

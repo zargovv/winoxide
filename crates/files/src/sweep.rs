@@ -1,6 +1,5 @@
-//! Selecting by drawing a box over the rows, from where nothing is pressed on.
+//! Selecting by drawing a box over the entries, from where nothing is pressed on.
 
-use std::ops::Range;
 use std::time::Instant;
 
 use files_core::selection::Selection;
@@ -11,7 +10,6 @@ use gpui::{
 use lithe::{Key, SpringCfg, layer};
 
 use crate::app::{Explorer, Press, names};
-use crate::list::{ROW, TOP};
 
 /// Less than this is still a click.
 const SLACK: f32 = 4.0;
@@ -28,17 +26,10 @@ pub struct Sweep {
   before: Selection,
   flip: bool,
   /// What it covered when it was last looked at.
-  lines: Option<Range<usize>>,
+  over: Option<Vec<usize>>,
   moved: bool,
   pub held: bool,
   ticked: Instant,
-}
-
-/// The lines between two heights of the list.
-fn lines(a: f32, b: f32, count: usize) -> Range<usize> {
-  let (top, bottom) = (a.min(b) - TOP, a.max(b) - TOP);
-  let last = ((bottom / ROW).ceil().max(0.0) as usize).min(count);
-  ((top / ROW).floor().max(0.0) as usize).min(last)..last
 }
 
 /// How fast the list runs while the pointer is this far beyond its edge, in
@@ -57,7 +48,7 @@ impl Explorer {
       to: from,
       before,
       flip: keys.control,
-      lines: None,
+      over: None,
       moved: false,
       held: true,
       ticked: Instant::now(),
@@ -162,16 +153,16 @@ impl Explorer {
         to.x.clamp(edge, (wide - edge).max(edge)),
         to.y.clamp(edge, (tall - edge).max(edge)),
       );
-      let (a, b) = (f32::from(s.from.y), f32::from(s.to.y));
-      let over = lines(a, b, self.shown.len());
-      if s.lines.as_ref() != Some(&over) {
+      let [a, b] = [s.from, s.to].map(|p| (f32::from(p.x), f32::from(p.y)));
+      let over = self.layout.touched(a, b, self.shown.len());
+      if s.over.as_ref() != Some(&over) {
         let entries = self.entries.clone();
         let order = names(&entries, &self.shown);
         self
           .picked
-          .sweep(&order, &s.before, over.clone(), s.flip, b >= a);
+          .sweep(&order, &s.before, &over, s.flip, b.1 >= a.1);
         self.refresh_paths();
-        s.lines = Some(over);
+        s.over = Some(over);
       }
     }
     let shown = self.m.spring_from(
@@ -212,15 +203,6 @@ impl Explorer {
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  #[test]
-  fn a_box_covers_every_line_it_touches() {
-    assert_eq!(lines(TOP + 1.0, TOP + ROW * 2.0 + 1.0, 10), 0..3);
-    assert_eq!(lines(TOP + ROW * 3.5, TOP + ROW * 1.5, 10), 1..4);
-    assert_eq!(lines(0.0, 1.0, 10), 0..0, "above the first");
-    assert_eq!(lines(TOP + ROW * 12.0, TOP + ROW * 8.5, 10), 8..10);
-    assert_eq!(lines(TOP + ROW * 20.0, TOP + ROW * 30.0, 10), 10..10);
-  }
 
   #[test]
   fn the_list_runs_the_way_the_pointer_left_it() {

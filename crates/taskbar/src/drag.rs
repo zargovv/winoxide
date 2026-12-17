@@ -219,7 +219,7 @@ impl View {
   pub(crate) fn drag_input(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
     lithe::captured(
       cx,
-      self.grab.is_some() || self.pins.is_carried(),
+      self.grab.is_some() || self.pins.is_carried() || self.files_held(),
       |v, e, cx| {
         if e.dragging() {
           v.pull(e.position, cx);
@@ -232,6 +232,7 @@ impl View {
       |v, _, cx| {
         v.let_go(cx);
         v.drop_pin(cx);
+        v.drop_files(cx);
       },
     )
   }
