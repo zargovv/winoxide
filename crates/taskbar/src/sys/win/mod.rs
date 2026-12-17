@@ -2,6 +2,7 @@
 
 mod act;
 mod aside;
+mod live;
 mod net;
 mod paper;
 mod status;
@@ -10,6 +11,7 @@ mod watch;
 
 pub use act::{close, forward, keep_out_of_focus, launch, minimize, open_panel, under_ours};
 pub use aside::{Aside, put_back, put_back_by};
+pub use live::Live;
 pub use net::Network;
 pub use paper::{around, paper, papered};
 pub use status::{Sound, now};

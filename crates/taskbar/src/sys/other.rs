@@ -28,6 +28,18 @@ impl Aside {
 pub fn put_back() {}
 pub fn put_back_by(_process: u32) {}
 
+pub struct Live;
+
+impl Live {
+  pub fn of(_id: isize, _owner: isize) -> Option<Self> {
+    None
+  }
+  pub fn shape(&self) -> Option<f32> {
+    None
+  }
+  pub fn place(&mut self, _at: Bounds<f32>, _seen: f32) {}
+}
+
 pub struct Watch;
 
 impl Drop for Watch {

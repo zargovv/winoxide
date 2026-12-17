@@ -154,3 +154,6 @@ still hold us.
 40. **Hover is tested by use, in lithe**, not app by app: what people do with a
     pointer, each as a test in a window without a screen. All windows of
     Winoxide get their hover from there.
+41. **A preview's picture only fades.** Windows draws it and places it on whole
+    pixels; moving it along with its panel would judder. The panel, the titles and
+    the buttons are ours and move as all else.

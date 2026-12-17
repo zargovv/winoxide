@@ -135,7 +135,7 @@ How way 3 is built (`sys/win/tray.rs`, and `notice.rs` for what is sent):
 
 ## Not yet
 
-Live previews and the copies in progress. An app that is ended by its menu is asked to close, nothing more.
+The buttons in previews and the copies in progress. An app that is ended by its menu is asked to close, nothing more.
 
 ## Ideas
 
@@ -258,24 +258,31 @@ took the pointer to be there and came out, found nobody, and went back. Seen on
 the hidden desktop: 303 changes in six seconds before, once out and back now.
 It also asks where the pointer is before it comes out.
 
-## For later: previews
+## Previews
 
-As an option, the windows of an app shown small above its icon when the pointer
-rests on it, with the buttons that some programs add there (Spotify's previous,
-play, next). Nothing of it is built, and what follows isn't tried.
+**Resting on an app shows** *its name* (default) or *its windows, live*: a card for
+each, above the icon (`peek.rs`). A click brings a window forward, a middle click
+or the card's button closes it. The panel stays while the pointer is on it; on the
+next icon, that one's comes out as this one goes. Many windows shrink to fit the
+screen, down to half; beyond that, a click on the icon has the list.
 
-- **The pictures:** DWM thumbnails (`DwmRegisterThumbnail`), documented. Windows
-  draws them live into a window of ours; we never get the pixels. So they can't be
-  blurred or rounded by us: what opens has to be designed around that. A
-  minimized window may have none but its last picture.
-- **The buttons:** a program gives them to the taskbar with
-  `ITaskbarList3::ThumbBarAddButtons`, documented for the program's side. How they
-  reach the taskbar isn't documented. To find out first: whether they can be
-  received as the tray icons are, in front of Explorer and passed on to it, and
-  how to get those of programs that were there before us. A press goes back as a
-  documented message (`WM_COMMAND` with `THBN_CLICKED`).
-- **If that is too fragile:** for what plays, Windows has an official way
+**The pictures** are DWM thumbnails (`DwmRegisterThumbnail`), documented. Windows
+draws them, live, into a small window of ours over the card (`live.rs`); we never
+get the pixels. It belongs to the bar's window, so it is always right above it, lets
+the pointer through, and has round corners from Windows 11 on. It can't move by
+parts of a pixel, so it doesn't: it fades in once the panel is there. Tried on a
+real desktop with a small window alone: live, round, and it fades. A hidden desktop
+doesn't draw them, so the whole of it is still to be seen on a real one, minimized
+windows above all. Until then the name stays the default.
+
+**Still to come: the buttons** some programs add there (Spotify's previous, play,
+next).
+
+- A program gives them to the taskbar with `ITaskbarList3::ThumbBarAddButtons`,
+  documented for the program's side; a press goes back as a documented message
+  (`WM_COMMAND` with `THBN_CLICKED`). How they reach the taskbar isn't documented,
+  and nothing was found about it. To find out: whether they can be received as the
+  tray icons are, and how to get those of programs that were there before us.
+- If that is too fragile: for what plays, Windows has an official way
   (`GlobalSystemMediaTransportControlsSessionManager`): title, cover, previous,
   play, next. It would cover players such as Spotify, though not other buttons.
-- It opens as all else on the bar does: out from beside the icon, and from one
-  icon to the next while the pointer goes along.

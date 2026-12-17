@@ -13,6 +13,7 @@ mod draw;
 mod mica;
 mod model;
 mod notice;
+mod peek;
 mod plan;
 mod state;
 mod sys;
@@ -32,6 +33,7 @@ const TRAY: &str = "tray";
 const WHEN: &str = "maximized";
 const THEIRS: &str = "icons";
 const APPS: &str = "apps";
+const PEEK: &str = "resting";
 
 const ICONS: lithe::assets::Files = &[
   (
@@ -102,6 +104,10 @@ const ICONS: lithe::assets::Files = &[
 ];
 
 /// The settings as they were left.
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "each is about something else"
+)]
 struct Choices {
   /// The tray is apart.
   apart: bool,
@@ -111,6 +117,8 @@ struct Choices {
   icons: bool,
   /// Each bar shows the windows of all screens.
   all: bool,
+  /// The pointer on an app shows its windows, not only its name.
+  peek: bool,
 }
 
 fn choices() -> Choices {
@@ -124,6 +132,7 @@ fn choices() -> Choices {
     when: when.unwrap_or_default(),
     icons: SETTINGS.get(THEIRS).is_none_or(|v| v != "windows"),
     all: SETTINGS.get(APPS).is_some_and(|v| v == "all"),
+    peek: SETTINGS.get(PEEK).is_some_and(|v| v == "windows"),
   }
 }
 
@@ -138,12 +147,15 @@ impl Plugin for Bar {
       when,
       icons,
       all,
+      peek,
     } = choices();
+    let rests = ["Its name", "Its windows, live"];
     let whose = ["Open on that screen", "Open on any screen"];
     let theirs = ["In this taskbar", "In Windows' own taskbar"];
     let tray = ["Together with the apps", "Apart, in the corner"];
     vec![
       Control::choice(APPS, "Each screen shows apps", &whose, usize::from(all)),
+      Control::choice(PEEK, "Resting on an app shows", &rests, usize::from(peek)),
       Control::choice(TRAY, "Tray and date", &tray, usize::from(apart)),
       Control::choice(
         WHEN,
@@ -158,6 +170,7 @@ impl Plugin for Bar {
   fn set(&self, control: &'static str, value: Value) -> Result<(), String> {
     let done = match (control, value) {
       (APPS, Value::At(at)) => SETTINGS.put(APPS, if at == 1 { "all" } else { "own" }),
+      (PEEK, Value::At(at)) => SETTINGS.put(PEEK, if at == 1 { "windows" } else { "name" }),
       (TRAY, Value::At(at)) => SETTINGS.put(TRAY, if at == 1 { "apart" } else { "together" }),
       (WHEN, Value::At(at)) => SETTINGS.put(WHEN, When::at(at).id()),
       (THEIRS, Value::At(at)) => SETTINGS.put(THEIRS, if at == 1 { "windows" } else { "here" }),
@@ -212,6 +225,7 @@ fn live(link: Link, cx: &mut gpui::App) {
       while let Some((control, value)) = link.next().await {
         state.update(cx, |s, cx| match (control, value) {
           (APPS, Value::At(at)) => s.show_all(at == 1, cx),
+          (PEEK, Value::At(at)) => s.show_windows(at == 1, cx),
           (TRAY, Value::At(at)) => s.choose(at == 1, s.when, cx),
           (WHEN, Value::At(at)) => s.choose(s.apart, When::at(at), cx),
           (THEIRS, Value::At(at)) => s.take_icons(at == 0, cx),

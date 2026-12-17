@@ -43,7 +43,7 @@ const TIP_PAD: f32 = 10.0;
 const NOTCH: f32 = 0.02;
 /// The words on the tray's side, and in a name.
 const SMALL: f32 = 11.5;
-const NAME: f32 = 12.0;
+pub(crate) const NAME: f32 = 12.0;
 const LETTERS: usize = 90;
 /// The popup without an icon.
 const NOTHING: (f32, f32) = (164.0, 44.0);
@@ -72,7 +72,7 @@ pub struct Ghost {
 
 /// Puts an element where it is to the fraction of a pixel: its box is on
 /// whole ones of the screen, and the rest is composited.
-fn placed(x: f32, y: f32, scale: f32, el: impl IntoElement) -> AnyElement {
+pub(crate) fn placed(x: f32, y: f32, scale: f32, el: impl IntoElement) -> AnyElement {
   let down = |v: f32| (v * scale + 0.02).floor() / scale;
   let rest = |v: f32| {
     let rest = v - down(v);
@@ -91,20 +91,20 @@ fn placed(x: f32, y: f32, scale: f32, el: impl IntoElement) -> AnyElement {
 
 /// A piece of the bar's material, or of the plain color where there is none.
 #[derive(Clone)]
-struct Piece {
-  at: Bounds<Pixels>,
-  radius: f32,
-  plain: Hsla,
+pub(crate) struct Piece {
+  pub(crate) at: Bounds<Pixels>,
+  pub(crate) radius: f32,
+  pub(crate) plain: Hsla,
   /// The material, and where all of it would be.
-  mica: Option<(Arc<RenderImage>, Bounds<Pixels>)>,
+  pub(crate) mica: Option<(Arc<RenderImage>, Bounds<Pixels>)>,
   /// Over the material.
-  cover: Hsla,
-  edge: Hsla,
-  shadow: gpui::BoxShadow,
+  pub(crate) cover: Hsla,
+  pub(crate) edge: Hsla,
+  pub(crate) shadow: gpui::BoxShadow,
 }
 
 impl Piece {
-  fn paint(self) -> AnyElement {
+  pub(crate) fn paint(self) -> AnyElement {
     canvas(
       |_, _, _| {},
       move |_, (), window, _| {
@@ -141,7 +141,7 @@ fn wide(text: &str, at: f32, window: &Window) -> f32 {
   f32::from(line.width).ceil()
 }
 
-fn on(b: bool) -> f32 {
+pub(crate) fn on(b: bool) -> f32 {
   f32::from(u8::from(b))
 }
 
@@ -226,8 +226,9 @@ impl View {
     let held = Held::App(entry.app.clone());
     let key = held.key();
     let (hover, _) = hp(self, &key);
-    // It stays lit for as long as its menu is open.
-    let open = self.menus.is_open() && self.asked.as_ref() == Some(&entry.app);
+    // It stays lit for as long as its menu or its windows are open.
+    let open = self.menus.is_open() && self.asked.as_ref() == Some(&entry.app)
+      || self.peeks.open() == Some(&entry.app);
     let name = Key::new(&key);
     let front = name.join(".front");
     let front = self
@@ -679,7 +680,11 @@ impl View {
   }
 
   /// The material of this screen, and where all of it would be.
-  fn mica(&self, t: &Theme, cx: &Context<Self>) -> Option<(Arc<RenderImage>, Bounds<Pixels>)> {
+  pub(crate) fn mica(
+    &self,
+    t: &Theme,
+    cx: &Context<Self>,
+  ) -> Option<(Arc<RenderImage>, Bounds<Pixels>)> {
     let s = self.state.read(cx);
     let [dark, light] = s.materials.get(self.monitor.index)?;
     let mica = if t.is_dark() { dark } else { light }.clone();
@@ -781,6 +786,16 @@ impl View {
     let found = hovered.and_then(|key| {
       let at = self.anchors.get(&key)?;
       let inside = self.spots.panel.filter(|b| b.contains(&at.center()));
+      // Its windows say it themselves.
+      let app = key.strip_prefix("app:");
+      let mut shown = self
+        .shown
+        .iter()
+        .filter(|s| Some(s.entry.app.as_str()) == app);
+      let peeks = self.state.read(cx).peek || self.peeks.open().is_some();
+      if peeks && shown.any(|s| !s.entry.here.is_empty()) {
+        return None;
+      }
       // The popup is where the names of the bar would be.
       if self.pop && inside.is_none() {
         return None;
@@ -1062,6 +1077,14 @@ impl Render for View {
     if let Some((popup, at)) = self.popup(&p, &t, cx, &mut over) {
       parts.push(popup);
       visible.push(at.dilate(px(16.)));
+    }
+    if p.there > 0.5 {
+      for (preview, at) in self.previews(&p, &t, window, cx) {
+        parts.push(preview);
+        visible.push(at.dilate(px(16.)));
+      }
+    } else {
+      self.peeks.clear();
     }
     self.fade_ghosts(ghosts, &mut over, window);
     parts.append(&mut over);

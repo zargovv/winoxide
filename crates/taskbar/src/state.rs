@@ -123,6 +123,10 @@ impl Rest {
   }
 }
 
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "each is about something else"
+)]
 pub struct State {
   pub home: Arc<dyn Home>,
   aside: Option<Aside>,
@@ -158,6 +162,8 @@ pub struct State {
   all: bool,
   /// Windows' own bar is out.
   pub lent: bool,
+  /// Resting on an app shows its windows.
+  pub peek: bool,
   pub bars: Vec<(Monitor, WindowHandle<View>, isize)>,
   /// Bars being made, for the latest set of screens.
   opening: Task<()>,
@@ -175,6 +181,7 @@ impl State {
       when,
       icons,
       all,
+      peek,
     }: Choices,
     cx: &mut Context<Self>,
   ) -> Self {
@@ -227,6 +234,7 @@ impl State {
       apart,
       when,
       all,
+      peek,
       lent: false,
       bars: Vec::new(),
       opening: Self::open(Duration::ZERO, cx),
@@ -518,6 +526,11 @@ impl State {
     cx.notify();
   }
 
+  pub fn show_windows(&mut self, on: bool, cx: &mut Context<Self>) {
+    self.peek = on;
+    cx.notify();
+  }
+
   pub fn show_all(&mut self, on: bool, cx: &mut Context<Self>) {
     self.all = on;
     cx.notify();
@@ -656,7 +669,7 @@ impl State {
   /// For `TASKBAR_DEMO`, on the main screen: `apart`, `together`, `tuck`, `keep`, `stretch`, `all`, `own`; `click 2`, `menu 2`: the
   /// third app; `front 2`: as if it was in front; `key down`; `over`: the pointer is there; `out`;
   /// `name app:…`: the pointer rests on something; `pop`: the tray's popup; `grab app 1`, `grab tray 0`,
-  /// `pull 40,-60`, `drop`; `press 0 right`: a tray icon.
+  /// `pull 40,-60`, `drop`; `peek 2`, `unpeek`: its windows; `press 0 right`: a tray icon.
   pub fn demo(&mut self, step: &str, cx: &mut Context<Self>) {
     match step {
       "apart" | "together" => self.choose(step == "apart", self.when, cx),

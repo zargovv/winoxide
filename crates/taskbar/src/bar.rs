@@ -16,6 +16,7 @@ use crate::drag::{Grab, Held, Spots, Track};
 use crate::draw::{Ghost, Tip};
 use crate::model::{Click, Entry, Seen, Shown, click, covered, follow, swung};
 use crate::notice::Press;
+use crate::peek::Peeks;
 use crate::plan::PAD;
 use crate::state::{State, When};
 use crate::sys;
@@ -84,6 +85,8 @@ pub struct View {
   pub(crate) tracks: Track,
   pub(crate) spots: Spots,
   pub(crate) ghosts: Vec<Ghost>,
+  /// Windows shown small above their app.
+  pub(crate) peeks: Peeks,
   /// The tray icon that was last told of the pointer.
   pub(crate) told: Option<SharedString>,
   _kept: [Subscription; 2],
@@ -184,6 +187,7 @@ impl View {
       tracks: Track::default(),
       spots: Spots::default(),
       ghosts: Vec::new(),
+      peeks: Peeks::default(),
       told: None,
       _kept: kept,
     };
@@ -246,6 +250,7 @@ impl View {
     if self.menus.shut() {
       cx.notify();
     }
+    self.peeks.shut(Some(&entry.app));
     let does = click(entry, &self.state.read(cx).seen);
     match does {
       Click::Start => self.state.update(cx, |s, cx| s.launch(&entry.app, cx)),
@@ -363,7 +368,8 @@ impl View {
 
   /// Something of the bar is open or held.
   fn busy(&self) -> bool {
-    self.menus.is_open() || self.pop || self.grab.is_some()
+    let open = self.menus.is_open() || self.pop || self.peeks.open().is_some();
+    open || self.grab.is_some()
   }
 
   /// Whether the bar is to step aside, and whether altogether.
@@ -460,6 +466,14 @@ impl View {
       ("name", _) => {
         let what = entry.map_or(which.into(), |e| format!("app:{}", e.app));
         self.ptr.hovered = (what != "none").then(|| what.into());
+        cx.notify();
+      }
+      ("peek", Some(entry)) => {
+        self.peeks.fix(Some(entry.app.clone()));
+        cx.notify();
+      }
+      ("unpeek", _) => {
+        self.peeks.shut(None);
         cx.notify();
       }
       ("pop", _) => self.toggle_pop(window, cx),
