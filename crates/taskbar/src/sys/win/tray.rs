@@ -9,6 +9,7 @@
 //! Programs wait for the answer. So this thread does nothing else, and waits
 //! for Explorer only for a moment.
 
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -43,6 +44,8 @@ struct Shared {
   /// something beside it.
   place: Mutex<Bounds<f32>>,
   events: Events<Event>,
+  /// Its window, once there is one.
+  window: AtomicIsize,
 }
 
 /// The one there is. The window's procedure has no other way to it.
@@ -83,6 +86,7 @@ impl Tray {
       table: Mutex::default(),
       place: Mutex::default(),
       events,
+      window: AtomicIsize::new(0),
     });
     *SHARED.lock().unwrap_or_else(PoisonError::into_inner) = Some(shared.clone());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -178,6 +182,9 @@ fn serve(ready: &std::sync::mpsc::Sender<Option<isize>>) {
     let window = window();
     let _ = ready.send(window.map(|w| w.0 as isize));
     let Some(window) = window else { return };
+    if let Some(shared) = shared() {
+      shared.window.store(window.0 as isize, Ordering::Release);
+    }
     // Programs with fewer rights than ours send their icons too.
     let _ = ChangeWindowMessageFilterEx(window, WM_COPYDATA, MSGFLT_ALLOW, None);
     come_first(window);
@@ -187,6 +194,12 @@ fn serve(ready: &std::sync::mpsc::Sender<Option<isize>>) {
     let mut msg = MSG::default();
     while GetMessageW(&raw mut msg, None, 0, 0).as_bool() {
       DispatchMessageW(&raw const msg);
+    }
+    if let Some(shared) = shared() {
+      let _ =
+        shared
+          .window
+          .compare_exchange(window.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed);
     }
     let _ = DestroyWindow(window);
   }
@@ -229,8 +242,35 @@ unsafe fn window() -> Option<HWND> {
   }
 }
 
+/// Somebody here talks to Explorer itself right now.
+static BACK: Mutex<()> = Mutex::new(());
+
+/// Does something while Explorer's window is the first of its class. What is
+/// asked through ours is answered, but space at the edge is not kept.
+pub(super) fn behind<T>(what: impl FnOnce() -> T) -> T {
+  // Only tried for by the tray's own thread, which answers meanwhile.
+  let back = BACK.lock().unwrap_or_else(PoisonError::into_inner);
+  let ours = shared().map(|s| super::hwnd(s.window.load(Ordering::Acquire)));
+  let ours = ours.filter(|w| !w.is_invalid());
+  let real = aside::main_bar();
+  if let (Some(ours), Some(real)) = (ours, real) {
+    let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // SAFETY: the order of our own window; it isn't shown by this.
+    unsafe {
+      let _ = SetWindowPos(ours, Some(real), 0, 0, 0, 0, keep);
+    }
+  }
+  let done = what();
+  drop(back);
+  if let Some(ours) = ours {
+    come_first(ours);
+  }
+  done
+}
+
 /// Programs look for the first window of this class.
 fn come_first(window: HWND) {
+  let Ok(_back) = BACK.try_lock() else { return };
   // SAFETY: the order of our own window; it isn't shown by this.
   unsafe {
     let first = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null());

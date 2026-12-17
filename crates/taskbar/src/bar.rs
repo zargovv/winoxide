@@ -395,12 +395,23 @@ impl View {
     cx.notify();
   }
 
+  /// Whether a place on the screen is on the bar, out or tucked, or close by.
+  fn around(&self, at: Point<f32>) -> bool {
+    let room = ROOM * self.monitor.scale;
+    let on = |b: &Bounds<Pixels>| self.physical(*b).dilate(room).contains(&at);
+    self.rest.iter().chain(&self.now).any(on)
+  }
+
   /// The pointer is on the bar. It is asked where it went, as leaving a
   /// window this small isn't always told.
   pub(crate) fn called(&mut self, cx: &mut Context<Self>) {
-    if std::mem::replace(&mut self.near, true) {
+    // What lies there may have changed, and not the pointer have come. Then
+    // the bar came out for nobody, went back, and that called it again.
+    let here = desktop::cursor().is_none_or(|at| self.around(at));
+    if self.near || !here {
       return;
     }
+    self.near = true;
     cx.notify();
     self.leaving = Some(cx.spawn(async move |this, cx| {
       let mut last = Instant::now();
@@ -410,11 +421,7 @@ impl View {
           .await;
         let at = desktop::cursor();
         let left = this.update(cx, |v, cx| {
-          let on = |b: &Bounds<Pixels>| {
-            let room = ROOM * v.monitor.scale;
-            at.is_some_and(|at| v.physical(*b).dilate(room).contains(&at))
-          };
-          if v.rest.iter().chain(&v.now).any(on) || v.busy() {
+          if at.is_some_and(|at| v.around(at)) || v.busy() {
             last = Instant::now();
           }
           let left = last.elapsed() > LINGER;

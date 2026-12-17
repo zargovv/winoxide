@@ -244,6 +244,20 @@ tray, programs that run as administrator, two densities at once.
 one that comes back pushes it up, some 5 px, also if it was done elsewhere than
 on the bar. With several windows each does it. With reduced motion none does.
 
+**The space wasn't kept free.** Programs, we too, reach the taskbar through the
+first window of its class. While other programs' icons are shown on our bar, that
+is ours, and it passes on what it gets. Explorer answered what came that way, but
+kept no space: the bars were known to it, and the screens free to the edge. Now our
+window steps behind Explorer's while we ask, and it is looked at afterwards
+whether the space is free; if not, it is asked again, three times at most. With
+the same cause and cure: [winshell](https://github.com/dante-sparras/winshell/pull/97).
+
+**The bar came and went without end** when tucked away. It was never told that
+the pointer had left (lithe's gpui does now, see its `PATCHES.md`). Tucked, it
+took the pointer to be there and came out, found nobody, and went back. Seen on
+the hidden desktop: 303 changes in six seconds before, once out and back now.
+It also asks where the pointer is before it comes out.
+
 ## For later: previews
 
 As an option, the windows of an app shown small above its icon when the pointer

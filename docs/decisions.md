@@ -151,3 +151,6 @@ still hold us.
     on the way. Now it goes down to the edge and only its ground flows out.
 39. **An icon shows what its window did**: down when it is minimized, up when it
     comes back. One push on a spring, so it can be turned around at any time.
+40. **Hover is tested by use, in lithe**, not app by app: what people do with a
+    pointer, each as a test in a window without a screen. All windows of
+    Winoxide get their hover from there.

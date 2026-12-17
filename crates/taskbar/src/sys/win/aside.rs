@@ -14,10 +14,13 @@ use std::time::{Duration, Instant};
 
 use async_channel::Sender as Events;
 use gpui::{Bounds, Point};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{
+  GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+};
 use windows::Win32::UI::Shell::{
-  ABE_BOTTOM, ABM_GETSTATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE,
-  ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
+  ABE_BOTTOM, ABM_GETSTATE, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE, ABS_AUTOHIDE,
+  APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
   FindWindowExW, GetForegroundWindow, GetWindowRect, IsWindowVisible, SW_HIDE, SW_SHOWNA,
@@ -384,6 +387,47 @@ fn in_use(bar: HWND) -> bool {
 
 /// Keeps the places free the official way, and lets go of the others.
 fn reserve(reserved: &mut Vec<isize>, places: &[(isize, Bounds<f32>)]) {
+  if reserved.is_empty() && places.is_empty() {
+    return;
+  }
+  ask(reserved, places);
+  for tries in 1..=3 {
+    // Explorer tells the windows first.
+    std::thread::sleep(Duration::from_millis(250));
+    let missing = places.iter().filter(|(_, place)| !kept_free(*place));
+    let missing: Vec<_> = missing.copied().collect();
+    if missing.is_empty() {
+      return;
+    }
+    eprintln!("taskbar: the space is not kept free, try {tries}");
+    // The same place once more would be no news to it.
+    let ids: Vec<isize> = missing.iter().map(|(id, _)| *id).collect();
+    let others = places.iter().filter(|(id, _)| !ids.contains(id));
+    let others: Vec<_> = others.copied().collect();
+    ask(reserved, &others);
+    ask(reserved, places);
+  }
+}
+
+/// Whether maximized windows end above this place.
+fn kept_free(place: Bounds<f32>) -> bool {
+  let at = POINT {
+    x: place.center().x as i32,
+    y: place.center().y as i32,
+  };
+  let mut info = MONITORINFO {
+    cbSize: size_of::<MONITORINFO>() as u32,
+    ..MONITORINFO::default()
+  };
+  // SAFETY: plain queries; the structure says how large it is.
+  let known = unsafe {
+    let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
+    GetMonitorInfoW(monitor, &raw mut info).as_bool()
+  };
+  !known || info.rcWork.bottom <= place.top() as i32 + 1
+}
+
+fn ask(reserved: &mut Vec<isize>, places: &[(isize, Bounds<f32>)]) {
   let bar = |id: isize| APPBARDATA {
     hWnd: super::hwnd(id),
     uCallbackMessage: WM_APP + 77,
@@ -391,7 +435,7 @@ fn reserve(reserved: &mut Vec<isize>, places: &[(isize, Bounds<f32>)]) {
     ..data()
   };
   // SAFETY: documented calls about our own windows; they wait for Explorer.
-  unsafe {
+  super::tray::behind(|| unsafe {
     reserved.retain(|id| {
       let stays = places.iter().any(|(p, _)| p == id);
       if !stays {
@@ -411,10 +455,9 @@ fn reserve(reserved: &mut Vec<isize>, places: &[(isize, Bounds<f32>)]) {
         right: place.right() as i32,
         bottom: place.bottom() as i32,
       };
-      let tall = data.rc.bottom - data.rc.top;
-      SHAppBarMessage(ABM_QUERYPOS, &raw mut data);
-      data.rc.top = data.rc.bottom - tall;
+      // It moves the place off other programs' bars, but our window is where
+      // it is, and Windows' own bar doesn't take any.
       SHAppBarMessage(ABM_SETPOS, &raw mut data);
     }
-  }
+  });
 }
