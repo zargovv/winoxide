@@ -5,7 +5,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
   INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-  VIRTUAL_KEY, VK_A, VK_LCONTROL, VK_LWIN, VK_N, VK_V,
+  VIRTUAL_KEY, VK_A, VK_K, VK_L, VK_LCONTROL, VK_LWIN, VK_N, VK_P, VK_V,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -124,6 +124,9 @@ pub fn open_panel(panel: Panel) {
     Panel::Start => &[VK_LWIN],
     Panel::QuickSettings => &[VK_LWIN, VK_A],
     Panel::Notifications => &[VK_LWIN, VK_N],
+    Panel::Cast => &[VK_LWIN, VK_K],
+    Panel::Project => &[VK_LWIN, VK_P],
+    Panel::Captions => &[VK_LWIN, VK_LCONTROL, VK_L],
   });
 }
 
@@ -133,17 +136,18 @@ pub fn pick_output() {
   if build() >= 22621 {
     press(&[VK_LWIN, VK_LCONTROL, VK_V]);
   } else {
-    sound_settings();
+    open_page("ms-settings:sound");
   }
 }
 
-pub fn sound_settings() {
+/// Opens a page of Windows' settings, by its address there.
+pub fn open_page(page: &str) {
   icons::prepare();
+  let page = HSTRING::from(page);
   // SAFETY: the texts live through the call.
   unsafe {
-    let page = w!("ms-settings:sound");
     let nothing = PCWSTR::null();
-    ShellExecuteW(None, w!("open"), page, nothing, nothing, SW_SHOWNORMAL);
+    ShellExecuteW(None, w!("open"), &page, nothing, nothing, SW_SHOWNORMAL);
   }
 }
 

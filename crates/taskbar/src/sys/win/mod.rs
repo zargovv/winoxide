@@ -2,6 +2,7 @@
 
 mod act;
 mod aside;
+mod links;
 mod live;
 mod media;
 mod net;
@@ -13,16 +14,17 @@ mod typing;
 mod watch;
 
 pub use act::{
-  close, forward, keep_out_of_focus, launch, minimize, open_panel, pick_output, sound_settings,
+  close, forward, keep_out_of_focus, launch, minimize, open_page, open_panel, pick_output,
   under_ours,
 };
 pub use aside::{Aside, put_back, put_back_by};
+pub use links::Linked;
 pub use live::Live;
 pub use media::Player;
 pub use net::Network;
 pub use paper::{around, paper, papered};
 pub use sound::Sound;
-pub use status::now;
+pub use status::{month, now, week};
 pub use tray::Tray;
 pub use typing::type_with;
 pub use watch::{Watch, watch_tray};

@@ -19,6 +19,7 @@ use crate::drag::{Grab, Held, Spots, Track};
 use crate::draw::{Ghost, Tip};
 use crate::model::{Click, Entry, Seen, Shown, click, covered, focused, follow, swung};
 use crate::notice::Press;
+use crate::panel::BUTTONS;
 use crate::peek::Peeks;
 use crate::plan::PAD;
 use crate::state::{State, When};
@@ -94,9 +95,13 @@ pub struct View {
   pub(crate) tip: Tip,
   /// The popup with the tray's icons is open.
   pub(crate) pop: bool,
-  /// So is the one about the sound, and where that is.
-  pub(crate) loud: bool,
-  pub(crate) loud_at: Option<Bounds<Pixels>>,
+  /// The button whose panel is open, and where that is.
+  pub(crate) panel: Option<&'static str>,
+  pub(crate) panel_at: Option<Bounds<Pixels>>,
+  /// The month shown, counted from this one, and which way it was turned.
+  pub(crate) month: i32,
+  pub(crate) turned: f32,
+  pub(crate) rolled: f32,
   pub(crate) sliders: Sliders,
   pub(crate) voices: ScrollHandle,
   pub(crate) rails: Scrollbars,
@@ -148,7 +153,7 @@ impl MenuHost for View {
 
   fn turned_away(&mut self, cx: &mut Context<Self>) {
     self.pop = self.pop && self.grab.is_some();
-    self.set_loud(false, cx);
+    self.set_panel(None, cx);
     self.menus.shut();
     cx.notify();
   }
@@ -238,8 +243,11 @@ impl View {
       now: Vec::new(),
       tip: Tip::default(),
       pop: false,
-      loud: false,
-      loud_at: None,
+      panel: None,
+      panel_at: None,
+      month: 0,
+      turned: 0.0,
+      rolled: 0.0,
       sliders: Sliders::default(),
       voices: ScrollHandle::new(),
       rails: Scrollbars::default(),
@@ -466,9 +474,9 @@ impl View {
   }
 
   pub(crate) fn key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-    if key == "escape" && !self.menus.is_open() && (self.pop || self.loud) {
+    if key == "escape" && !self.menus.is_open() && (self.pop || self.panel.is_some()) {
       self.pop = false;
-      self.set_loud(false, cx);
+      self.set_panel(None, cx);
       self.give_back(cx);
     }
     let was = self.menus.is_open();
@@ -487,7 +495,8 @@ impl View {
 
   /// Something of the bar is open or held.
   fn busy(&self) -> bool {
-    let open = self.menus.is_open() || self.pop || self.loud || self.peeks.open().is_some();
+    let open =
+      self.menus.is_open() || self.pop || self.panel.is_some() || self.peeks.open().is_some();
     open || self.grab.is_some()
   }
 
@@ -516,33 +525,12 @@ impl View {
     self.pop = !self.pop;
     if self.pop {
       self.menus.shut();
-      self.set_loud(false, cx);
+      self.set_panel(None, cx);
       self.listen(window, cx);
     } else {
       self.give_back(cx);
     }
     cx.notify();
-  }
-
-  pub(crate) fn set_loud(&mut self, on: bool, cx: &mut Context<Self>) {
-    if self.loud != on {
-      self.loud = on;
-      let screen = self.monitor.index;
-      self.state.update(cx, |s, _| s.show_mixer(screen, on));
-      cx.notify();
-    }
-  }
-
-  /// Opens the panel about the sound, or closes it.
-  pub(crate) fn toggle_loud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    self.set_loud(!self.loud, cx);
-    if self.loud {
-      self.pop = false;
-      self.menus.shut();
-      self.listen(window, cx);
-    } else {
-      self.give_back(cx);
-    }
   }
 
   /// Whether a place on the screen is on the bar, out or tucked, or close by.
@@ -606,6 +594,23 @@ impl View {
   }
 
   /// The bar's own menu, over the first piece of it.
+  fn demo_press(&self, which: &str, cx: &Context<Self>) {
+    let (which, how) = which.split_once(' ').unwrap_or((which, "left"));
+    let (bar, popup) = self.state.read(cx).icons();
+    let mut all = bar.into_iter().chain(popup);
+    let how = match how {
+      "right" => Press::Right,
+      "twice" => Press::Double,
+      "over" => Press::Over,
+      _ => Press::Left,
+    };
+    if let Some(n) = which.parse().ok().and_then(|i| all.nth(i))
+      && let Some(place) = self.anchors.get(&format!("tray:{}", n.key))
+    {
+      self.state.read(cx).press(n.id, how, self.physical(place));
+    }
+  }
+
   fn demo_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if let Some(b) = self.rest.first() {
       let at = point(b.left() + px(3.0), b.center().y);
@@ -647,7 +652,12 @@ impl View {
       }
       ("unpeek", _) => self.peeks.shut(None),
       ("pop", _) => self.toggle_pop(window, cx),
-      ("loud", _) => self.toggle_loud(window, cx),
+      ("panel", _) => {
+        if let Some(button) = BUTTONS.into_iter().find(|b| *b == which) {
+          self.toggle_panel(button, window, cx);
+        }
+      }
+      ("month", _) => self.turn_month(which.parse().unwrap_or_default(), cx),
       // As if its window got the focus, or lost it.
       ("focus" | "unfocus", Some(entry)) => {
         self.nod(&entry.app, name == "focus");
@@ -684,22 +694,7 @@ impl View {
         self.scroll = which.parse().unwrap_or_default();
         cx.notify();
       }
-      ("press", _) => {
-        let (which, how) = which.split_once(' ').unwrap_or((which, "left"));
-        let (bar, popup) = self.state.read(cx).icons();
-        let mut all = bar.into_iter().chain(popup);
-        let how = match how {
-          "right" => Press::Right,
-          "twice" => Press::Double,
-          "over" => Press::Over,
-          _ => Press::Left,
-        };
-        if let Some(n) = which.parse().ok().and_then(|i| all.nth(i))
-          && let Some(place) = self.anchors.get(&format!("tray:{}", n.key))
-        {
-          self.state.read(cx).press(n.id, how, self.physical(place));
-        }
-      }
+      ("press", _) => self.demo_press(which, cx),
       ("front", Some(entry)) => {
         self.state.update(cx, |s, cx| {
           s.seen.front = entry.here.first().copied();

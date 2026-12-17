@@ -185,6 +185,16 @@ impl Theme {
     }
   }
 
+  /// What is written on the accent.
+  #[must_use]
+  pub fn on_accent(&self) -> Hsla {
+    if lithe::luminance(self.accent) > 0.2 {
+      gpui::black().opacity(0.88)
+    } else {
+      gpui::white()
+    }
+  }
+
   #[must_use]
   pub fn search(&self) -> TextFieldStyle {
     TextFieldStyle {

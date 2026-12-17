@@ -2,30 +2,25 @@
 //! track, and each program.
 
 use gpui::{
-  AnyElement, Bounds, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-  Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, div, img, point, px, size,
+  AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+  StatefulInteractiveElement as _, Styled as _, div, img, px,
 };
 use lithe::widgets::{icon, rolling_text};
 use lithe::{
-  Key, SliderStyle, SpringCfg, hp, interactive, layer, mix, press_scale, scroll_area, slider,
+  Key, SliderStyle, SpringCfg, hp, interactive, layer, press_scale, scroll_area, slider,
 };
 use look::{FONT, Theme};
 
-use crate::bar::{GAP, View};
-use crate::draw::{NAME, SMALL, on, placed};
-use crate::plan::{MARGIN, Plan, whole};
+use crate::bar::View;
+use crate::draw::{NAME, SMALL, on};
+use crate::panel::{INNER, LINE, Row, row, ruled};
 use crate::state::ICON;
 use crate::strip::STRIP;
 use crate::sys::{self, SYSTEM, Voice, Volume};
 
-const WIDE: f32 = 324.0;
-const INSET: f32 = 8.0;
-const INNER: f32 = WIDE - INSET * 2.0;
-/// The volume of all, a program, and a line that is a button.
+/// The volume of all, and a program.
 const ALL: f32 = 48.0;
 const VOICE: f32 = 48.0;
-const LINE: f32 = 34.0;
-const RULE: f32 = 11.0;
 /// More programs than this scroll: the half one says so.
 const MOST: f32 = 4.5;
 /// Left of each slider, and right of it.
@@ -42,96 +37,33 @@ fn tall(voices: usize) -> f32 {
 }
 
 impl View {
-  /// The panel as far as it is there, and where it is.
-  pub(crate) fn loud(
-    &mut self,
-    p: &Plan,
-    t: &Theme,
-    cx: &mut Context<Self>,
-  ) -> Option<(AnyElement, Bounds<Pixels>)> {
-    let spring = if self.loud {
-      SpringCfg::DEFAULT
-    } else {
-      SpringCfg::SNAPPY
-    };
-    let there = self.m.spring("loud", on(self.loud), spring);
+  pub(crate) fn sound_rows(&mut self, t: &Theme, cx: &mut Context<Self>) -> Vec<Row> {
     let state = self.state.read(cx);
     let (volume, mixer, playing) = (state.volume, state.mixer.clone(), state.staged());
-    if there < 0.005 && !self.loud {
-      self.loud_at = None;
-      self.m.forget("loud.h");
-      for key in ["track", "voices", "end"] {
-        self.m.forget(Key::new("loud.y:").join(key));
-      }
-      return None;
-    }
-    let beside = self.anchors.get("sound")?;
-
-    let mut rows: Vec<(&str, f32, AnyElement)> = Vec::new();
-    rows.push(("all", ALL, self.all(volume, t, cx)));
+    let mut rows = vec![row("all", ALL, self.all(volume, t, cx))];
     let device = match (&mixer.device, volume) {
       (Some(name), _) => name.clone(),
       (None, Some(_)) => String::new(),
       (None, None) => "Nothing plays sound".into(),
     };
     let device = self.line("device", device, t, cx, sys::pick_output);
-    rows.push(("device", LINE, device));
+    rows.push(row("device", LINE, device));
     if let Some(track) = self.strip("loud", None, playing.clone(), INNER, t, cx)
       && playing.is_some()
     {
-      rows.push(("track", RULE + STRIP, ruled(track, t)));
+      rows.push(ruled("track", STRIP, track, t));
     }
     if !mixer.voices.is_empty() {
       let h = tall(mixer.voices.len());
       let voices = self.each(&mixer.voices, t, cx);
       let voices = div().w(px(INNER)).h(px(h)).child(voices);
-      rows.push(("voices", RULE + h, ruled(voices.into_any_element(), t)));
+      rows.push(ruled("voices", h, voices.into_any_element(), t));
     }
-    let end = self.line("end", "Sound settings".into(), t, cx, sys::sound_settings);
-    rows.push(("end", RULE + LINE, ruled(end, t)));
-
-    let h = rows.iter().map(|(_, h, _)| h).sum::<f32>() + INSET * 2.0;
-    let full = self.above(p, beside, h);
-    self.loud_at = Some(full);
-    let scale = self.monitor.scale;
-    let mut inside = Vec::new();
-    let mut down = INSET;
-    for (i, (key, h, row)) in rows.into_iter().enumerate() {
-      let way = Key::new("loud.y:").join(key);
-      let y = self.m.px(way, down, SpringCfg::DEFAULT);
-      down += h;
-      // One after another, from the bar up.
-      let wait = 0.02 * (4usize.saturating_sub(i) as f32) * on(self.loud);
-      let came = Key::new("loud:").join(key).join(".came");
-      let came = self
-        .m
-        .delayed_from(came, 0.0, on(self.loud), SpringCfg::SNAPPY, wait);
-      let at = full.origin.map(f32::from) + point(INSET, y);
-      let row = layer(div().w(px(INNER)).child(row))
-        .opacity(came.clamp(0.0, 1.0))
-        .offset(0.0, (1.0 - came) * 6.0);
-      inside.push(placed(at.x, at.y, scale, row));
-    }
-    Some(self.surface((full, beside), (there, self.loud), inside, t, cx))
-  }
-
-  /// A panel this tall above the bar, over the middle of what opened it.
-  fn above(&mut self, p: &Plan, beside: Bounds<Pixels>, h: f32) -> Bounds<Pixels> {
-    let scale = self.monitor.scale;
-    let h = self.m.px("loud.h", h, SpringCfg::DEFAULT);
-    let screen = f32::from(self.monitor.logical().size.width);
-    let left = f32::from(beside.center().x) - WIDE / 2.0;
-    let left = left.clamp(MARGIN, (screen - WIDE - MARGIN).max(MARGIN));
-    let top = f32::from(p.main.top()) - GAP - MARGIN - h;
-    let top = if self.m.is_settled("loud.h") {
-      whole(top, scale)
-    } else {
-      top
-    };
-    Bounds::new(
-      point(px(whole(left, scale)), px(top)),
-      size(px(WIDE), px(h)),
-    )
+    let end = self.line("sound", "Sound settings".into(), t, cx, || {
+      sys::open_page("ms-settings:sound");
+    });
+    rows.push(ruled("sound.end", LINE, end, t));
+    rows
   }
 
   /// The volume of all. The wheel and the middle button do here what they do
@@ -288,41 +220,6 @@ impl View {
     let place = div().flex_none().w(px(SAYS)).pr(px(6.)).flex();
     place.justify_end().child(digits).into_any_element()
   }
-
-  /// A line that leads to a place of Windows' own.
-  fn line(
-    &mut self,
-    name: &str,
-    words: String,
-    t: &Theme,
-    cx: &Context<Self>,
-    to: fn(),
-  ) -> AnyElement {
-    let key = format!("loud:{name}");
-    let (hover, press) = hp(self, &key);
-    let content = div()
-      .size_full()
-      .px(px(10.))
-      .flex()
-      .items_center()
-      .gap(px(8.))
-      .text_size(px(NAME))
-      .text_color(mix(t.dim, t.text, hover))
-      .child(div().flex_1().min_w_0().truncate().child(words))
-      .child(icon("chevron", 12.0, mix(t.dim, t.text, hover)));
-    let line = div()
-      .id(SharedString::from(key.clone()))
-      .w(px(INNER))
-      .h(px(LINE))
-      .rounded(px(7.))
-      .bg(t.row.opacity(hover.clamp(0.0, 1.0)))
-      .child(layer(content).scale(press_scale(press, 0.02)))
-      .on_click(cx.listener(move |v, _, _, cx| {
-        v.set_loud(false, cx);
-        Self::aside(cx, to);
-      }));
-    interactive(&key, line, cx).into_any_element()
-  }
 }
 
 fn style(muted: bool, t: &Theme) -> SliderStyle {
@@ -331,18 +228,10 @@ fn style(muted: bool, t: &Theme) -> SliderStyle {
   SliderStyle { fill, ..style }
 }
 
-/// Set apart from what is above it.
-fn ruled(el: AnyElement, t: &Theme) -> AnyElement {
-  let rule = div().h(px(1.)).bg(t.line).mx(px(-INSET));
-  div()
-    .child(div().h(px(RULE)).pt(px((RULE - 1.0) / 2.0)).child(rule))
-    .child(el)
-    .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::panel::{INSET, RULE};
 
   #[test]
   fn the_panel_fits_above_the_bar() {

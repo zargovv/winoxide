@@ -31,6 +31,7 @@ pub enum Event {
   Volume(Option<Volume>),
   Mixer(Mixer),
   Network(Net),
+  Links(Links),
   Layouts(Layouts),
   /// What programs play, or have paused.
   Media(Vec<Media>),
@@ -134,8 +135,65 @@ pub struct Now {
   pub date: String,
   /// The day in words.
   pub day: String,
-  /// In percent, and whether it is plugged in. None without a battery.
-  pub battery: Option<(u8, bool)>,
+  pub today: Date,
+  pub battery: Option<Battery>,
+}
+
+/// A year, a month and a day, both from 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Date {
+  pub year: i32,
+  pub month: u32,
+  pub day: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battery {
+  pub percent: u8,
+  pub plugged: bool,
+  /// How long it will last, if Windows can tell.
+  pub minutes: Option<u32>,
+  /// Windows is saving energy.
+  pub saves: bool,
+}
+
+/// What can be switched on and off to connect with others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Radio {
+  Wifi,
+  Bluetooth,
+}
+
+/// Windows' power mode: what the PC does with its energy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+  Efficient,
+  Balanced,
+  Performance,
+}
+
+impl Mode {
+  pub const ALL: [Self; 3] = [Self::Efficient, Self::Balanced, Self::Performance];
+}
+
+/// What the PC is connected with. A radio is None where there is none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Links {
+  pub network: Option<String>,
+  pub wifi: Option<bool>,
+  pub bluetooth: Option<bool>,
+  /// What is connected over Bluetooth.
+  pub devices: Vec<String>,
+  pub mode: Option<Mode>,
+}
+
+impl Links {
+  pub fn radio(&mut self, radio: Radio) -> &mut Option<bool> {
+    match radio {
+      Radio::Wifi => &mut self.wifi,
+      Radio::Bluetooth => &mut self.bluetooth,
+    }
+  }
 }
 
 /// What Windows has a shortcut for, and no other official way.
@@ -144,6 +202,9 @@ pub enum Panel {
   Start,
   QuickSettings,
   Notifications,
+  Cast,
+  Project,
+  Captions,
 }
 
 /// The setting of Windows' taskbar as it was found, and by which process it

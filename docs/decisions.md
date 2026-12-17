@@ -211,3 +211,9 @@ still hold us.
     gets a tab beside the others.
 61. **Nothing undocumented for choosing the sound's device.** It stays a click further away,
     in Windows' own list.
+62. **Whether the panels are one is the user's choice**, from each alone to all together. Together
+    they stand side by side: everything is seen at once, and nothing is behind a second page.
+63. **A tile says whether it is a switch.** What Windows gives no official way to switch isn't
+    shown as off, as we can't know: it has no state, and a chevron that leads to where it is.
+64. **Who looks pays.** The connections are asked about only while their panel is open, by a
+    thread that ends with it.

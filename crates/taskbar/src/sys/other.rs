@@ -4,7 +4,7 @@
 use async_channel::Sender as Events;
 use gpui::{Bounds, Point};
 
-use super::{Event, Now, Panel};
+use super::{Event, Mode, Now, Panel, Radio};
 use crate::media::Ask;
 use crate::mica::Paper;
 use crate::notice::Press;
@@ -100,7 +100,28 @@ pub fn launch(_app: &str, _program: &str) -> Result<(), String> {
 
 pub fn open_panel(_panel: Panel) {}
 pub fn pick_output() {}
-pub fn sound_settings() {}
+pub fn open_page(_page: &str) {}
+
+pub struct Linked;
+
+impl Linked {
+  pub fn start(_events: Events<Event>) -> std::io::Result<Self> {
+    Ok(Self)
+  }
+  pub fn turn(&self, _radio: Radio, _on: bool) {}
+  pub fn run_at(&self, _mode: Mode) {}
+}
+
+#[must_use]
+pub fn month(year: i32, month: u32) -> String {
+  format!("{year}-{month:02}")
+}
+
+#[must_use]
+pub fn week() -> ([String; 7], u32) {
+  let names = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+  (names.map(Into::into), 0)
+}
 
 #[must_use]
 pub fn paper(_screen: Bounds<f32>, _all: Bounds<f32>) -> Option<Paper> {

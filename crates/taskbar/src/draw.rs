@@ -21,12 +21,13 @@ use crate::drag::{CELL, Held, ICON_STEP, INSET};
 use crate::mica::GRAIN;
 use crate::model::{Shown, maximized};
 use crate::notice::{Notice, Press};
+use crate::panel::BUTTONS;
 use crate::plan::{
   BUTTON, EDGES, HEIGHT, MARGIN, PAD, Plan, REACH, REACH_BELOW, STEP, Shape, Wide, goes_on, plan,
   reveal, view, whole,
 };
 use crate::state::{ICON, When};
-use crate::sys::{self, Layout, Net, Panel, Volume};
+use crate::sys::{self, Battery, Layout, Net, Panel, Volume};
 use crate::widgets::PLAYS;
 
 /// How the bar settles on the edge. It is the widest thing on the screen, so
@@ -185,7 +186,7 @@ impl View {
   fn parts(&self, window: &Window, cx: &Context<Self>) -> [f32; PARTS.len()] {
     let s = self.state.read(cx);
     let (bar, _) = s.icons();
-    let battery = s.now.battery.map(|(left, plugged)| battery(left, plugged));
+    let battery = s.now.battery.map(battery);
     let typing = s.layouts.now();
     let clock = wide(&s.now.time, SMALL, window).max(wide(&s.now.date, SMALL, window));
     let all = [
@@ -239,7 +240,7 @@ impl View {
     let (hover, _) = hp(self, key);
     // Lit, too, while what came from it is open.
     let menu = key == START && self.asked.as_deref() == Some(key) && self.state.read(cx).seen.ours;
-    let open = key == "tray" && self.pop || key == "sound" && self.loud || menu;
+    let open = key == "tray" && self.pop || self.panel == Some(key) || menu;
     let held = Key::new(key).join(".held");
     let held = self.m.spring(held, on(open), SpringCfg::SNAPPY);
     t.row.opacity(hover.max(held).clamp(0.0, 1.0) * 0.8)
@@ -539,14 +540,13 @@ impl View {
         "typing" => self.typing(typing.as_ref(), wide),
         "sound" => self.speaker("sound", volume, t),
         "battery" => {
-          let (left, plugged) = now.battery.unwrap_or_default();
-          let low = left <= 10 && !plugged;
+          let low = now.battery.is_some_and(|b| b.percent <= 10 && !b.plugged);
           div()
             .flex()
             .items_center()
             .gap(px(5.))
             .child(icon("battery", 18.0, if low { t.danger } else { t.text }))
-            .child(battery(left, plugged))
+            .children(now.battery.map(battery))
             .into_any_element()
         }
         _ => div()
@@ -563,10 +563,8 @@ impl View {
       let button = button.on_click(cx.listener(move |v, _, window, cx| match key {
         "tray" => v.toggle_pop(window, cx),
         "typing" => v.layout_menu(window, cx),
-        "net" => Self::aside(cx, || sys::open_panel(Panel::QuickSettings)),
-        "sound" => v.toggle_loud(window, cx),
-        "clock" => Self::aside(cx, || sys::open_panel(Panel::Notifications)),
-        _ => {}
+        "icons" => {}
+        _ => v.toggle_panel(key, window, cx),
       }));
       let button = if key == "sound" {
         Self::heeds_wheel(button, cx)
@@ -985,7 +983,7 @@ impl View {
         return None;
       }
       // The popup is where the names of the bar would be.
-      if self.pop && inside.is_none() || self.loud {
+      if self.pop && inside.is_none() || self.panel.is_some() {
         return None;
       }
       let words = self.words(&key, cx).filter(|w| !w.is_empty())?;
@@ -1115,8 +1113,8 @@ impl View {
   }
 }
 
-fn battery(left: u8, plugged: bool) -> String {
-  format!("{left}%{}", if plugged { " +" } else { "" })
+fn battery(now: Battery) -> String {
+  format!("{}%{}", now.percent, if now.plugged { " +" } else { "" })
 }
 
 impl Render for View {
@@ -1352,14 +1350,14 @@ impl Render for View {
       }
     }
     self.now.clone_from(&visible);
-    self.elsewhere = (self.pop || self.loud)
+    self.elsewhere = (self.pop || self.panel.is_some())
       .then(|| self.elsewhere.take())
       .map(|e| e.unwrap_or_else(|| Elsewhere::listen(window, cx, Self::turned_away)));
     if let Some((popup, at)) = self.popup(&p, &t, cx, &mut over) {
       parts.push(popup);
       visible.push(at.dilate(px(16.)));
     }
-    if let Some((panel, at)) = self.loud(&p, &t, cx) {
+    for (panel, at) in self.panels(&p, &t, cx) {
       parts.push(panel);
       visible.push(at.dilate(px(16.)));
     }
@@ -1436,9 +1434,10 @@ impl View {
       self.pop = false;
       cx.notify();
     }
-    let on_panel = self.loud_at.is_some_and(|p| p.contains(&at));
-    if !on_panel && hovered.is_none_or(|k| k != "sound") {
-      self.set_loud(false, cx);
+    let on_panel = self.panel_at.is_some_and(|p| p.contains(&at));
+    // The buttons see to it themselves.
+    if !on_panel && hovered.is_none_or(|k| !BUTTONS.contains(&k.as_ref())) {
+      self.set_panel(None, cx);
     }
   }
 }

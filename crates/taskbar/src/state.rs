@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_channel::Sender as Events;
 use gpui::{
@@ -20,10 +20,11 @@ use crate::media::{Can, Cover, Media, Stage, belongs};
 use crate::mica::material;
 use crate::model::{Entry, Order, Pin, Seen, Win, arrange, entries, read_pins, write_pins};
 use crate::notice::{Notice, Places, Press};
+use crate::panel::Together;
 use crate::plan::{HEIGHT, MARGIN};
 use crate::sys::{
-  self, Aside, Event, Layout, Layouts, Mixer, Net, Network, Now, Player, SYSTEM, Sound, Tray,
-  Voice, Volume,
+  self, Aside, Event, Layout, Layouts, Linked, Links, Mixer, Mode, Net, Network, Now, Player,
+  Radio, SYSTEM, Sound, Tray, Voice, Volume,
 };
 
 const PINS: &str = "taskbar-pins.txt";
@@ -39,12 +40,21 @@ const TALL: f32 = 560.0;
 pub const ICON: f32 = 24.0;
 /// Settings change several at a time.
 const CHANGED: Duration = Duration::from_millis(400);
+/// How long Windows may take to do what the user asked for.
+const LATE: Duration = Duration::from_secs(5);
 /// How long what was paused stays in the widget.
 const PAUSED: Duration = Duration::from_secs(300);
 /// A cover that is gone is still drawn for a moment.
 const FADED: Duration = Duration::from_secs(2);
 /// Monitors that change do so several times in a row.
 const SETTLED: Duration = Duration::from_millis(800);
+
+/// What the user asked Windows for.
+#[derive(Clone, Copy)]
+enum Wish {
+  Radio(Radio, bool),
+  Mode(Mode),
+}
 
 /// A screen by where it is among the others: another arrangement is asked
 /// anew.
@@ -186,6 +196,13 @@ pub struct State {
   pub mixer: Mixer,
   /// The screen whose bar shows it.
   mixed: Option<usize>,
+  pub links: Links,
+  /// Tells of them while a bar shows them, and the screen of that.
+  linked: Option<(usize, Linked)>,
+  /// What the user did a moment ago: what is told late doesn't take it back.
+  wish: Option<(Wish, Instant)>,
+  /// Which of the panels are one.
+  pub together: Together,
   /// What the keyboard types.
   pub layouts: Layouts,
   /// What other plugins have going on.
@@ -221,6 +238,7 @@ impl State {
       all,
       peek,
       widgets,
+      together,
     }: Choices,
     cx: &mut Context<Self>,
   ) -> Self {
@@ -279,6 +297,10 @@ impl State {
       volume: None,
       mixer: Mixer::default(),
       mixed: None,
+      links: Links::default(),
+      linked: None,
+      wish: None,
+      together,
       layouts: Layouts::default(),
       signs: Vec::new(),
       apart,
@@ -293,6 +315,8 @@ impl State {
       _signs: Self::watch_signs(cx),
       _learning: learning,
     };
+    // Looked at once, so that the panel has something to show at first.
+    drop(Linked::start(state.events.clone()));
     state.learn();
     state.paint(Duration::ZERO, cx);
     state
@@ -572,6 +596,7 @@ impl State {
       }
       Event::Volume(volume) => self.volume = volume,
       Event::Mixer(mixer) => self.mix(mixer),
+      Event::Links(links) => self.link(links),
       Event::Layouts(layouts) => self.layouts = layouts,
       Event::Lent(lent) => self.lent = lent,
       Event::Media(media) => self.heard_media(media, cx),
@@ -704,6 +729,53 @@ impl State {
   }
 
   /// A bar shows the programs that play sound, or no longer does.
+  fn link(&mut self, mut now: Links) {
+    if let Some((wish, at)) = self.wish {
+      let same = match wish {
+        Wish::Radio(radio, on) => now.radio(radio).replace(on) == Some(on),
+        Wish::Mode(mode) => now.mode.replace(mode) == Some(mode),
+      };
+      if same || at.elapsed() > LATE {
+        self.wish = None;
+      }
+    }
+    self.links = now;
+  }
+
+  /// The panel about connections and power is open on a screen, or not.
+  pub fn show_links(&mut self, screen: usize, on: bool) {
+    if !on {
+      self.linked.take_if(|(at, _)| *at == screen);
+    } else if let Some((at, _)) = &mut self.linked {
+      *at = screen;
+    } else {
+      let linked = Linked::start(self.events.clone());
+      self.linked = linked.ok().map(|l| (screen, l));
+    }
+  }
+
+  pub fn turn(&mut self, radio: Radio, cx: &mut Context<Self>) {
+    let Some(on) = self.links.radio(radio) else {
+      return;
+    };
+    *on = !*on;
+    let on = *on;
+    self.wish = Some((Wish::Radio(radio, on), Instant::now()));
+    if let Some((_, linked)) = &self.linked {
+      linked.turn(radio, on);
+    }
+    cx.notify();
+  }
+
+  pub fn run_at(&mut self, mode: Mode, cx: &mut Context<Self>) {
+    self.links.mode = Some(mode);
+    self.wish = Some((Wish::Mode(mode), Instant::now()));
+    if let Some((_, linked)) = &self.linked {
+      linked.run_at(mode);
+    }
+    cx.notify();
+  }
+
   pub fn show_mixer(&mut self, screen: usize, on: bool) {
     if on {
       self.mixed = Some(screen);
@@ -906,6 +978,42 @@ impl State {
     })
   }
 
+  /// As if this played: `playing`, `paused`, `other`, or `none`.
+  fn demo_media(&mut self, what: &str, cx: &mut Context<Self>) {
+    let first = self.pins.first().map(|p| p.app.clone());
+    let source = first.or(self.seen.windows.first().map(|w| w.app.clone()));
+    let shade = |i: u32| {
+      if what == "other" {
+        [90, i as u8, 200, 255]
+      } else {
+        [200, 90, i as u8, 255]
+      }
+    };
+    let cover = Cover {
+      side: 72,
+      bgra: (0..72 * 72).flat_map(|i| shade((i % 72) * 3)).collect(),
+    };
+    let media = Media {
+      source: source.unwrap_or_default(),
+      title: if what == "other" {
+        "Second Song"
+      } else {
+        "A Song With a Rather Long Name"
+      }
+      .into(),
+      artist: "Somebody".into(),
+      playing: what != "paused",
+      can: Can {
+        previous: true,
+        toggle: true,
+        next: true,
+      },
+      cover: Some(Arc::new(cover)),
+    };
+    let media = (what != "none").then_some(media);
+    self.heard(Event::Media(media.into_iter().collect()), cx);
+  }
+
   /// For `TASKBAR_DEMO`, on the main screen: `apart`, `together`, `tuck`, `keep`, `stretch`, `all`, `own`; `click 2`, `menu 2`, `menu start`: the
   /// third app; `front 2`: as if it was in front; `key down`; `over`: the pointer is there; `out`;
   /// `name app:…`: the pointer rests on something; `pop`: the tray's popup; `grab app 1`, `grab tray 0`,
@@ -919,41 +1027,7 @@ impl State {
       "tuck" => self.choose(self.apart, When::Tuck, cx),
       "keep" => self.choose(self.apart, When::Keep, cx),
       "stretch" => self.choose(self.apart, When::Stretch, cx),
-      _ if step.starts_with("media ") => {
-        let first = self.pins.first().map(|p| p.app.clone());
-        let source = first.or(self.seen.windows.first().map(|w| w.app.clone()));
-        let what = &step[6..];
-        let shade = |i: u32| {
-          if what == "other" {
-            [90, i as u8, 200, 255]
-          } else {
-            [200, 90, i as u8, 255]
-          }
-        };
-        let cover = Cover {
-          side: 72,
-          bgra: (0..72 * 72).flat_map(|i| shade((i % 72) * 3)).collect(),
-        };
-        let media = Media {
-          source: source.unwrap_or_default(),
-          title: if what == "other" {
-            "Second Song"
-          } else {
-            "A Song With a Rather Long Name"
-          }
-          .into(),
-          artist: "Somebody".into(),
-          playing: what != "paused",
-          can: Can {
-            previous: true,
-            toggle: true,
-            next: true,
-          },
-          cover: Some(Arc::new(cover)),
-        };
-        let media = (what != "none").then_some(media);
-        self.heard(Event::Media(media.into_iter().collect()), cx);
-      }
+      _ if step.starts_with("media ") => self.demo_media(&step[6..], cx),
       // As if there were these two, and which one is in use.
       _ if step.starts_with("types ") => {
         let layout = |short: &str, name: &str| Layout {
@@ -967,6 +1041,20 @@ impl State {
         ];
         let at = step[6..].parse().unwrap_or_default();
         self.heard(Event::Layouts(Layouts { all, at }), cx);
+      }
+      _ if step.starts_with("one ") => {
+        self.together = Together::at(step[4..].parse().unwrap_or_default());
+        cx.notify();
+      }
+      // As if it ran on a battery, so full.
+      _ if step.starts_with("battery ") => {
+        self.now.battery = Some(sys::Battery {
+          percent: step[8..].parse().unwrap_or_default(),
+          plugged: false,
+          minutes: Some(130),
+          saves: false,
+        });
+        cx.notify();
       }
       // How loud, in percent. Only the sign changes, not the sound.
       _ if step.starts_with("sound ") => {

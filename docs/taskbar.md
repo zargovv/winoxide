@@ -90,7 +90,7 @@ like a drop and flows back, on springs.
 | Volume, network, battery, clock | their own interfaces | documented |
 | Programs' own volume | Windows' audio sessions | documented |
 | Choosing what plays the sound | Windows' own page, by its shortcut | no official way to do it ourselves |
-| Start, quick settings, notifications | Windows' own, opened by their shortcuts | where they appear: to try |
+| Start, all quick settings, notifications | Windows' own, opened by their shortcuts | where they appear: to try |
 | Pins | our own list | Windows' can't be read officially |
 | Progress and badges on buttons | - | **lost**: only Explorer is told |
 | Other apps' jump lists | - | **lost**; our own menu instead |
@@ -394,6 +394,35 @@ settings on older versions). Windows has no official way for programs to set it.
 that do, such as EarTrumpet and SoundSwitch, use an interface that isn't documented
 (`IPolicyConfig`) and has changed between versions.
 
+## The other panels
+
+The network, the battery and the clock open panels of their own, made like the sound's
+(`panel.rs`). **A click on the tray opens**, in the menu, says which of them are one: each its
+own, network with sound and battery as Windows has it, or all in one. They are columns side by
+side, so none has to scroll away. Where the screen is too narrow for that, each opens alone.
+
+- **Network** (`links.rs`): its name and whether there is internet, and tiles for what Windows'
+  quick settings have. Those that are lit are switches; the rest lead to Windows.
+- **Battery**: how full, how long it lasts if Windows can tell, and the power mode. Without a
+  battery, the power mode is beside the network.
+- **Clock** (`day.rs`): the day in words and its month, in the user's own language and with the
+  day the week begins with there. The wheel turns the months, and the month's name leads back.
+
+| What | How | Ours |
+| --- | --- | --- |
+| Wi-Fi, Bluetooth on and off | `Windows.Devices.Radios` | a switch; if Windows refuses, its page opens |
+| What is connected over Bluetooth | `Windows.Devices.Enumeration` | its name on the tile |
+| The network's name | `NetworkInformation` | yes. The list of Wi-Fi networks needs the location permission since 24H2, so it stays Windows' |
+| Power mode | `PowerSetUserConfiguredACPowerMode`, and `DC` on battery | a switch, hidden where Windows has none |
+| Airplane mode, night light, nearby sharing, accessibility | nothing official to switch them | a tile that opens its settings |
+| Cast, project, live captions | their shortcuts | a tile that presses it |
+| Everything else | Windows' quick settings | a line at the end (`Win+A`) |
+| Notifications | Windows' own, until ours are there | a line in the clock's panel (`Win+N`) |
+
+How it is built (`sys/win/links.rs`): a thread that is there only while such a panel is open
+looks every 2 seconds. What the user switched is shown at once and isn't taken back by an answer
+from before it.
+
 ## What moves
 
 - **An icon steps forward when its window gets the focus**, and the one that had it steps
@@ -407,9 +436,8 @@ that do, such as EarTrumpet and SoundSwitch, use an interface that isn't documen
 
 Wanted, in no fixed order. Nothing of it is built.
 
-- **Our own panels** for the clock, the network and the battery, notifications, and Start,
-  in place of asking Windows for its. Winoxide itself then lives in Start. With the second
-  panel comes the choice whether they open one by one or as one.
+- **Our own notifications and Start**, in place of asking Windows for its. Winoxide itself then
+  lives in Start.
 - **More widgets**, such as the weather.
 - **Our own windows in place of Windows' popups.** Explorer's Properties is the
   first (`sheet.rs`), and `look::question` asks. Next could be "Open with", the

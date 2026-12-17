@@ -8,13 +8,16 @@
 )]
 
 mod bar;
+mod day;
 mod drag;
 mod draw;
+mod links;
 mod media;
 mod mica;
 mod mixer;
 mod model;
 mod notice;
+mod panel;
 mod peek;
 mod plan;
 mod state;
@@ -26,6 +29,7 @@ use gpui::{AppContext as _, QuitMode};
 use plugin::{About, Control, Link, Plugin, Value};
 use settings::Settings;
 
+use panel::Together;
 use state::{State, When};
 
 pub use sys::{put_back, put_back_by};
@@ -40,6 +44,7 @@ const THEIRS: &str = "icons";
 const APPS: &str = "apps";
 const PEEK: &str = "resting";
 const WIDGETS: &str = "playing";
+const PANELS: &str = "panels";
 /// Windows' own bar, for a while.
 const LENT: &str = "lend";
 const LEND: &str = "Windows' taskbar for a moment";
@@ -102,6 +107,38 @@ const ICONS: lithe::assets::Files = &[
     include_bytes!("../../../assets/taskbar/offline.svg"),
   ),
   (
+    "bluetooth.svg",
+    include_bytes!("../../../assets/taskbar/bluetooth.svg"),
+  ),
+  (
+    "airplane.svg",
+    include_bytes!("../../../assets/taskbar/airplane.svg"),
+  ),
+  (
+    "night.svg",
+    include_bytes!("../../../assets/taskbar/night.svg"),
+  ),
+  (
+    "access.svg",
+    include_bytes!("../../../assets/taskbar/access.svg"),
+  ),
+  (
+    "nearby.svg",
+    include_bytes!("../../../assets/taskbar/nearby.svg"),
+  ),
+  (
+    "captions.svg",
+    include_bytes!("../../../assets/taskbar/captions.svg"),
+  ),
+  (
+    "cast.svg",
+    include_bytes!("../../../assets/taskbar/cast.svg"),
+  ),
+  (
+    "project.svg",
+    include_bytes!("../../../assets/taskbar/project.svg"),
+  ),
+  (
     "lock.svg",
     include_bytes!("../../../assets/taskbar/lock.svg"),
   ),
@@ -158,6 +195,8 @@ struct Choices {
   peek: bool,
   /// What plays is shown beside the apps.
   widgets: bool,
+  /// Which of the panels are one.
+  together: Together,
   /// The screens where the space is kept free though it is tucked elsewhere.
   kept_free: Vec<String>,
 }
@@ -175,6 +214,13 @@ fn choices() -> Choices {
     all: SETTINGS.get(APPS).is_some_and(|v| v == "all"),
     peek: SETTINGS.get(PEEK).is_some_and(|v| v == "windows"),
     widgets: SETTINGS.get(WIDGETS).is_none_or(|v| v != "off"),
+    together: {
+      let kept = SETTINGS.get(PANELS);
+      let mut all = Together::ALL.into_iter();
+      all
+        .find(|t| Some(t.id()) == kept.as_deref())
+        .unwrap_or_default()
+    },
     kept_free: SETTINGS
       .get(KEPT_FREE)
       .map(|all| all.split(';').map(Into::into).collect())
@@ -195,6 +241,7 @@ impl Plugin for Bar {
       all,
       peek,
       widgets,
+      together,
       ..
     } = choices();
     let rests = ["Its name", "Its windows, live"];
@@ -206,6 +253,12 @@ impl Plugin for Bar {
       Control::choice(APPS, "Each screen shows apps", &whose, usize::from(all)).apart(),
       Control::choice(PEEK, "Resting on an app shows", &rests, usize::from(peek)),
       Control::switch(WIDGETS, "Show what is playing", widgets),
+      Control::choice(
+        PANELS,
+        "A click on the tray opens",
+        &Together::ALL.map(Together::label),
+        together as usize,
+      ),
       Control::choice(TRAY, "Tray and date", &tray, usize::from(apart)),
       Control::choice(
         WHEN,
@@ -222,6 +275,7 @@ impl Plugin for Bar {
       (APPS, Value::At(at)) => SETTINGS.put(APPS, if at == 1 { "all" } else { "own" }),
       (PEEK, Value::At(at)) => SETTINGS.put(PEEK, if at == 1 { "windows" } else { "name" }),
       (WIDGETS, Value::On(on)) => SETTINGS.put(WIDGETS, if on { "on" } else { "off" }),
+      (PANELS, Value::At(at)) => SETTINGS.put(PANELS, Together::at(at).id()),
       (TRAY, Value::At(at)) => SETTINGS.put(TRAY, if at == 1 { "apart" } else { "together" }),
       (WHEN, Value::At(at)) => SETTINGS.put(WHEN, When::at(at).id()),
       (THEIRS, Value::At(at)) => SETTINGS.put(THEIRS, if at == 1 { "windows" } else { "here" }),
@@ -279,6 +333,7 @@ fn live(link: Link, cx: &mut gpui::App) {
           (LENT, _) => s.lend(),
           (PEEK, Value::At(at)) => s.show_windows(at == 1, cx),
           (WIDGETS, Value::On(on)) => s.show_widgets(on, cx),
+          (PANELS, Value::At(at)) => s.together = Together::at(at),
           (TRAY, Value::At(at)) => s.choose(at == 1, s.when, cx),
           (WHEN, Value::At(at)) => s.choose(s.apart, When::at(at), cx),
           (THEIRS, Value::At(at)) => s.take_icons(at == 0, cx),

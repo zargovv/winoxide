@@ -71,6 +71,10 @@ shown in the left corner with its controls, and above its app's icon; more apps 
 fit scroll. With more than one keyboard layout, the one in use is shown (ENG); a
 click has the others.
 
+The network, the sound, the battery and the clock each open a panel: what is connected, with
+switches for Wi-Fi and Bluetooth, how loud each program is, the power mode, and a calendar. They
+can also be one panel (Taskbar, "A click on the tray opens").
+
 **Cursor** keeps the cursor on the screen it is on: `Ctrl+Alt+Home`, and again to
 let it go. It has a button at the edge of the menu, beside the Task Manager's. While the cursor is kept, Start has a
 small lock on it.
