@@ -16,15 +16,15 @@ use plugin::{Home, PartOfScreen, Sign};
 
 use crate::Choices;
 use crate::bar::View;
-use crate::media::{Can, Cover, Media, Stage, belongs};
+use crate::media::{Ask, Can, Cover, Media, Stage, belongs, ordered};
 use crate::mica::material;
 use crate::model::{Entry, Order, Pin, Seen, Win, arrange, entries, read_pins, write_pins};
 use crate::notice::{Notice, Places, Press};
 use crate::panel::Together;
 use crate::plan::{HEIGHT, MARGIN};
 use crate::sys::{
-  self, Aside, Event, Layout, Layouts, Linked, Links, Mixer, Mode, Net, Network, Now, Player,
-  Radio, SYSTEM, Sound, Tray, Voice, Volume,
+  self, Aside, Event, Layout, Layouts, Linked, Links, Listener, Mixer, Mode, Net, Network, Notes,
+  Now, Player, Radio, SYSTEM, Sound, Tray, Voice, Volume,
 };
 
 const PINS: &str = "taskbar-pins.txt";
@@ -131,6 +131,8 @@ pub struct Known {
 pub struct Playing {
   pub media: Media,
   pub picture: Option<Arc<RenderImage>>,
+  /// Whose it is, if there is more than one.
+  pub app: Option<String>,
 }
 
 /// The material of one screen, for dark and for light.
@@ -181,6 +183,8 @@ pub struct State {
   pub player: Option<Player>,
   pub media: Vec<Media>,
   covers: HashMap<String, (Arc<Cover>, Arc<RenderImage>)>,
+  /// Their places, by the names their programs have.
+  sources: Vec<String>,
   stage: Stage,
   leaving: Task<()>,
   /// The widgets are to be there.
@@ -203,6 +207,15 @@ pub struct State {
   wish: Option<(Wish, Instant)>,
   /// Which of the panels are one.
   pub together: Together,
+  pub notes: Notes,
+  listener: Option<Listener>,
+  /// The screen whose bar shows them, and when the latest that was seen came.
+  noting: Option<usize>,
+  pub noted: i64,
+  /// Those just taken away.
+  gone: Option<(Vec<u32>, Instant)>,
+  /// They are made up, for a picture.
+  faked: bool,
   /// What the keyboard types.
   pub layouts: Layouts,
   /// What other plugins have going on.
@@ -265,6 +278,12 @@ impl State {
       eprintln!("taskbar: not told what plays: {e}");
       None
     });
+    let hears = !check || std::env::var("TASKBAR_NOTES").is_ok();
+    let listener = hears.then(|| Listener::start(events.clone()));
+    let listener = listener.transpose().unwrap_or_else(|e| {
+      eprintln!("taskbar: no notifications: {e}");
+      None
+    });
     let (asked, learning) = Self::learning(cx);
     let mut state = Self {
       home,
@@ -280,6 +299,7 @@ impl State {
       player,
       media: Vec::new(),
       covers: HashMap::new(),
+      sources: Vec::new(),
       stage: Stage::default(),
       leaving: Task::ready(()),
       widgets,
@@ -301,6 +321,15 @@ impl State {
       linked: None,
       wish: None,
       together,
+      notes: Notes::default(),
+      listener,
+      noting: None,
+      // Older ones are there, but aren't news.
+      noted: SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |n| n.as_secs() as i64),
+      gone: None,
+      faked: false,
       layouts: Layouts::default(),
       signs: Vec::new(),
       apart,
@@ -597,6 +626,7 @@ impl State {
       Event::Volume(volume) => self.volume = volume,
       Event::Mixer(mixer) => self.mix(mixer),
       Event::Links(links) => self.link(links),
+      Event::Notes(notes) => self.hear_notes(notes),
       Event::Layouts(layouts) => self.layouts = layouts,
       Event::Lent(lent) => self.lent = lent,
       Event::Media(media) => self.heard_media(media, cx),
@@ -655,6 +685,7 @@ impl State {
   }
 
   fn heard_media(&mut self, now: Vec<Media>, cx: &mut Context<Self>) {
+    let now = ordered(now, &mut self.sources);
     let mut old = std::mem::take(&mut self.covers);
     for m in &now {
       let Some(cover) = &m.cover else { continue };
@@ -683,18 +714,8 @@ impl State {
       })
       .detach();
     }
-    if self.stage.note(&now) {
-      self.leaving = cx.spawn(async move |this, cx| {
-        cx.background_executor().timer(PAUSED).await;
-        this
-          .update(cx, |s, cx| {
-            s.stage.leave();
-            cx.notify();
-          })
-          .ok();
-      });
-    }
     self.media = now;
+    self.note_stage(cx);
   }
 
   fn with_cover(&self, media: &Media) -> Playing {
@@ -704,6 +725,9 @@ impl State {
       picture: cover
         .map(|(_, p)| p.clone())
         .filter(|_| media.cover.is_some()),
+      app: (self.media.len() > 1)
+        .then(|| self.app_called(&media.source))
+        .flatten(),
     }
   }
 
@@ -787,10 +811,50 @@ impl State {
     }
   }
 
-  /// What plays, whether or not the widget shows it.
+  /// All there is, whether or not the widget shows it.
   #[must_use]
-  pub fn staged(&self) -> Option<Playing> {
-    Some(self.with_cover(self.stage.of(&self.media)?))
+  pub fn sources(&self) -> Vec<Playing> {
+    self.media.iter().map(|m| self.with_cover(m)).collect()
+  }
+
+  /// The widget shows the one so many further on.
+  pub fn turn_media(&mut self, by: i32, cx: &mut Context<Self>) {
+    self.stage.turn(by, &self.media);
+    self.note_stage(cx);
+    cx.notify();
+  }
+
+  pub fn ask_player(&mut self, source: &str, what: Ask) {
+    self.stage.hold(source);
+    if let Some(player) = &self.player {
+      player.ask(source, what);
+    }
+  }
+
+  fn note_stage(&mut self, cx: &mut Context<Self>) {
+    if !self.stage.note(&self.media) {
+      return;
+    }
+    self.leaving = cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(PAUSED).await;
+      this
+        .update(cx, |s, cx| {
+          s.stage.leave();
+          // Something else may play.
+          s.stage.note(&s.media);
+          cx.notify();
+        })
+        .ok();
+    });
+  }
+
+  /// The app a name belongs to that a program has for itself.
+  fn app_called(&self, source: &str) -> Option<String> {
+    let windows = self.seen.windows.iter().map(|w| (&w.app, &w.program));
+    let pins = self.pins.iter().map(|p| (&p.app, &p.program));
+    let mut all = windows.chain(pins);
+    let (app, _) = all.find(|(app, program)| belongs(source, app, program))?;
+    Some(app.clone())
   }
 
   /// What the widget shows.
@@ -808,24 +872,84 @@ impl State {
     Some(self.with_cover(of))
   }
 
-  /// Brings the app forward whose track the widget shows, or opens it: some
-  /// play on without a window.
-  pub fn bring_playing(&mut self, cx: &mut Context<Self>) {
-    let Some(media) = self.stage.of(&self.media) else {
-      return;
-    };
-    let of = |app: &str, program: &str| belongs(&media.source, app, program);
+  /// Brings the app forward that is called so, or opens it: some play on, or
+  /// have something to say, without a window.
+  pub fn bring(&mut self, source: &str, cx: &mut Context<Self>) {
     let windows = &self.seen.windows;
-    if let Some(w) = windows.iter().find(|w| of(&w.app, &w.program)) {
+    let mut windows = windows.iter();
+    if let Some(w) = windows.find(|w| belongs(source, &w.app, &w.program)) {
       let id = w.id;
       return cx
         .background_spawn(async move { sys::forward(id) })
         .detach();
     }
-    let pin = self.pins.iter().find(|p| of(&p.app, &p.program));
-    if let Some(app) = pin.map(|p| p.app.clone()) {
+    let app = self.app_called(source).unwrap_or_else(|| source.into());
+    if !app.is_empty() {
       self.launch(&app, cx);
     }
+  }
+
+  fn hear_notes(&mut self, mut now: Notes) {
+    if self.faked {
+      return;
+    }
+    // What was just taken away may still be told of.
+    if let Some((gone, at)) = &self.gone {
+      if at.elapsed() > LATE || !now.all.iter().any(|n| gone.contains(&n.id)) {
+        self.gone = None;
+      } else {
+        now.all.retain(|n| !gone.contains(&n.id));
+      }
+    }
+    self.set_notes(now);
+  }
+
+  fn set_notes(&mut self, now: Notes) {
+    for note in &now.all {
+      if !note.app.is_empty() && !self.known.contains_key(&note.app) {
+        self.known.insert(note.app.clone(), Known::default());
+        let asked = (note.app.clone(), String::new(), self.sides.clone());
+        let _ = self.asked.try_send(asked);
+      }
+    }
+    self.notes = now;
+  }
+
+  /// How many came since they were last looked at.
+  #[must_use]
+  pub fn news(&self) -> usize {
+    let new = self.notes.all.iter().filter(|n| n.at > self.noted);
+    new.count()
+  }
+
+  /// The panel with the notifications is open on a screen, or not.
+  pub fn show_notes(&mut self, screen: usize, on: bool) {
+    let was = self.noting;
+    if on {
+      self.noting = Some(screen);
+    } else if was == Some(screen) {
+      self.noting = None;
+      // Those that were there have been seen.
+      let latest = self.notes.all.iter().map(|n| n.at).max();
+      self.noted = latest.unwrap_or_default().max(self.noted);
+    }
+    if was.is_some() != self.noting.is_some()
+      && let Some(listener) = &self.listener
+    {
+      listener.open(self.noting.is_some());
+    }
+  }
+
+  /// Takes notifications away, here and in Windows.
+  pub fn take_away(&mut self, ids: Vec<u32>, cx: &mut Context<Self>) {
+    self.notes.all.retain(|n| !ids.contains(&n.id));
+    let before = self.gone.take().map(|(all, _)| all).unwrap_or_default();
+    let all = before.into_iter().chain(ids.iter().copied()).collect();
+    self.gone = Some((all, Instant::now()));
+    if let Some(listener) = self.listener.as_ref().filter(|_| !self.faked) {
+      listener.remove(ids);
+    }
+    cx.notify();
   }
 
   pub fn show_windows(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -978,6 +1102,45 @@ impl State {
     })
   }
 
+  /// As if there were so many notifications, some of them new.
+  fn demo_notes(&mut self, many: u32, cx: &mut Context<Self>) {
+    self.faked = true;
+    let now = self.noted;
+    let apps = [
+      (
+        "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+        "Calculator",
+      ),
+      ("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Notepad"),
+      ("", "Somebody's Program"),
+    ];
+    let note = |i: u32| {
+      let (app, name) = apps[(i as usize * 2 / 3) % apps.len()];
+      sys::Note {
+        id: i,
+        app: app.into(),
+        name: name.into(),
+        title: format!("Message number {}", i + 1),
+        body: if i % 2 == 0 {
+          "A few words about what happened, long enough to take a second line."
+        } else {
+          ""
+        }
+        .into(),
+        at: now + 60 - i64::from(i) * 900,
+        date: self.now.today,
+        time: "9:41 AM".into(),
+        short: "12/16/2026".into(),
+      }
+    };
+    let all = (0..many).map(note).collect();
+    self.set_notes(Notes {
+      allowed: Some(true),
+      all,
+    });
+    cx.notify();
+  }
+
   /// As if this played: `playing`, `paused`, `other`, or `none`.
   fn demo_media(&mut self, what: &str, cx: &mut Context<Self>) {
     let first = self.pins.first().map(|p| p.app.clone());
@@ -1010,8 +1173,26 @@ impl State {
       },
       cover: Some(Arc::new(cover)),
     };
-    let media = (what != "none").then_some(media);
-    self.heard(Event::Media(media.into_iter().collect()), cx);
+    let mut all: Vec<Media> = (what != "none").then_some(media).into_iter().collect();
+    // So many of them, by the names of apps that are there.
+    if let (Ok(many), Some(first)) = (what.parse::<usize>(), all.first().cloned()) {
+      let names = ["Notepad.exe", "Calculator.exe", "charmap.exe", "x", "y"];
+      let titles = [
+        "A Video About Something",
+        "Third Song",
+        "Talk",
+        "Radio",
+        "Film",
+      ];
+      all.extend((1..many).map(|i| Media {
+        source: names[(i - 1) % names.len()].into(),
+        title: titles[(i - 1) % titles.len()].into(),
+        artist: "A Channel".into(),
+        playing: i % 2 == 1,
+        ..first.clone()
+      }));
+    }
+    self.heard(Event::Media(all), cx);
   }
 
   /// For `TASKBAR_DEMO`, on the main screen: `apart`, `together`, `tuck`, `keep`, `stretch`, `all`, `own`; `click 2`, `menu 2`, `menu start`: the
@@ -1027,6 +1208,17 @@ impl State {
       "tuck" => self.choose(self.apart, When::Tuck, cx),
       "keep" => self.choose(self.apart, When::Keep, cx),
       "stretch" => self.choose(self.apart, When::Stretch, cx),
+      // How many there really are, but not what they say.
+      "count" => eprintln!("notes: {}, new {}", self.notes.all.len(), self.news()),
+      // Takes those away that a test sent, by their title.
+      _ if step.starts_with("dismiss ") => {
+        let all = self.notes.all.iter().filter(|n| n.title == step[8..]);
+        let all = all.map(|n| n.id).collect();
+        self.take_away(all, cx);
+      }
+      _ if step.starts_with("notes ") => {
+        self.demo_notes(step[6..].parse().unwrap_or_default(), cx);
+      }
       _ if step.starts_with("media ") => self.demo_media(&step[6..], cx),
       // As if there were these two, and which one is in use.
       _ if step.starts_with("types ") => {
@@ -1125,8 +1317,9 @@ fn look_up(app: &str, program: &str, sides: &[u32]) -> (Vec<icons::Icon>, String
     let icons = sides.iter().filter_map(|side| icons::ours_at(*icon, *side));
     return (icons.collect(), (*name).into());
   }
-  // Only apps from the Store have such an id; their programs say nothing.
-  if app.contains('!') {
+  // Apps from the Store have such an id; their programs say nothing. Of those
+  // that only notify, the program isn't known.
+  if app.contains('!') || program.is_empty() {
     let found = sides.iter().filter_map(|side| icons::of_app(app, *side));
     let (icons, names): (Vec<_>, Vec<_>) = found.unzip();
     if let Some(name) = names.into_iter().next() {

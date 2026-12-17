@@ -28,7 +28,7 @@ use crate::plan::{
 };
 use crate::state::{ICON, When};
 use crate::sys::{self, Battery, Layout, Net, Panel, Volume};
-use crate::widgets::PLAYS;
+use crate::widgets::{MEDIA, PLAYS};
 
 /// How the bar settles on the edge. It is the widest thing on the screen, so
 /// it is slow, and it comes to a stop at the sides without swinging past them.
@@ -554,7 +554,12 @@ impl View {
           .flex_col()
           .items_end()
           .line_height(px(15.))
-          .child(now.time.clone())
+          .child(
+            div()
+              .relative()
+              .child(self.news(t, cx))
+              .child(now.time.clone()),
+          )
           .child(div().text_color(t.dim).child(now.date.clone()))
           .into_any_element(),
       };
@@ -918,7 +923,20 @@ impl View {
         v if v.muted => "Muted".into(),
         v => format!("Volume {:.0}%", v.level * 100.0),
       },
-      "clock" => s.now.day.clone(),
+      "clock" => match s.news() {
+        0 => s.now.day.clone(),
+        1 => format!("{}  ·  1 new notification", s.now.day),
+        n => format!("{}  ·  {n} new notifications", s.now.day),
+      },
+      MEDIA => {
+        let shown = s.playing()?.media.source;
+        let others: Vec<_> = s.media.iter().filter(|m| m.source != shown).collect();
+        match others.as_slice() {
+          [] => return None,
+          [one] => format!("Also: {}", cut(&one.line())),
+          more => format!("{} more", more.len()),
+        }
+      }
       PLAYS => s.playing()?.media.line(),
       _ => return None,
     };

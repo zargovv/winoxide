@@ -378,7 +378,8 @@ A click on the volume opens our own panel above it (`mixer.rs`); the wheel and t
 middle click on the sign do what they did.
 
 - **The volume of all**, with the same wheel and middle click, and what plays it.
-- **What plays**, with its buttons, also if the widget is switched off.
+- **What plays**, all of it, one under the other, also if the widget is switched off. A click on
+  one brings its app forward. More than three scroll.
 - **Each program** that plays sound or could at once: the same ones Windows' mixer has.
   They are in a fixed order, so nothing moves under the pointer, with Windows' own sounds
   last. A click on a picture silences that program. What plays with several sessions is
@@ -405,7 +406,7 @@ side, so none has to scroll away. Where the screen is too narrow for that, each 
   quick settings have. Those that are lit are switches; the rest lead to Windows.
 - **Battery**: how full, how long it lasts if Windows can tell, and the power mode. Without a
   battery, the power mode is beside the network.
-- **Clock** (`day.rs`): the day in words and its month, in the user's own language and with the
+- **Clock** (`notes.rs`, `day.rs`): the notifications, and the day in words and its month, in the user's own language and with the
   day the week begins with there. The wheel turns the months, and the month's name leads back.
 
 | What | How | Ours |
@@ -417,11 +418,41 @@ side, so none has to scroll away. Where the screen is too narrow for that, each 
 | Airplane mode, night light, nearby sharing, accessibility | nothing official to switch them | a tile that opens its settings |
 | Cast, project, live captions | their shortcuts | a tile that presses it |
 | Everything else | Windows' quick settings | a line at the end (`Win+A`) |
-| Notifications | Windows' own, until ours are there | a line in the clock's panel (`Win+N`) |
 
 How it is built (`sys/win/links.rs`): a thread that is there only while such a panel is open
 looks every 2 seconds. What the user switched is shown at once and isn't taken back by an answer
 from before it.
+
+## Several things that play
+
+With more than one source, the widget has a small pager at its right: a dot for each, a long one
+for the one shown, fainter for what is paused. Each cover has its app's icon on it.
+
+- **The wheel** over the widget goes to the next one, and the widget stays with it until it has
+  been paused for a while. So it does with what is paused from the bar, to go on from there.
+- **Resting on the dots** says what else there is.
+- **A click on the dots** opens a panel with all of them, each with its own buttons.
+
+A browser tells Windows of one thing at a time, so two tabs of the same one are one source.
+
+## Notifications
+
+Beside the calendar, app by app: the latest of each, and the rest on demand. They are those
+Windows keeps, read with `UserNotificationListener`: what is taken away here is gone there.
+Windows still shows them as they come; nothing is switched off, and nothing is stored by us.
+
+- **New ones** put a dot by the time, and one on each until the panel was closed.
+- **A click** opens the app, and takes the notification away. Windows tells no other program what
+  else a click would do, so buttons and replies are in Windows' own list, one line away (`Win+N`).
+- **A cross** takes away an app's, and **Clear all** all of them.
+- If Windows doesn't let apps read them (Settings, Privacy), the panel says so and leads there.
+
+How it is built (`sys/win/notes.rs`): Windows tells only packaged apps when one comes
+(`NotificationChanged` fails with "Element not found"), and a look takes it 0.8 s, so asking all
+the time is no way. The folder it keeps them in is the doorbell: when something in it changes,
+Windows is asked; no file there is opened. Our own look rings as well, which is waited out. Without
+a ring it is asked every 3 minutes, and every 3 seconds while the panel is open. If the folder
+moves one day, only the dot comes later.
 
 ## What moves
 
@@ -436,8 +467,7 @@ from before it.
 
 Wanted, in no fixed order. Nothing of it is built.
 
-- **Our own notifications and Start**, in place of asking Windows for its. Winoxide itself then
-  lives in Start.
+- **Our own Start**, in place of asking Windows for its. Winoxide itself then lives in it.
 - **More widgets**, such as the weather.
 - **Our own windows in place of Windows' popups.** Explorer's Properties is the
   first (`sheet.rs`), and `look::question` asks. Next could be "Open with", the

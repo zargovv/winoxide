@@ -8,19 +8,31 @@ use gpui::{
   StatefulInteractiveElement as _, Styled as _, div, img, px,
 };
 use lithe::widgets::icon;
-use lithe::{Key, SpringCfg, hp, interactive, interactive_in, layer, press_scale, swap_style};
+use lithe::{
+  Key, SpringCfg, hp, interactive, interactive_in, layer, press_scale, scroll_area, swap_style,
+};
 use look::Theme;
 
 use crate::bar::View;
 use crate::draw::{NAME, SMALL, on};
 use crate::media::Ask;
+use crate::panel::{INNER, Row, row};
 use crate::plan::BUTTON;
-use crate::state::Playing;
+use crate::state::{ICON, Playing};
 
 /// How tall it is, its cover, and one of its buttons.
 pub const STRIP: f32 = BUTTON;
 const COVER: f32 = 32.0;
+/// The widget's.
+pub const PLACE: &str = "plays";
+/// More than these scroll: the half one says so.
+const MOST: f32 = 3.5;
 const PRESS: f32 = 28.0;
+
+/// How tall so many are together, as far as they are seen.
+pub fn strips_tall(all: usize) -> f32 {
+  (all as f32).min(MOST) * STRIP
+}
 
 /// The tracks that are drawn somewhere: the last one, and those on their way
 /// out.
@@ -50,11 +62,18 @@ impl View {
     let layers = self.m.swap(key.join(".track"), id);
     tracks.retain(|(i, _)| layers.iter().any(|l| l.id == *i));
     let reduced = self.m.reduced();
+    if place == PLACE && layers.len() == 1 {
+      self.spun = 0.0;
+    }
+    // Turned by the wheel, they go by like pages.
+    let way = self.spun * 14.0 * on(place == PLACE && !reduced);
     let drawn = layers.into_iter().filter_map(|l| {
       let (_, playing) = tracks.iter().find(|(i, _)| *i == l.id)?;
       let style = swap_style(l, reduced);
-      let el = div().absolute().inset_0().child(track(playing, t));
+      let el = div().absolute().inset_0().child(self.track(playing, t, cx));
+      let off = way * (1.0 - l.presence) * if l.current { 1.0 } else { -1.0 };
       let el = layer(el).opacity(style.opacity).blur(style.blur * 0.4);
+      let el = el.offset(0.0, off);
       Some(el.into_any_element())
     });
     let drawn: Vec<_> = drawn.collect();
@@ -107,9 +126,7 @@ impl View {
         .child(layer(face).scale(press_scale(press, 0.12)))
         .on_click(cx.listener(move |v, _, _, cx| {
           cx.stop_propagation();
-          if let Some(player) = &v.state.read(cx).player {
-            player.ask(&source, ask);
-          }
+          v.state.update(cx, |s, _| s.ask_player(&source, ask));
         }));
       buttons.push(match around {
         Some(around) => interactive_in(around, &key, button, cx),
@@ -135,39 +152,100 @@ impl View {
       .child(div().flex_none().flex().children(buttons));
     Some(el.into_any_element())
   }
-}
 
-/// The cover and the words of one track.
-fn track(playing: &Playing, t: &Theme) -> gpui::Div {
-  let cover = playing.picture.clone().map_or_else(
-    || {
-      let none = div().size(px(COVER)).rounded(px(6.)).bg(t.row).flex();
-      let none = none.items_center().justify_center();
-      none.child(icon("music", 18.0, t.dim)).into_any_element()
-    },
-    |p| {
-      img(p)
-        .size(px(COVER))
-        .rounded(px(6.))
+  /// All there is, one under the other, and how tall that is. More than fit
+  /// scroll. A click on one brings its app forward.
+  pub(crate) fn strips(
+    &mut self,
+    place: &str,
+    t: &Theme,
+    cx: &mut Context<Self>,
+  ) -> Option<(f32, AnyElement)> {
+    let all = self.state.read(cx).sources();
+    let high = strips_tall(all.len());
+    let mut rows = Vec::new();
+    for one in all {
+      let source = one.media.source.clone();
+      let key = format!("{place}:{source}");
+      let Some(strip) = self.strip(&key, Some(&key), Some(one), INNER, t, cx) else {
+        continue;
+      };
+      let (hover, press) = hp(self, &key);
+      let row = div()
+        .id(SharedString::from(key.clone()))
         .flex_none()
-        .into_any_element()
-    },
-  );
-  let media = &playing.media;
-  let line = |words: &str| div().truncate().child(words.to_string());
-  let mut words = div()
-    .flex_1()
-    .min_w_0()
-    .line_height(px(15.))
-    .child(line(&media.title).text_size(px(NAME)).text_color(t.text));
-  if !media.artist.is_empty() {
-    words = words.child(line(&media.artist).text_size(px(SMALL)).text_color(t.dim));
+        .w(px(INNER))
+        .h(px(STRIP))
+        .rounded(px(9.))
+        .bg(t.row.opacity((hover * 0.6 + press * 0.2).clamp(0.0, 1.0)))
+        .child(strip)
+        .on_click(cx.listener(move |v, _, _, cx| {
+          v.set_panel(None, cx);
+          v.state.update(cx, |s, cx| s.bring(&source, cx));
+        }));
+      rows.push(interactive(&key, row, cx));
+    }
+    if rows.is_empty() {
+      return None;
+    }
+    let rows = div().w(px(INNER)).flex().flex_col().children(rows);
+    let (handle, rails, style) = (self.strips.clone(), self.rails.clone(), t.bars());
+    let place = format!("{place}.all");
+    let rows = scroll_area(self, &place, &handle, &rails, &style, cx, rows);
+    let rows = div().w(px(INNER)).h(px(high)).child(rows);
+    Some((high, rows.into_any_element()))
   }
-  div()
-    .size_full()
-    .flex()
-    .items_center()
-    .gap(px(8.))
-    .child(div().flex_none().child(cover))
-    .child(words)
+
+  /// The panel above the widget.
+  pub(crate) fn media_rows(&mut self, t: &Theme, cx: &mut Context<Self>) -> Vec<Row> {
+    if let Some((high, all)) = self.strips("media", t, cx) {
+      return vec![row("media", high, all)];
+    }
+    let none = div().h(px(STRIP)).flex().items_center().justify_center();
+    let none = none.text_color(t.dim).child("Nothing plays");
+    vec![row("media", STRIP, none.into_any_element())]
+  }
+
+  /// The cover and the words of one track.
+  fn track(&self, playing: &Playing, t: &Theme, cx: &Context<Self>) -> gpui::Div {
+    let cover = playing.picture.clone().map_or_else(
+      || {
+        let none = div().size(px(COVER)).rounded(px(6.)).bg(t.row).flex();
+        let none = none.items_center().justify_center();
+        none.child(icon("music", 18.0, t.dim)).into_any_element()
+      },
+      |p| {
+        img(p)
+          .size(px(COVER))
+          .rounded(px(6.))
+          .flex_none()
+          .into_any_element()
+      },
+    );
+    // With several, it says whose this is.
+    let known = playing.app.as_ref();
+    let known = known.and_then(|app| self.state.read(cx).known.get(app));
+    let badge = known.and_then(|k| k.icon.at(ICON, self.monitor.scale));
+    let badge = badge.map(|p| {
+      let at = div().absolute().right(px(-4.)).bottom(px(-3.));
+      at.child(img(p).size(px(16.)))
+    });
+    let media = &playing.media;
+    let line = |words: &str| div().truncate().child(words.to_string());
+    let mut words = div()
+      .flex_1()
+      .min_w_0()
+      .line_height(px(15.))
+      .child(line(&media.title).text_size(px(NAME)).text_color(t.text));
+    if !media.artist.is_empty() {
+      words = words.child(line(&media.artist).text_size(px(SMALL)).text_color(t.dim));
+    }
+    div()
+      .size_full()
+      .flex()
+      .items_center()
+      .gap(px(8.))
+      .child(div().relative().flex_none().child(cover).children(badge))
+      .child(words)
+  }
 }

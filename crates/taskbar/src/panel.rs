@@ -13,6 +13,7 @@ use look::{MenuHost as _, Theme};
 use crate::bar::{GAP, View};
 use crate::draw::{NAME, on, placed};
 use crate::plan::{MARGIN, Plan, whole};
+use crate::widgets::MEDIA;
 
 pub const WIDE: f32 = 324.0;
 pub const INSET: f32 = 8.0;
@@ -22,9 +23,13 @@ pub const LINE: f32 = 34.0;
 pub const RULE: f32 = 11.0;
 
 /// The buttons of the bar that open one.
-pub const BUTTONS: [&str; 4] = ["net", "sound", "battery", "clock"];
+pub const BUTTONS: [&str; 5] = [MEDIA, "net", "sound", "battery", "clock"];
 /// Every row there is, by its key.
-const ROWS: [&str; 16] = [
+const ROWS: [&str; 20] = [
+  "media",
+  "notes",
+  "list",
+  "notes.end",
   "all",
   "device",
   "track",
@@ -81,8 +86,9 @@ impl Together {
   /// What a button opens, from the left.
   fn columns(self, button: &str) -> &'static [Column] {
     match (self, button) {
-      (Self::All, _) => &[Column::Links, Column::Sound, Column::Day],
-      (_, "clock") => &[Column::Day],
+      (_, MEDIA) => &[Column::Media],
+      (Self::All, _) => &[Column::Links, Column::Sound, Column::Notes, Column::Day],
+      (_, "clock") => &[Column::Notes, Column::Day],
       (Self::Quick, _) => &[Column::Links, Column::Sound],
       (Self::Each, "sound") => &[Column::Sound],
       (Self::Each, "battery") => &[Column::Power],
@@ -96,6 +102,8 @@ pub enum Column {
   Links,
   Power,
   Sound,
+  Media,
+  Notes,
   Day,
 }
 
@@ -148,10 +156,16 @@ impl View {
     if columns.contains(&Column::Day) {
       self.month = 0;
     }
+    let notes = columns.contains(&Column::Notes);
+    if notes {
+      self.opened.clear();
+      self.noted.set_offset(gpui::Point::default());
+    }
     let screen = self.monitor.index;
     self.state.update(cx, |s, _| {
       s.show_mixer(screen, sound);
       s.show_links(screen, links);
+      s.show_notes(screen, notes);
     });
     cx.notify();
   }
@@ -234,6 +248,8 @@ impl View {
         Column::Links => self.links_rows(powered, t, cx),
         Column::Power => self.power_rows(t, cx),
         Column::Sound => self.sound_rows(t, cx),
+        Column::Media => self.media_rows(t, cx),
+        Column::Notes => self.note_rows(t, cx),
         Column::Day => self.day_rows(t, cx),
       });
     }

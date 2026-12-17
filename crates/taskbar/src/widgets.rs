@@ -4,14 +4,16 @@
 
 use gpui::{
   AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-  StatefulInteractiveElement as _, Styled as _, div, px,
+  ScrollEvent, StatefulInteractiveElement as _, Styled as _, div, px,
 };
-use lithe::{SpringCfg, hp, interactive};
+use lithe::{SpringCfg, hp, interactive, interactive_in, layer, mix, press_scale};
 use look::Theme;
 
 use crate::bar::View;
+use crate::draw::on;
 use crate::plan::BUTTON;
 use crate::state::State;
+use crate::strip::PLACE;
 
 pub struct Widget {
   /// What it goes by, and its button.
@@ -29,11 +31,22 @@ const ALL: &[Widget] = &[Widget {
   draw: plays,
 }];
 pub const PLAYS: &str = "widget:plays";
+/// What opens all that plays.
+pub const MEDIA: &str = "media";
+/// How wide that is, how many it shows at most, and how far the wheel goes
+/// for the next.
+const DOTS: f32 = 18.0;
+const MOST: usize = 4;
+const NOTCH: f32 = 60.0;
 
 /// What plays. A click brings its app forward.
 fn plays(v: &mut View, wide: f32, t: &Theme, cx: &mut Context<View>) -> Option<AnyElement> {
   let now = v.state.read(cx).playing();
-  let strip = v.strip("plays", Some(PLAYS), now, wide, t, cx)?;
+  let all = v.state.read(cx).media.len();
+  let many = on(all > 1);
+  let many = v.m.px("widget:many", many * DOTS, SpringCfg::DEFAULT);
+  let strip = v.strip(PLACE, Some(PLAYS), now, wide - many, t, cx)?;
+  let dots = (many > 1.0).then(|| v.dots(many / DOTS, t, cx));
   let (hover, press) = hp(v, PLAYS);
   let el = div()
     .id(PLAYS)
@@ -43,12 +56,72 @@ fn plays(v: &mut View, wide: f32, t: &Theme, cx: &mut Context<View>) -> Option<A
     .rounded(px(9.))
     .bg(t.row.opacity((hover * 0.6 + press * 0.2).clamp(0.0, 1.0)))
     .child(v.anchors.track(PLAYS.to_string()))
+    .child(v.anchors.track(MEDIA.to_string()))
     .child(strip)
-    .on_click(cx.listener(|v, _, _, cx| v.state.update(cx, State::bring_playing)));
+    .children(dots)
+    .on_scroll(cx.listener(|v, e: &ScrollEvent, _, cx| {
+      v.wheel += f32::from(e.delta.pixel_delta(px(20.)).y);
+      let by = (v.wheel / NOTCH) as i32;
+      if by != 0 {
+        v.wheel -= by as f32 * NOTCH;
+        v.spun = -by.signum() as f32;
+        v.state.update(cx, |s, cx| s.turn_media(-by.signum(), cx));
+      }
+    }))
+    .on_click(cx.listener(|v, _, _, cx| {
+      v.state.update(cx, |s, cx| {
+        if let Some(now) = s.playing() {
+          s.bring(&now.media.source, cx);
+        }
+      });
+    }));
   Some(interactive(PLAYS, el, cx).into_any_element())
 }
 
 impl View {
+  /// One for each that plays or could: the long one is shown. The wheel goes
+  /// through them, a click shows all.
+  fn dots(&mut self, there: f32, t: &Theme, cx: &Context<Self>) -> AnyElement {
+    let s = self.state.read(cx);
+    let shown = s.playing().map(|p| p.media.source);
+    let all = s.media.iter().take(MOST);
+    let all: Vec<_> = all.map(|m| (m.source.clone(), m.playing)).collect();
+    let (hover, press) = hp(self, MEDIA);
+    let mut dots = Vec::new();
+    for (source, playing) in all {
+      let is = on(shown.as_ref() == Some(&source));
+      let key = lithe::Key::new("dot:").join(&source);
+      let is = self.m.spring(key, is, SpringCfg::SNAPPY).clamp(0.0, 1.0);
+      let rest = if playing { t.dim } else { t.faint };
+      let dot = div().w(px(4.)).h(px(4.0 + 6.0 * is)).rounded_full();
+      dots.push(dot.bg(mix(rest, t.accent, is)));
+    }
+    let dots = div()
+      .flex()
+      .flex_col()
+      .items_center()
+      .gap(px(3.))
+      .children(dots);
+    let button = div()
+      .id(MEDIA)
+      .absolute()
+      .right(px(2.))
+      .top(px(4.))
+      .w(px(DOTS))
+      .h(px(BUTTON - 8.0))
+      .rounded(px(7.))
+      .flex()
+      .items_center()
+      .justify_center()
+      .bg(t.row.opacity(hover.clamp(0.0, 1.0)))
+      .child(layer(dots).scale(press_scale(press, 0.12)).opacity(there))
+      .on_click(cx.listener(|v, _, window, cx| {
+        cx.stop_propagation();
+        v.toggle_panel(MEDIA, window, cx);
+      }));
+    interactive_in(PLAYS, MEDIA, button, cx).into_any_element()
+  }
+
   /// How wide each widget is on its way in or out, and will be.
   pub(crate) fn widgets_wide(&mut self, cx: &App) -> Vec<(f32, f32)> {
     let state = self.state.clone();

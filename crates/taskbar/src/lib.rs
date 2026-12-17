@@ -16,6 +16,7 @@ mod media;
 mod mica;
 mod mixer;
 mod model;
+mod notes;
 mod notice;
 mod panel;
 mod peek;
@@ -137,6 +138,10 @@ const ICONS: lithe::assets::Files = &[
   (
     "project.svg",
     include_bytes!("../../../assets/taskbar/project.svg"),
+  ),
+  (
+    "bell.svg",
+    include_bytes!("../../../assets/taskbar/bell.svg"),
   ),
   (
     "lock.svg",

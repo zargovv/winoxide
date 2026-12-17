@@ -112,6 +112,16 @@ impl Linked {
   pub fn run_at(&self, _mode: Mode) {}
 }
 
+pub struct Listener;
+
+impl Listener {
+  pub fn start(_events: Events<Event>) -> std::io::Result<Self> {
+    Ok(Self)
+  }
+  pub fn open(&self, _on: bool) {}
+  pub fn remove(&self, _ids: Vec<u32>) {}
+}
+
 #[must_use]
 pub fn month(year: i32, month: u32) -> String {
   format!("{year}-{month:02}")

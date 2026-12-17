@@ -88,7 +88,8 @@ pub fn close(id: isize) -> Result<(), String> {
 /// # Errors
 /// In words for the user.
 pub fn launch(app: &str, program: &str) -> Result<(), String> {
-  let from_store = app.contains('!');
+  // Others are found by their id too, if their program isn't known.
+  let from_store = app.contains('!') || program.is_empty();
   let what = if from_store {
     HSTRING::from(format!(r"shell:AppsFolder\{app}"))
   } else {

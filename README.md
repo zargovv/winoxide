@@ -72,7 +72,8 @@ fit scroll. With more than one keyboard layout, the one in use is shown (ENG); a
 click has the others.
 
 The network, the sound, the battery and the clock each open a panel: what is connected, with
-switches for Wi-Fi and Bluetooth, how loud each program is, the power mode, and a calendar. They
+switches for Wi-Fi and Bluetooth, how loud each program is, the power mode, and the notifications
+beside a calendar. Where several things play, the wheel goes through them. They
 can also be one panel (Taskbar, "A click on the tray opens").
 
 **Cursor** keeps the cursor on the screen it is on: `Ctrl+Alt+Home`, and again to

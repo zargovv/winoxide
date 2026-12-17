@@ -102,7 +102,7 @@ impl Drop for Player {
   }
 }
 
-fn wait<T: RuntimeType + 'static>(work: &IAsyncOperation<T>) -> Result<T> {
+pub(super) fn wait<T: RuntimeType + 'static>(work: &IAsyncOperation<T>) -> Result<T> {
   let (done, told) = channel();
   work.SetCompleted(&AsyncOperationCompletedHandler::new(move |_, _| {
     let _ = done.send(());

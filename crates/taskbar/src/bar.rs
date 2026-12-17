@@ -1,6 +1,6 @@
 //! The bar of one screen.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -102,6 +102,13 @@ pub struct View {
   pub(crate) month: i32,
   pub(crate) turned: f32,
   pub(crate) rolled: f32,
+  /// How far the wheel is to the next that plays, and which way it went.
+  pub(crate) wheel: f32,
+  pub(crate) spun: f32,
+  pub(crate) strips: ScrollHandle,
+  /// The apps whose notifications are all shown.
+  pub(crate) opened: HashSet<String>,
+  pub(crate) noted: ScrollHandle,
   pub(crate) sliders: Sliders,
   pub(crate) voices: ScrollHandle,
   pub(crate) rails: Scrollbars,
@@ -248,6 +255,11 @@ impl View {
       month: 0,
       turned: 0.0,
       rolled: 0.0,
+      wheel: 0.0,
+      spun: 0.0,
+      strips: ScrollHandle::new(),
+      opened: HashSet::new(),
+      noted: ScrollHandle::new(),
       sliders: Sliders::default(),
       voices: ScrollHandle::new(),
       rails: Scrollbars::default(),
@@ -656,6 +668,11 @@ impl View {
         if let Some(button) = BUTTONS.into_iter().find(|b| *b == which) {
           self.toggle_panel(button, window, cx);
         }
+      }
+      ("turn", _) => {
+        let by: i32 = which.parse().unwrap_or(1);
+        self.spun = by as f32;
+        self.state.update(cx, |s, cx| s.turn_media(by, cx));
       }
       ("month", _) => self.turn_month(which.parse().unwrap_or_default(), cx),
       // As if its window got the focus, or lost it.

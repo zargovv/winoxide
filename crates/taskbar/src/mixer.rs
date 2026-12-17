@@ -15,7 +15,6 @@ use crate::bar::View;
 use crate::draw::{NAME, SMALL, on};
 use crate::panel::{INNER, LINE, Row, row, ruled};
 use crate::state::ICON;
-use crate::strip::STRIP;
 use crate::sys::{self, SYSTEM, Voice, Volume};
 
 /// The volume of all, and a program.
@@ -32,14 +31,16 @@ fn percent(level: f32) -> String {
 }
 
 /// How tall the programs are together, as far as they are seen.
-fn tall(voices: usize) -> f32 {
-  (voices as f32).min(MOST) * VOICE
+/// Each track after the first takes the place of one.
+fn tall(voices: usize, tracks: usize) -> f32 {
+  let most = MOST - tracks.clamp(1, 4) as f32 + 1.0;
+  (voices as f32).min(most) * VOICE
 }
 
 impl View {
   pub(crate) fn sound_rows(&mut self, t: &Theme, cx: &mut Context<Self>) -> Vec<Row> {
     let state = self.state.read(cx);
-    let (volume, mixer, playing) = (state.volume, state.mixer.clone(), state.staged());
+    let (volume, mixer, many) = (state.volume, state.mixer.clone(), state.media.len());
     let mut rows = vec![row("all", ALL, self.all(volume, t, cx))];
     let device = match (&mixer.device, volume) {
       (Some(name), _) => name.clone(),
@@ -48,13 +49,11 @@ impl View {
     };
     let device = self.line("device", device, t, cx, sys::pick_output);
     rows.push(row("device", LINE, device));
-    if let Some(track) = self.strip("loud", None, playing.clone(), INNER, t, cx)
-      && playing.is_some()
-    {
-      rows.push(ruled("track", STRIP, track, t));
+    if let Some((high, tracks)) = self.strips("track", t, cx) {
+      rows.push(ruled("track", high, tracks, t));
     }
     if !mixer.voices.is_empty() {
-      let h = tall(mixer.voices.len());
+      let h = tall(mixer.voices.len(), many);
       let voices = self.each(&mixer.voices, t, cx);
       let voices = div().w(px(INNER)).h(px(h)).child(voices);
       rows.push(ruled("voices", h, voices.into_any_element(), t));
@@ -232,11 +231,18 @@ fn style(muted: bool, t: &Theme) -> SliderStyle {
 mod tests {
   use super::*;
   use crate::panel::{INSET, RULE};
+  use crate::strip::strips_tall;
 
   #[test]
   fn the_panel_fits_above_the_bar() {
-    let most = INSET * 2.0 + ALL + LINE + RULE * 3.0 + STRIP + tall(40) + LINE;
-    assert!(most < 480.0, "{most}");
-    assert!(tall(40) % VOICE > 1.0, "a part of one says there is more");
+    for tracks in 0..9 {
+      let both = strips_tall(tracks) + tall(40, tracks);
+      let most = INSET * 2.0 + ALL + LINE + RULE * 3.0 + both + LINE;
+      assert!(most < 480.0, "{most}");
+    }
+    assert!(
+      tall(40, 9) % VOICE > 1.0,
+      "a part of one says there is more"
+    );
   }
 }

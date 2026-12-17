@@ -83,11 +83,28 @@ pub fn belongs(source: &str, app: &str, program: &str) -> bool {
   name == stem(app) || !app.contains("._crx_") && name == stem(program)
 }
 
+/// Each where it was before, the new ones last. Of two that can't be told
+/// apart, the one that plays.
+#[must_use]
+pub fn ordered(mut all: Vec<Media>, order: &mut Vec<String>) -> Vec<Media> {
+  order.retain(|s| all.iter().any(|m| m.source == *s));
+  for m in &all {
+    if !order.contains(&m.source) {
+      order.push(m.source.clone());
+    }
+  }
+  all.sort_by_key(|m| (order.iter().position(|s| *s == m.source), !m.playing));
+  all.dedup_by(|b, a| a.source == b.source);
+  all
+}
+
 /// Which of it the widget shows: what plays, and for a while what did.
 #[derive(Default)]
 pub struct Stage {
   source: Option<String>,
   paused: bool,
+  /// The user chose it: it stays though something else plays.
+  held: bool,
 }
 
 impl Stage {
@@ -99,13 +116,16 @@ impl Stage {
       self.paused = false;
       return false;
     }
-    if let Some(other) = all.iter().find(|m| m.playing) {
-      self.source = Some(other.source.clone());
-      self.paused = false;
+    let held = self.held && shown.is_some();
+    if let Some(other) = all.iter().find(|m| m.playing && !held) {
+      *self = Self {
+        source: Some(other.source.clone()),
+        ..Self::default()
+      };
       return false;
     }
     if shown.is_none() {
-      self.source = None;
+      *self = Self::default();
       return false;
     }
     !std::mem::replace(&mut self.paused, true)
@@ -116,6 +136,27 @@ impl Stage {
     if self.paused {
       *self = Self::default();
     }
+  }
+
+  /// The user did something with it: it stays for now, paused or not.
+  pub fn hold(&mut self, source: &str) {
+    self.held = self.held || self.source.as_deref() == Some(source);
+  }
+
+  /// Shows the one so many further on, around the end.
+  pub fn turn(&mut self, by: i32, all: &[Media]) {
+    let at = all
+      .iter()
+      .position(|m| Some(&m.source) == self.source.as_ref());
+    let Some(at) = at.filter(|_| all.len() > 1) else {
+      return;
+    };
+    let to = (at as i32 + by).rem_euclid(all.len() as i32) as usize;
+    *self = Self {
+      source: Some(all[to].source.clone()),
+      paused: false,
+      held: true,
+    };
   }
 
   #[must_use]
@@ -167,6 +208,44 @@ mod tests {
     stage.note(&both[1..]);
     stage.note(&both);
     assert_eq!(stage.of(&both).map(|m| &*m.source), Some("b"));
+  }
+
+  #[test]
+  fn what_the_user_turned_to_stays() {
+    let mut stage = Stage::default();
+    let now = [media("a", true), media("b", false), media("c", true)];
+    stage.note(&now);
+    let is = |stage: &Stage| stage.of(&now).map(|m| m.source.clone());
+    stage.turn(1, &now);
+    assert!(stage.note(&now), "paused, so it goes after a while");
+    assert_eq!(is(&stage).as_deref(), Some("b"));
+    stage.leave();
+    stage.note(&now);
+    assert_eq!(is(&stage).as_deref(), Some("a"));
+    stage.turn(-1, &now);
+    assert_eq!(is(&stage).as_deref(), Some("c"), "around the end");
+    // Paused from the bar, it can go on from there.
+    let paused = [media("a", true), media("c", false)];
+    stage.hold("c");
+    stage.note(&paused);
+    assert_eq!(stage.of(&paused).map(|m| &*m.source), Some("c"));
+  }
+
+  #[test]
+  fn places_are_kept() {
+    let mut order = Vec::new();
+    let keys = |all: &[Media]| all.iter().map(|m| m.source.clone()).collect::<Vec<_>>();
+    let first = ordered(vec![media("a", true), media("b", true)], &mut order);
+    assert_eq!(keys(&first), ["a", "b"]);
+    let twice = vec![
+      media("c", true),
+      media("b", false),
+      media("b", true),
+      media("a", true),
+    ];
+    let next = ordered(twice, &mut order);
+    assert_eq!(keys(&next), ["a", "b", "c"]);
+    assert!(next[1].playing, "of two with one name, the one that plays");
   }
 
   #[test]

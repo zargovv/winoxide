@@ -32,6 +32,7 @@ pub enum Event {
   Mixer(Mixer),
   Network(Net),
   Links(Links),
+  Notes(Notes),
   Layouts(Layouts),
   /// What programs play, or have paused.
   Media(Vec<Media>),
@@ -45,6 +46,30 @@ pub enum Event {
   Lent(bool),
   /// Windows' own bar is back, and why. In words for the user.
   GaveUp(&'static str),
+}
+
+/// What an app told the user, as Windows keeps it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Note {
+  pub id: u32,
+  /// The app's id, and what it is called. Either may not be known.
+  pub app: String,
+  pub name: String,
+  pub title: String,
+  pub body: String,
+  /// Seconds since 1970, and the same as the user writes it.
+  pub at: i64,
+  pub date: Date,
+  pub time: String,
+  pub short: String,
+}
+
+/// All of them, the latest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Notes {
+  /// Whether Windows lets us read them, once that is known.
+  pub allowed: Option<bool>,
+  pub all: Vec<Note>,
 }
 
 /// A way to type: a language and how its keys lie.

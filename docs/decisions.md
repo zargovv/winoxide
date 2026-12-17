@@ -217,3 +217,10 @@ still hold us.
     shown as off, as we can't know: it has no state, and a chevron that leads to where it is.
 64. **Who looks pays.** The connections are asked about only while their panel is open, by a
     thread that ends with it.
+65. **The wheel turns what plays, a click shows all of it.** Scrolling a panel open was the other
+    way. With two sources the next one is what is wanted most, and a panel that only a wheel opens
+    is found by nobody; the dots say both that there is more and which way it goes.
+66. **The doorbell is a hint, not a source.** Where Windows keeps notifications isn't documented,
+    so nothing depends on it but how soon we ask: all that is shown comes from the official way.
+67. **Notifications stay Windows'.** We show and take away, and don't put our own pop-ups in
+    place of its, nor switch them off.

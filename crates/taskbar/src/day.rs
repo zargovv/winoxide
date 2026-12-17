@@ -78,9 +78,15 @@ impl View {
       .text_size(px(NAME + 2.0))
       .child(div().truncate().child(words));
     let shown = nth(today) + i64::from(self.month);
-    let notices = self.line("notices", "Notifications".into(), t, cx, || {
-      sys::open_panel(Panel::Notifications);
-    });
+    let notices = self.line(
+      "notices",
+      "Windows' own notifications".into(),
+      t,
+      cx,
+      || {
+        sys::open_panel(Panel::Notifications);
+      },
+    );
     let end = self.line("day", "Date and time settings".into(), t, cx, || {
       sys::open_page("ms-settings:dateandtime");
     });
