@@ -47,6 +47,7 @@ const ICONS: lithe::assets::Files = glyphs!(
   "roll" in "shutter/icons",
   "folder" in "shutter/icons",
   "settings" in "shutter/icons",
+  "tray" in "taskbar",
 );
 
 /// Puts Windows' own taskbar back, whatever happened to us.

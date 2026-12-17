@@ -32,6 +32,8 @@ pub struct Seen {
   pub ours: bool,
   /// Start or the search is open.
   pub start: bool,
+  /// The user is moving or resizing a window.
+  pub moving: bool,
   /// The monitor that something in front fills, such as a game or a video.
   pub filled: Option<usize>,
 }

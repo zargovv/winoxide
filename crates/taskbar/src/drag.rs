@@ -49,7 +49,7 @@ pub struct Grab {
   /// Where the pointer took it, and is now.
   pub from: Point<Pixels>,
   at: Point<Pixels>,
-  /// From its corner to the pointer.
+  /// From its middle to the pointer.
   hold: Point<f32>,
   pub moved: bool,
   /// The popup opened for it.
@@ -74,6 +74,8 @@ pub struct Track(HashMap<String, Place>);
 
 struct Place {
   slot: usize,
+  /// Its middle: a tray icon's button is another on the bar than in the
+  /// popup, and only the middle is the icon's in both.
   at: Point<f32>,
   drawn: bool,
 }
@@ -96,7 +98,7 @@ fn springs(key: &str) -> [Key; 2] {
 
 impl View {
   /// How far something is from its place. `slot` says which that is, and
-  /// `base` where it is right now.
+  /// `base` where its middle is right now.
   pub(crate) fn off(&mut self, key: &str, slot: usize, base: Point<f32>) -> Point<f32> {
     let keys = springs(key);
     let held = self.grab.as_ref().filter(|g| g.moved && g.key == key);
@@ -141,16 +143,22 @@ impl View {
       .clamp(0.0, 1.2)
   }
 
+  /// This tray icon is being carried.
+  pub(crate) fn carries(&self, icon: &str) -> bool {
+    let held = self.grab.as_ref().filter(|g| g.moved);
+    held.is_some_and(|g| matches!(&g.held, Held::Icon(key) if key == icon))
+  }
+
   /// A press: perhaps the start of a drag.
   pub(crate) fn take_hold(&mut self, held: Held, at: Point<Pixels>) {
     self.landed = false;
     let key = held.key();
-    self.grab = self.tracks.at(&key).map(|corner| Grab {
+    self.grab = self.tracks.at(&key).map(|middle| Grab {
       held,
       key,
       from: at,
       at,
-      hold: at.map(f32::from) - corner,
+      hold: at.map(f32::from) - middle,
       moved: false,
       opened: false,
       speed: VelocityTracker::default(),
@@ -191,9 +199,9 @@ impl View {
       }
     }
     cx.notify();
-    let corner = at.map(f32::from) - g.hold;
+    let middle = at.map(f32::from) - g.hold;
     match g.held.clone() {
-      Held::App(app) => self.put_app(&app, corner.x, cx),
+      Held::App(app) => self.put_app(&app, middle.x, cx),
       Held::Icon(key) => self.put_icon(&key, at, cx),
     }
   }
@@ -212,7 +220,7 @@ impl View {
     } else {
       (pins, here.len() - 1)
     };
-    let to = ((x - self.spots.apps) / self.spots.step.max(1.0)).round();
+    let to = ((x - self.spots.apps) / self.spots.step.max(1.0)).floor();
     let to = (to.max(0.0) as usize).clamp(first, last);
     if to == from {
       return;

@@ -31,15 +31,14 @@ pub const OURS: [(&str, &str, &str, u16); 2] = [
 ];
 /// How tall a bar's window is: room for its menus.
 const TALL: f32 = 560.0;
-/// How large the icons are on the bar, and our own on its button.
+/// How large the icons are on the bar.
 pub const ICON: f32 = 24.0;
-pub const MARK: f32 = 20.0;
 /// Settings change several at a time.
 const CHANGED: Duration = Duration::from_millis(400);
 /// Monitors that change do so several times in a row.
 const SETTLED: Duration = Duration::from_millis(800);
 
-/// What becomes of the bar when a window is maximized.
+/// What becomes of the bar when a window needs its space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum When {
   #[default]
@@ -67,7 +66,7 @@ impl When {
     match self {
       Self::Tuck => "Tuck the taskbar away",
       Self::Keep => "Keep its space free",
-      Self::Stretch => "Stretch it to the full width",
+      Self::Stretch => "Stretch it, if maximized",
     }
   }
 }
@@ -135,8 +134,6 @@ pub struct State {
   order: Order,
   pub pins: Vec<Pin>,
   pub known: HashMap<String, Known>,
-  /// Our own icon.
-  pub mark: Pictures,
   asked: async_channel::Sender<Asked>,
   /// The sides icons are needed in.
   sides: Vec<u32>,
@@ -210,12 +207,6 @@ impl State {
       order: Order::default(),
       pins,
       known: HashMap::new(),
-      mark: Pictures::of(
-        sides(MARK)
-          .iter()
-          .filter_map(|side| icons::ours_at(1, *side))
-          .collect(),
-      ),
       asked,
       sides: sides(ICON),
       network: Some(Network::start(events.clone())),
@@ -666,7 +657,7 @@ impl State {
     })
   }
 
-  /// For `TASKBAR_DEMO`, on the main screen: `apart`, `together`, `tuck`, `keep`, `stretch`, `all`, `own`; `click 2`, `menu 2`: the
+  /// For `TASKBAR_DEMO`, on the main screen: `apart`, `together`, `tuck`, `keep`, `stretch`, `all`, `own`; `click 2`, `menu 2`, `menu start`: the
   /// third app; `front 2`: as if it was in front; `key down`; `over`: the pointer is there; `out`;
   /// `name app:…`: the pointer rests on something; `pop`: the tray's popup; `grab app 1`, `grab tray 0`,
   /// `pull 40,-60`, `drop`; `peek 2`, `unpeek`: its windows; `press 0 right`: a tray icon.

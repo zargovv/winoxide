@@ -32,13 +32,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
   CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, DispatchMessageW,
   EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
   EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
-  EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EnumWindows, GW_OWNER, GWL_EXSTYLE,
-  GWL_STYLE, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect,
-  GetWindowThreadProcessId, HMENU, InternalGetWindowText, IsIconic, IsWindowVisible, IsZoomed,
-  KillTimer, MSG, OBJID_WINDOW, PostThreadMessageW, RegisterClassW, RegisterShellHookWindow,
-  RegisterWindowMessageW, SetTimer, WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_DISPLAYCHANGE,
-  WM_ENDSESSION, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSW,
-  WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+  EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
+  EVENT_SYSTEM_MOVESIZESTART, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow,
+  GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HMENU,
+  InternalGetWindowText, IsIconic, IsWindowVisible, IsZoomed, KillTimer, MSG, OBJID_WINDOW,
+  PostThreadMessageW, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, SetTimer,
+  WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST,
+  WM_QUIT, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW,
+  WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{BOOL, PWSTR, w};
 
@@ -125,6 +126,8 @@ struct Watcher {
   last: Seen,
   known: HashMap<isize, Known>,
   wants: Vec<isize>,
+  /// The window the user is moving or resizing.
+  moving: Option<isize>,
 }
 
 fn serve(events: Events<Event>, bars: Tell) {
@@ -142,12 +145,14 @@ fn serve(events: Events<Event>, bars: Tell) {
       last: Seen::default(),
       known: HashMap::new(),
       wants: Vec::new(),
+      moving: None,
     };
     WATCHER.set(Some(watcher));
     let _ = RegisterShellHookWindow(window);
     let hooks = [
       (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
       (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+      (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
       (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
       (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE),
       (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
@@ -261,6 +266,11 @@ unsafe extern "system" fn heard(
         return;
       }
     }
+    match event {
+      EVENT_SYSTEM_MOVESIZESTART => w.moving = Some(h.0 as isize),
+      EVENT_SYSTEM_MOVESIZEEND => w.moving = None,
+      _ => {}
+    }
     // Of all that moves and changes its name, only what is on the bar
     // matters, and what comes forward or goes.
     let moved = event == EVENT_OBJECT_LOCATIONCHANGE || event == EVENT_OBJECT_NAMECHANGE;
@@ -315,6 +325,10 @@ impl Watcher {
       .retain(|id, _| all.iter().any(|h| h.0 as isize == *id));
     let screens: Vec<Bounds<f32>> = desktop::monitors().iter().map(|m| m.rect).collect();
     let front_id = front.0 as isize;
+    // One that went in the middle of it doesn't say that it is over.
+    self
+      .moving
+      .take_if(|m| all.iter().all(|h| h.0 as isize != *m));
     self.wants.retain(|id| *id != front_id);
     let windows: Vec<Win> = all
       .iter()
@@ -331,6 +345,7 @@ impl Watcher {
     let start = ["StartMenuExperienceHost.exe", "SearchHost.exe"];
     Seen {
       ours: ours || between && self.last.ours,
+      moving: self.moving.is_some(),
       front: if keeps {
         self.last.front
       } else {

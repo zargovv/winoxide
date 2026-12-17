@@ -16,13 +16,13 @@ use lithe::widgets::icon;
 use lithe::{Emerge, Key, SpringCfg, hp, interactive, layer, mix, press_scale, swap_style};
 use look::{FONT, MenuHost as _, Theme};
 
-use crate::bar::{GAP, ROOM, View, cut};
+use crate::bar::{GAP, ROOM, START, View, cut};
 use crate::drag::{CELL, Held, ICON_STEP, INSET};
 use crate::mica::GRAIN;
 use crate::model::{Shown, maximized};
 use crate::notice::{Notice, Press};
 use crate::plan::{BUTTON, HEIGHT, MARGIN, PAD, Plan, REACH, STEP, Shape, plan, room, whole};
-use crate::state::{ICON, MARK, When};
+use crate::state::{ICON, When};
 use crate::sys::{self, Net, Panel};
 
 /// How the bar settles on the edge. It is the widest thing on the screen, so
@@ -146,12 +146,10 @@ pub(crate) fn on(b: bool) -> f32 {
 }
 
 /// The parts of the tray's side, and how wide each is.
-const PARTS: [&str; 7] = [
-  "tray", "icons", "net", "sound", "battery", "clock", "winoxide",
-];
+const PARTS: [&str; 6] = ["tray", "icons", "net", "sound", "battery", "clock"];
 
 impl View {
-  fn parts(&self, window: &Window, cx: &Context<Self>) -> [f32; 7] {
+  fn parts(&self, window: &Window, cx: &Context<Self>) -> [f32; 6] {
     let s = self.state.read(cx);
     let (bar, _) = s.icons();
     let battery = s.now.battery.map(|(left, plugged)| battery(left, plugged));
@@ -163,7 +161,6 @@ impl View {
       on(s.volume.is_some()) * 32.0,
       battery.map_or(0.0, |b| wide(&b, SMALL, window) + 35.0),
       clock + 16.0,
-      36.0,
     ];
     all.map(|w| (w * self.monitor.scale).ceil() / self.monitor.scale)
   }
@@ -203,10 +200,11 @@ impl View {
     interactive(key, hit, cx)
   }
 
-  fn lit(&mut self, key: &str, t: &Theme) -> Hsla {
+  fn lit(&mut self, key: &str, t: &Theme, cx: &Context<Self>) -> Hsla {
     let (hover, _) = hp(self, key);
     // Lit, too, while what came from it is open.
-    let open = key == "tray" && self.pop;
+    let menu = key == START && self.asked.as_deref() == Some(key) && self.state.read(cx).seen.ours;
+    let open = key == "tray" && self.pop || menu;
     let held = Key::new(key).join(".held");
     let held = self.m.spring(held, on(open), SpringCfg::SNAPPY);
     t.row.opacity(hover.max(held).clamp(0.0, 1.0) * 0.8)
@@ -227,7 +225,7 @@ impl View {
     let key = held.key();
     let (hover, _) = hp(self, &key);
     // It stays lit for as long as its menu or its windows are open.
-    let open = self.menus.is_open() && self.asked.as_ref() == Some(&entry.app)
+    let open = self.menus.is_open() && self.asked.as_ref() == Some(&key)
       || self.peeks.open() == Some(&entry.app);
     let name = Key::new(&key);
     let front = name.join(".front");
@@ -289,7 +287,8 @@ impl View {
       let el = layer(content).scale(0.6 + 0.4 * there).opacity(there);
       return (placed(base.x, base.y, scale, el), false);
     }
-    let off = self.off(&key, slot, base);
+    let middle = point(STEP / 2.0, PAD + BUTTON / 2.0);
+    let off = self.off(&key, slot, base + middle);
     let (left, right, middle) = (entry.clone(), entry.clone(), entry.app.clone());
     let el = self
       .button(&key, (STEP, BUTTON), light, content, cx)
@@ -343,9 +342,10 @@ impl View {
     let there = Key::new(&key).join(".there");
     let there = self.m.spring_from(there, 0.0, 1.0, SpringCfg::DEFAULT);
     let raised = self.lift(&key);
-    let glow = self.lit(&key, t);
-    let off = self.off(&key, slot * 2 + usize::from(on_bar), base);
-    let at = base + off;
+    // What lies under it has another shape on the bar than in the popup.
+    let glow = self
+      .lit(&key, t, cx)
+      .opacity((1.0 - raised).clamp(0.0, 1.0));
     let cell = if on_bar {
       size(ICON_STEP, HEIGHT + MARGIN)
     } else {
@@ -356,9 +356,12 @@ impl View {
     } else {
       CELL / 2.0
     };
+    let middle = point(cell.width / 2.0, middle);
+    let off = self.off(&key, slot * 2 + usize::from(on_bar), base + middle);
+    let at = base + off;
     self.ghosts.push(Ghost {
       id: n.id,
-      at: at + point((cell.width - side) / 2.0, middle - side / 2.0),
+      at: at + middle - point(side / 2.0, side / 2.0),
       side,
       picture: picture.clone(),
       there: true,
@@ -416,6 +419,7 @@ impl View {
       }));
     let el = layer(el)
       .scale((0.6 + 0.4 * there) * (1.0 + 0.15 * raised))
+      .origin((at + middle).map(px))
       .opacity(there.clamp(0.0, 1.0));
     let away = raised > 0.01 || off.x.abs() + off.y.abs() > 1.0;
     Some((placed(at.x, at.y, scale, el), away))
@@ -428,12 +432,12 @@ impl View {
   }
 
   /// The tray's side from `x` on: other programs' icons, the network, the
-  /// volume, the battery, the clock, and Winoxide.
+  /// volume, the battery and the clock.
   #[expect(clippy::many_single_char_names, reason = "places and colors")]
   fn status(
     &mut self,
     (mut x, y): (f32, f32),
-    wide: &[f32; 7],
+    wide: &[f32; 6],
     t: &Theme,
     cx: &mut Context<Self>,
     over: &mut Vec<AnyElement>,
@@ -441,7 +445,6 @@ impl View {
     let scale = self.monitor.scale;
     let s = self.state.read(cx);
     let (now, volume, net) = (s.now.clone(), s.volume, s.net);
-    let mark = s.mark.at(MARK, scale);
     let (icons, _) = s.icons();
     let mut all = Vec::new();
     let glyph = |name: &str, side: f32, color: Hsla| icon(name, side, color).into_any_element();
@@ -503,7 +506,7 @@ impl View {
             .child(battery(left, plugged))
             .into_any_element()
         }
-        "clock" => div()
+        _ => div()
           .flex()
           .flex_col()
           .items_end()
@@ -511,18 +514,13 @@ impl View {
           .child(now.time.clone())
           .child(div().text_color(t.dim).child(now.date.clone()))
           .into_any_element(),
-        _ => mark.clone().map_or_else(
-          || glyph("program", 18.0, t.text),
-          |i| img(i).size(px(MARK)).into_any_element(),
-        ),
       };
-      let glow = self.lit(key, t);
+      let glow = self.lit(key, t, cx);
       let button = self.button(key, (wide, wide), glow, content, cx);
       let button = button.on_click(cx.listener(move |v, _, window, cx| match key {
         "tray" => v.toggle_pop(window, cx),
         "net" | "sound" => Self::aside(cx, || sys::open_panel(Panel::QuickSettings)),
         "clock" => Self::aside(cx, || sys::open_panel(Panel::Notifications)),
-        "winoxide" => v.open_winoxide(cx),
         _ => {}
       }));
       let button = if key == "sound" {
@@ -648,7 +646,8 @@ impl View {
         .m
         .delayed_from(key, 0.0, on(self.pop), SpringCfg::SNAPPY, wait);
       if let Some((el, away)) = self.notice(n, (i, false), base, t, cx) {
-        if away && there > 0.9 {
+        // What is carried isn't part of a popup that is still opening.
+        if away && there > 0.9 || self.carries(&n.key) {
           over.push(el);
         } else {
           let el = layer(div().absolute().inset_0().child(el));
@@ -719,7 +718,7 @@ impl View {
       return Some(short);
     }
     let words = match key {
-      "start" => "Start".into(),
+      START => "Start".into(),
       "tray" if s.has_tray() => "Hidden icons".into(),
       "tray" => "Windows' own taskbar".into(),
       "net" => match s.net {
@@ -736,7 +735,6 @@ impl View {
         v => format!("Volume {:.0}%", v.level * 100.0),
       },
       "clock" => s.now.day.clone(),
-      "winoxide" => "Winoxide".into(),
       _ => return None,
     };
     Some(words)
@@ -935,7 +933,7 @@ impl Render for View {
 
     // How wide it is: what is on it, each on its way in or out.
     let ends = self.parts(window, cx);
-    let mut parts_wide = [0.0; 7];
+    let mut parts_wide = [0.0; 6];
     for ((now, key), end) in parts_wide.iter_mut().zip(PARTS).zip(ends) {
       let key = Key::new(key).join(".wide");
       *now = self.m.px(key, end, SpringCfg::DEFAULT).max(0.0);
@@ -1031,11 +1029,15 @@ impl Render for View {
     self.spots.top = f32::from(p.main.top());
     if p.there > 0.01 {
       let top = f32::from(p.tray.top()) - p.sunk;
-      let glow = self.lit("start", &t);
+      let glow = self.lit(START, &t, cx);
       let start = icon("start", 20.0, t.accent);
-      let start = self.button("start", (STEP, BUTTON), glow, start, cx);
+      let start = self.button(START, (STEP, BUTTON), glow, start, cx);
       let start = start
-        .on_click(cx.listener(|_, _, _, cx| Self::aside(cx, || sys::open_panel(Panel::Start))));
+        .on_click(cx.listener(|_, _, _, cx| Self::aside(cx, || sys::open_panel(Panel::Start))))
+        .on_mouse_up(
+          MouseButton::Right,
+          cx.listener(|v, _, _, cx| v.open_winoxide(cx)),
+        );
       let mut contents = vec![placed(p.apps - (STEP - BUTTON) / 2.0, top, scale, start)];
       let mut x = p.apps + STEP - (STEP - BUTTON) / 2.0;
       for (i, (shown, wide)) in self.shown.clone().iter().zip(&widths).enumerate() {
@@ -1091,7 +1093,7 @@ impl Render for View {
     if let Some(g) = self.grab.as_ref().filter(|g| g.moved) {
       // The region cuts off what is drawn outside it, too.
       let at = self.tracks.at(&g.key).unwrap_or_default().map(px);
-      visible.push(Bounds::new(at, size(px(STEP), px(HEIGHT))).dilate(px(8.)));
+      visible.push(Bounds::centered_at(at, size(px(STEP), px(HEIGHT))).dilate(px(8.)));
     }
     if let Some((tip, at)) = self.named(&p, &t, window, cx).filter(|_| p.there > 0.5) {
       parts.push(tip);

@@ -12,6 +12,7 @@ use lithe::platform::elsewhere::Elsewhere;
 use lithe::{Anchors, Host, Line, Motion, Pointer};
 use look::{Contents, MenuHost, MenuItem, Menus, Pressed};
 
+use crate::LEND;
 use crate::drag::{Grab, Held, Spots, Track};
 use crate::draw::{Ghost, Tip};
 use crate::model::{Click, Entry, Seen, Shown, click, covered, follow, swung};
@@ -28,6 +29,8 @@ pub const ROOM: f32 = 8.0;
 const LINGER: Duration = Duration::from_millis(450);
 /// Between the bar and what opens above it.
 pub const GAP: f32 = 4.0;
+/// What Start's button goes by.
+pub const START: &str = "start";
 /// Room for a window's name in a menu.
 const TITLE: usize = 34;
 
@@ -64,9 +67,12 @@ pub struct View {
   /// The pointer is on the bar, or was a moment ago.
   near: bool,
   leaving: Option<Task<()>>,
+  /// A window was put over the bar. The pointer that did it may still be
+  /// there, and doesn't call it back while it goes.
+  yields: bool,
   /// It is out, not tucked away.
   pub(crate) out: bool,
-  /// The app whose menu was opened last.
+  /// The button whose menu was opened last.
   pub(crate) asked: Option<String>,
   /// Tells of presses outside the bar, while the popup is open.
   pub(crate) elsewhere: Option<Elsewhere>,
@@ -174,6 +180,7 @@ impl View {
       seen: Seen::default(),
       near: false,
       leaving: None,
+      yields: false,
       out: true,
       asked: None,
       elsewhere: None,
@@ -200,6 +207,15 @@ impl View {
     let state = self.state.read(cx);
     let (now, seen) = (state.entries(self.monitor.index), state.seen.clone());
     let turned = swung(&self.seen, &seen);
+    if seen.moving || self.seen.moving {
+      // The pointer is busy with that window, also where the bar is.
+      self.near = false;
+      self.leaving = None;
+      self.yields = true;
+    }
+    if self.seen.ours && !seen.ours && self.asked.as_deref() == Some(START) {
+      self.asked = None;
+    }
     self.seen = seen;
     follow(&mut self.shown, now);
     // Only where the window belongs: elsewhere the icon is just a pin.
@@ -224,12 +240,16 @@ impl View {
     }
   }
 
-  pub(crate) fn open_winoxide(&self, cx: &Context<Self>) {
-    let at = self.anchors.get("winoxide").map_or_else(
+  /// Winoxide's menu, over Start, which stays lit under it.
+  pub(crate) fn open_winoxide(&mut self, cx: &mut Context<Self>) {
+    let at = self.anchors.get(START).map_or_else(
       || desktop::cursor().unwrap_or(self.origin),
       |b| self.on_screen(point(b.center().x, b.top() - px(PAD + GAP))),
     );
+    self.menus.shut();
+    self.asked = Some(START.into());
     self.state.read(cx).home.menu(at);
+    cx.notify();
   }
 
   /// How tall the window is.
@@ -258,7 +278,7 @@ impl View {
       Click::Minimize(id) => sys::minimize(id),
       Click::Ask => {
         let rows = self.windows(entry, cx);
-        self.open_menu(&entry.app, rows, window, cx);
+        self.open_menu(&key_of(entry), rows, window, cx);
       }
     }
   }
@@ -299,12 +319,13 @@ impl View {
       };
       rows.push(MenuItem::new("close", label, Do::Close(entry.here.clone())).apart());
     }
-    self.open_menu(&entry.app, rows, window, cx);
+    self.open_menu(&key_of(entry), rows, window, cx);
   }
 
+  /// Over the button that goes by `key`.
   fn open_menu(
     &mut self,
-    app: &str,
+    key: &str,
     rows: Vec<MenuItem<Do>>,
     window: &mut Window,
     cx: &mut Context<Self>,
@@ -313,12 +334,12 @@ impl View {
       strip: Vec::new(),
       rows,
     };
-    if let Some(mut control) = self.anchors.get(&format!("app:{app}")) {
+    if let Some(mut control) = self.anchors.get(key) {
       // Clear of the bar, not only of the button.
       let lift = px(PAD + GAP);
       control.origin.y -= lift;
       control.size.height += lift;
-      self.asked = Some(app.into());
+      self.asked = Some(key.into());
       self.menus.open_beside(control, Line::Center, contents);
       self.listen(window, cx);
     }
@@ -414,9 +435,13 @@ impl View {
     // What lies there may have changed, and not the pointer have come. Then
     // the bar came out for nobody, went back, and that called it again.
     let here = desktop::cursor().is_none_or(|at| self.around(at));
-    if self.near || !here {
+    if self.near || !here || self.state.read(cx).seen.moving {
       return;
     }
+    if self.yields && !self.out && !self.m.is_settled("tucked") {
+      return;
+    }
+    self.yields = false;
     self.near = true;
     cx.notify();
     self.leaving = Some(cx.spawn(async move |this, cx| {
@@ -453,6 +478,7 @@ impl View {
       .map(|s| s.entry.clone());
     match (name, entry.clone()) {
       ("click", Some(entry)) => self.clicked(&entry, window, cx),
+      ("menu", _) if which == START => self.open_winoxide(cx),
       ("menu", Some(entry)) => self.app_menu(&entry, window, cx),
       ("over", _) => {
         self.near = true;
@@ -492,7 +518,7 @@ impl View {
         };
         if let Some(held) = held {
           let from = self.tracks.at(&held.key()).unwrap_or_default();
-          self.take_hold(held, from.map(px) + point(px(12.), px(20.)));
+          self.take_hold(held, from.map(px) + point(px(3.), px(-4.)));
         }
       }
       ("pull", _) => {
@@ -536,6 +562,11 @@ impl View {
   }
 }
 
+/// What an app's button goes by.
+fn key_of(entry: &Entry) -> String {
+  Held::App(entry.app.clone()).key()
+}
+
 pub fn cut(title: &str) -> String {
   if title.is_empty() {
     return "Untitled".into();
@@ -559,18 +590,17 @@ impl View {
       .ptr
       .hovered
       .as_ref()
-      .is_some_and(|k| k.starts_with("app:") || k.starts_with("tray:"));
+      .is_some_and(|k| k == START || k.starts_with("app:") || k.starts_with("tray:"));
     if on_app || self.menus.contains(at) {
       return;
     }
-    let rows = vec![
-      MenuItem::new("performance", "Task Manager", Do::Tasks),
-      MenuItem::new("program", "Winoxide", Do::Menu),
-      MenuItem::new("tray", "Windows' taskbar for a moment", Do::Lend).apart(),
-    ];
     let contents = Contents {
       strip: Vec::new(),
-      rows,
+      rows: vec![
+        MenuItem::new("performance", "Task Manager", Do::Tasks),
+        MenuItem::new("program", "Winoxide", Do::Menu),
+        MenuItem::new("tray", LEND, Do::Lend).apart(),
+      ],
     };
     self.asked = None;
     self.menus.open(at, contents, 0);

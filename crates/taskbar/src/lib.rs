@@ -34,6 +34,9 @@ const WHEN: &str = "maximized";
 const THEIRS: &str = "icons";
 const APPS: &str = "apps";
 const PEEK: &str = "resting";
+/// Windows' own bar, for a while.
+const LENT: &str = "lend";
+const LEND: &str = "Windows' taskbar for a moment";
 
 const ICONS: lithe::assets::Files = &[
   (
@@ -154,12 +157,13 @@ impl Plugin for Bar {
     let theirs = ["In this taskbar", "In Windows' own taskbar"];
     let tray = ["Together with the apps", "Apart, in the corner"];
     vec![
-      Control::choice(APPS, "Each screen shows apps", &whose, usize::from(all)),
+      Control::act(LENT, "tray", LEND),
+      Control::choice(APPS, "Each screen shows apps", &whose, usize::from(all)).apart(),
       Control::choice(PEEK, "Resting on an app shows", &rests, usize::from(peek)),
       Control::choice(TRAY, "Tray and date", &tray, usize::from(apart)),
       Control::choice(
         WHEN,
-        "When a window is maximized",
+        "When a window needs the space",
         &When::ALL.map(When::label),
         when as usize,
       ),
@@ -225,6 +229,7 @@ fn live(link: Link, cx: &mut gpui::App) {
       while let Some((control, value)) = link.next().await {
         state.update(cx, |s, cx| match (control, value) {
           (APPS, Value::At(at)) => s.show_all(at == 1, cx),
+          (LENT, _) => s.lend(),
           (PEEK, Value::At(at)) => s.show_windows(at == 1, cx),
           (TRAY, Value::At(at)) => s.choose(at == 1, s.when, cx),
           (WHEN, Value::At(at)) => s.choose(s.apart, When::at(at), cx),

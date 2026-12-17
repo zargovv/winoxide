@@ -57,10 +57,11 @@ How it is built (`sys/win/aside.rs`, the only file that touches Windows' bar):
 
 A maximized window is a rectangle: it can't go around the bar. So either windows
 get the whole height, or the strip is kept free and looks empty beside the bar.
-Setting **When a window is maximized**:
+Setting **When a window needs the space**:
 
 - **Tuck away** (default). Windows get the whole height: 48 px more on each
-  1080p screen. A window that reaches the bar makes it shrink to a thin handle;
+  1080p screen. Any window that reaches the bar makes it shrink to a thin handle,
+  maximized or not;
   the pointer at the edge, or the Windows key, brings it back over the window.
 - **Keep its space.** The strip is reserved the official way (`ABM_NEW`,
   `ABM_SETPOS`). What to do with the sides: the date and tray on the right, what
@@ -258,6 +259,19 @@ took the pointer to be there and came out, found nobody, and went back. Seen on
 the hidden desktop: 303 changes in six seconds before, once out and back now.
 It also asks where the pointer is before it comes out.
 
+**It stayed over a window that was resized onto it.** Tucking never asked whether a
+window is maximized, only whether it lies over the bar. But the pointer that pulls
+a window's edge down is on the bar as well, and the bar took that for being wanted.
+While the user moves or resizes a window (`EVENT_SYSTEM_MOVESIZESTART` and `END`)
+the pointer doesn't count now, nor after it until the bar is down.
+
+**A dragged tray icon jumped** 5 px aside and 4 px down between the popup and the
+bar. It was held by its button's corner, and the button has another size in each.
+It is held by its middle now: measured, it doesn't move against the pointer.
+
+**Winoxide has no button of its own.** A right click on Start opens its menu, which
+has "Windows' taskbar for a moment" under Taskbar.
+
 ## Previews
 
 **Resting on an app shows** *its name* (default) or *its windows, live*: a card for
@@ -286,3 +300,19 @@ next).
 - If that is too fragile: for what plays, Windows has an official way
   (`GlobalSystemMediaTransportControlsSessionManager`): title, cover, previous,
   play, next. It would cover players such as Spotify, though not other buttons.
+
+## Planned
+
+Wanted, in no fixed order. Nothing of it is built.
+
+- **Our own panels** for Start, the volume, notifications and widgets, in place of
+  asking Windows for its. Winoxide itself then lives in Start.
+- **Many apps.** Now they draw closer together, down to 20 px each, and then run
+  out of room. Instead: a limit, beyond which the apps scroll. Start stays where it
+  is, outside what scrolls. To mind: the app that comes forward scrolls into view,
+  a drag scrolls at the ends, and previews and menus follow their icon.
+- **Widgets.** A container at the left of the bar, with a system of its own. The
+  first one shows what is playing, with its controls, and is only there while
+  something plays (`GlobalSystemMediaTransportControlsSessionManager`, also a way to
+  previews' buttons for players). Others, such as the weather, come later, so a
+  widget says itself how wide it is, when it is there and what it opens.
