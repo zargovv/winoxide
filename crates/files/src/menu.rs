@@ -1,7 +1,9 @@
 //! The menus: what our own rows do, and what other programs add to them.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use files_core::Entry;
 use files_core::job::{Job, Offer};
 use files_core::order::Column;
 use files_core::path::crumbs;
@@ -12,6 +14,7 @@ use look::{Contents, Mark, MenuHost, MenuItem, Menus, picture};
 
 use crate::app::Explorer;
 use crate::list::ROW;
+use crate::sheet::Known;
 
 /// What the context menu is about.
 #[derive(Clone, PartialEq, Eq)]
@@ -439,13 +442,67 @@ impl Explorer {
     );
   }
 
-  pub fn show_properties(&mut self, cx: &mut Context<Self>) {
-    let paths = if self.paths.is_empty() {
+  pub fn show_properties(&mut self, window: &Window, cx: &mut Context<Self>) {
+    self.open_sheet(self.about_what(), window, cx);
+  }
+
+  /// The window with what there is to know about these.
+  fn open_sheet(&mut self, paths: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
+    let known = match paths.as_slice() {
+      [one] => self.known(one),
+      _ => Known::default(),
+    };
+    let helpers = self.helpers.clone();
+    let opened = crate::sheet::open(paths, known, helpers, window.bounds(), cx);
+    cx.spawn(async move |this, cx| {
+      if let Err(e) = opened.await {
+        let _ = this.update(cx, |this, cx| this.tell(format!("No window: {e}"), cx));
+      }
+    })
+    .detach();
+  }
+
+  /// Steps for the properties of what is selected: `properties` opens them,
+  /// `sheet=…` is done there.
+  pub fn demo_sheet(&mut self, name: &str, arg: &str, cx: &mut Context<Self>) -> bool {
+    match name {
+      "properties" => self.wish_for(Do::Properties(self.about_what())),
+      "sheet" => {
+        for window in cx.windows() {
+          if let Some(sheet) = window.downcast::<crate::sheet::Sheet>() {
+            // It may be closing.
+            let _ = sheet.update(cx, |s, window, cx| s.demo(arg, window, cx));
+          }
+        }
+      }
+      _ => return false,
+    }
+    true
+  }
+
+  /// What is selected, or else the folder itself.
+  fn about_what(&self) -> Vec<PathBuf> {
+    if self.paths.is_empty() {
       vec![self.path.clone()]
     } else {
       self.paths.to_vec()
+    }
+  }
+
+  fn known(&mut self, path: &Path) -> Known {
+    let here = self.entries.clone();
+    let listed = here.iter().find(|e| self.path.join(&e.name) == path);
+    // What isn't listed here is the folder itself, or a place.
+    let folder = Entry {
+      name: OsString::new(),
+      label: String::new(),
+      folder: true,
+      size: 0,
+      modified: None,
+      hidden: false,
     };
-    self.start(Job::Properties(paths), cx);
+    let (picture, kind) = self.pictures.of(listed.unwrap_or(&folder), path);
+    Known { kind, picture }
   }
 
   fn carry_out(&mut self, id: u32) {
@@ -518,9 +575,7 @@ impl MenuHost for Explorer {
         return stays;
       }
       Do::CopyPath(paths) => self.copy_path_text(&paths, cx),
-      Do::Properties(paths) => {
-        self.start(Job::Properties(paths), cx);
-      }
+      Do::Properties(paths) => self.open_sheet(paths, window, cx),
       Do::Reveal(path) => {
         self.start(Job::Reveal(path), cx);
       }

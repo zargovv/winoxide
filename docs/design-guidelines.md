@@ -117,6 +117,20 @@ leads somewhere by itself.
 - A click on the tab that is shown goes back to the top of its folder.
 - What we don't do yet is one click away in Windows Explorer.
 
+## Properties
+
+A small window of Explorer's own, for one file or many, a folder or a disk.
+
+- What is changed is changed at once. There is no OK or Apply to press; if
+  Windows refuses, it says why and shows what still is.
+- It is there at once, with what Explorer knows already. The rest comes as it is
+  found: what is in a folder is counted while one watches.
+- One page, no tabs: what it is, its dates, its switches, then the details Windows
+  has, under Windows' own headings. A click on a line copies it.
+- Only what applies is shown. "From the internet" is there when Windows holds a
+  file for that, with the button that lifts it.
+- Security, sharing and earlier versions are Windows' matter: "More in Windows".
+
 ## Questions
 
 Only for what can't be taken back; all else is simply done, and can be undone.
@@ -128,6 +142,8 @@ Only for what can't be taken back; all else is simply done, and can be undone.
 - The answer is about what was named, whatever is selected by then.
 
 ## Menus
+
+A right click opens one, and the next right click closes it, wherever it is.
 
 Shared by all three.
 

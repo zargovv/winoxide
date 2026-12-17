@@ -1,10 +1,12 @@
 //! Elsewhere than on Windows: enough to develop and test with. Jobs that
 //! change files are refused.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+use crate::about::{Disk, Trait};
 use crate::job::Job;
 use crate::path::Held;
 use crate::{Drive, Place};
@@ -89,4 +91,62 @@ impl Watch {
     }
     false
   }
+}
+
+/// Nothing here has such a note.
+#[must_use]
+pub fn is_blocked(_path: &Path) -> bool {
+  false
+}
+
+/// # Errors
+/// Never.
+pub fn unblock(_path: &Path) -> io::Result<()> {
+  Ok(())
+}
+
+#[must_use]
+pub fn marks(path: &Path, meta: &std::fs::Metadata) -> (bool, bool) {
+  let name = path.file_name().map(|n| n.to_string_lossy());
+  let hidden = name.is_some_and(|n| n.starts_with('.'));
+  (meta.permissions().readonly(), hidden)
+}
+
+/// # Errors
+/// If it may not be changed. Hiding is renaming here, which this doesn't do.
+pub fn mark(path: &Path, what: Trait, on: bool) -> io::Result<()> {
+  if what == Trait::Hidden {
+    return Err(io::ErrorKind::Unsupported.into());
+  }
+  let mut may = std::fs::metadata(path)?.permissions();
+  may.set_readonly(on);
+  std::fs::set_permissions(path, may)
+}
+
+#[must_use]
+pub fn why(e: &io::Error) -> String {
+  e.to_string()
+}
+
+#[must_use]
+pub fn cluster(_path: &Path) -> u64 {
+  4096
+}
+
+#[must_use]
+pub fn on_disk(_path: &Path, meta: &std::fs::Metadata, cluster: u64) -> u64 {
+  meta.len().next_multiple_of(cluster)
+}
+
+#[must_use]
+pub fn disk(root: &Path) -> Option<Disk> {
+  let all = drives().into_iter().map(ask);
+  let drive = all.into_iter().find(|d| d.root == root)?;
+  let (total, free) = drive.space?;
+  Some(Disk {
+    label: drive.label,
+    system: String::new(),
+    total,
+    free,
+  })
 }

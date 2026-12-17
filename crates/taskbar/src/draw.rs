@@ -25,7 +25,7 @@ use crate::plan::{
   BUTTON, EDGES, HEIGHT, MARGIN, PAD, Plan, REACH, STEP, Shape, Wide, plan, reveal, view, whole,
 };
 use crate::state::{ICON, When};
-use crate::sys::{self, Net, Panel};
+use crate::sys::{self, Net, Panel, Volume};
 use crate::widgets::PLAYS;
 
 /// How the bar settles on the edge. It is the widest thing on the screen, so
@@ -463,7 +463,6 @@ impl View {
 
   /// The tray's side from `x` on: other programs' icons, the network, the
   /// volume, the battery and the clock.
-  #[expect(clippy::many_single_char_names, reason = "places and colors")]
   fn status(
     &mut self,
     (mut x, y): (f32, f32),
@@ -517,14 +516,7 @@ impl View {
             t.dim
           },
         ),
-        "sound" => {
-          let name = match volume {
-            Some(v) if v.muted || v.level < 0.005 => "muted",
-            Some(v) if v.level < 0.5 => "quiet",
-            _ => "loud",
-          };
-          glyph(name, 18.0, t.text)
-        }
+        "sound" => self.speaker(volume, t),
         "battery" => {
           let (left, plugged) = now.battery.unwrap_or_default();
           let low = left <= 10 && !plugged;
@@ -578,6 +570,43 @@ impl View {
         v.scroll = (v.scroll - by).clamp(0.0, v.spots.far);
         cx.notify();
       }))
+      .into_any_element()
+  }
+
+  /// The volume as a sign: the speaker stays, and what comes out of it changes.
+  /// Waves go out one after the other, and back the other way around; the
+  /// cross opens where they were.
+  fn speaker(&mut self, volume: Option<Volume>, t: &Theme) -> AnyElement {
+    const SIDE: f32 = 18.0;
+    /// Where the waves come from, and the middle of the cross, from the
+    /// sign's own middle.
+    const MOUTH: f32 = -0.5;
+    const CROSS: f32 = 4.5;
+    let level = volume.map_or(1.0, |v| if v.muted { 0.0 } else { v.level });
+    let waves = [level >= 0.005, level >= 0.5];
+    let none = !waves[0];
+    // Which one, whether it is there, how long it waits, where it opens from
+    // and how small it begins.
+    let parts = [
+      ("wave", waves[0], if none { 0.05 } else { 0.0 }, MOUTH, 0.55),
+      ("wave-far", waves[1], on(waves[1]) * 0.07, MOUTH, 0.6),
+      ("cross", none, on(none) * 0.1, CROSS, 0.3),
+    ];
+    let parts = parts.map(|(name, is, wait, from, least)| {
+      let key = Key::new("sound.").join(name);
+      let there = self.m.delayed(key, on(is), SpringCfg::DEFAULT, wait);
+      let size = least + (1.0 - least) * there;
+      layer(div().absolute().inset_0().child(icon(name, SIDE, t.text)))
+        .scale(size)
+        // Scaled about its middle; this makes it about `from`.
+        .offset(from * (1.0 - size), 0.0)
+        .opacity(there.clamp(0.0, 1.0))
+    });
+    div()
+      .relative()
+      .size(px(SIDE))
+      .child(icon("speaker", SIDE, t.text))
+      .children(parts)
       .into_any_element()
   }
 

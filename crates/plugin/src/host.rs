@@ -9,8 +9,8 @@ use std::sync::atomic::Ordering;
 
 use async_channel::{Receiver, Sender};
 use gpui::{
-  App as Gpui, AsyncApp, Bounds, Entity, Global, QuitMode, Render, Task, TitlebarOptions, Window,
-  WindowBounds, WindowId, WindowOptions, px, size,
+  App as Gpui, AsyncApp, Bounds, Entity, Global, Pixels, QuitMode, Render, SharedString, Size,
+  Task, TitlebarOptions, Window, WindowBounds, WindowId, WindowOptions, px, size,
 };
 use lithe::platform::desktop;
 use lithe::platform::identity::{Identified, Identity};
@@ -45,28 +45,55 @@ struct Known {
 
 impl Global for Open {}
 
+/// A window beside an app's own: about one thing, and closed again soon.
+pub struct Sheet {
+  pub title: SharedString,
+  pub bounds: Bounds<Pixels>,
+  pub smallest: Size<Pixels>,
+}
+
 /// Opens a window as all of Winoxide's apps have them.
 pub fn open<V: Render>(
   about: &About,
   cx: &mut Gpui,
   view: impl FnOnce(&mut Window, &mut Gpui) -> Entity<V> + 'static,
 ) -> Opening {
+  let (wide, tall) = about.windows.smallest;
+  let sheet = Sheet {
+    title: about.windows.title.into(),
+    bounds: Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx),
+    smallest: size(px(wide), px(tall)),
+  };
+  window_of(about, sheet, true, cx, view)
+}
+
+/// Opens a window that belongs to the app without being it: asked to come
+/// forward, the app brings another of its windows, or opens one.
+pub fn open_sheet<V: Render>(
+  about: &About,
+  sheet: Sheet,
+  cx: &mut Gpui,
+  view: impl FnOnce(&mut Window, &mut Gpui) -> Entity<V> + 'static,
+) -> Opening {
+  window_of(about, sheet, false, cx, view)
+}
+
+fn window_of<V: Render>(
+  about: &About,
+  sheet: Sheet,
+  main: bool,
+  cx: &mut Gpui,
+  view: impl FnOnce(&mut Window, &mut Gpui) -> Entity<V> + 'static,
+) -> Opening {
   let about = *about;
   let options = WindowOptions {
-    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-      None,
-      size(px(SIZE.0), px(SIZE.1)),
-      cx,
-    ))),
+    window_bounds: Some(WindowBounds::Windowed(sheet.bounds)),
     titlebar: Some(TitlebarOptions {
-      title: Some(about.windows.title.into()),
+      title: Some(sheet.title),
       appears_transparent: true,
       traffic_light_position: None,
     }),
-    window_min_size: Some(size(
-      px(about.windows.smallest.0),
-      px(about.windows.smallest.1),
-    )),
+    window_min_size: Some(sheet.smallest),
     window_background: lithe::platform::mica(),
     app_id: Some(about.windows.taskbar.into()),
     ..Default::default()
@@ -79,7 +106,7 @@ pub fn open<V: Render>(
       arguments: &format!("--open {}", about.id),
     };
     let known = Known {
-      native: desktop::window_id(window),
+      native: desktop::window_id(window).filter(|_| main),
       _identity: Identified::new(window, &identity),
     };
     let id = window.window_handle().window_id();

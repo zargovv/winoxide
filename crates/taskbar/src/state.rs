@@ -838,6 +838,12 @@ impl State {
         let media = (what != "none").then_some(media);
         self.heard(Event::Media(media.into_iter().collect()), cx);
       }
+      // How loud, in percent. Only the sign changes, not the sound.
+      _ if step.starts_with("sound ") => {
+        let level = step[6..].parse().unwrap_or(0.0) / 100.0;
+        let muted = false;
+        self.heard(Event::Volume(Some(Volume { level, muted })), cx);
+      }
       _ if step.starts_with("crowd ") => {
         let many = step[6..].parse::<usize>().unwrap_or_default();
         self.pins.extend((0..many).map(|i| Pin {

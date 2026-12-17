@@ -14,7 +14,7 @@ use gpui::{AnyWindowHandle, Task};
 
 pub use control::{Control, Value, What};
 pub use door::{Ask, Door, Home, Link};
-pub use host::{More, open};
+pub use host::{More, Sheet, open, open_sheet};
 pub use pulse::PATIENCE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

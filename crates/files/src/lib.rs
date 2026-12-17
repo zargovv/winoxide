@@ -8,6 +8,7 @@ mod list;
 mod menu;
 mod pictures;
 mod places;
+mod sheet;
 mod sweep;
 mod tabs;
 

@@ -26,6 +26,20 @@ pub fn size(v: u64) -> String {
   }
 }
 
+/// A number in full: "1,234,567".
+#[must_use]
+pub fn exact(n: u64) -> String {
+  let digits = n.to_string();
+  let mut out = String::new();
+  for (i, d) in digits.chars().enumerate() {
+    if i > 0 && (digits.len() - i).is_multiple_of(3) {
+      out.push(',');
+    }
+    out.push(d);
+  }
+  out
+}
+
 /// "1 item", "3 items".
 #[must_use]
 pub fn count(n: usize, one: &str) -> String {
@@ -48,6 +62,12 @@ mod tests {
     assert_eq!(size(5 << 20), "5.0 MB");
     assert_eq!(size(250 << 30), "250 GB");
     assert_eq!(size(5 << 40), "5.0 TB");
+  }
+
+  #[test]
+  fn numbers_in_full_have_commas() {
+    let all = [0, 999, 1000, 1_234_567].map(exact);
+    assert_eq!(all, ["0", "999", "1,000", "1,234,567"]);
   }
 
   #[test]

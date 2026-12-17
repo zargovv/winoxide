@@ -725,6 +725,15 @@ pub fn menus<V: MenuHost>(
   }
   all.shown.retain(|s| !s.panels.is_empty());
   *host.menus() = all;
+  // Whoever asked for a menu with the right button gets rid of it with that.
+  let shut = lithe::second_press(cx, |v: &mut V, cx| {
+    let open = v.menus().is_open();
+    if open {
+      v.turned_away(cx);
+    }
+    open
+  });
+  out.push(shut.into_any_element());
   out
 }
 

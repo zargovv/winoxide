@@ -140,7 +140,7 @@ pub struct Explorer {
 
   /// Asks for another window.
   more: More,
-  helpers: Helpers,
+  pub helpers: Helpers,
   pub jobs: Vec<Under>,
   next_job: u64,
   pub notice: Option<Notice>,
@@ -705,6 +705,8 @@ impl Explorer {
     match word {
       Word::Waiting(who) => self.jobs[at].waiting = Some(who),
       Word::Offer(offer) => self.offered.take(id, offer),
+      // Not for a job of this window.
+      Word::Fact(_) | Word::Picture(..) => {}
       Word::Offered => self.show_offers(id, cx),
       Word::Done => {
         let Under { job, .. } = self.jobs.remove(at);
@@ -717,6 +719,7 @@ impl Explorer {
             | Job::Terminal(_)
             | Job::Reveal(_)
             | Job::Properties(_)
+            | Job::Facts(_)
             | Job::Keep { .. }
             // Asked for with every menu, and seldom chosen from.
             | Job::Offers { .. }
@@ -878,6 +881,11 @@ impl Explorer {
     self.more.window(at.to_path_buf());
   }
 
+  /// Done with the next frame, which has the window.
+  pub fn wish_for(&mut self, act: Do) {
+    self.wish = Some(Wish::Choose(act));
+  }
+
   fn control_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     let shift = e.keystroke.modifiers.shift;
     match e.keystroke.key.as_str() {
@@ -950,7 +958,7 @@ impl Explorer {
         "left" => self.go_back(cx),
         "right" => self.go_forward(cx),
         "up" => self.go_up(cx),
-        "enter" => self.show_properties(cx),
+        "enter" => self.show_properties(window, cx),
         _ => {}
       }
       return;
@@ -1097,6 +1105,9 @@ impl Explorer {
       cx.notify();
       return;
     }
+    if self.demo_sheet(name, arg, cx) {
+      return cx.notify();
+    }
     match name {
       "go" => self.go(PathBuf::from(arg), cx),
       "back" => self.go_back(cx),
@@ -1231,7 +1242,7 @@ fn about(job: &Job) -> String {
     Job::Keep { paths, .. } => format!("{} not on the clipboard", describe(paths)),
     Job::Paste(_) => "Not pasted".into(),
     Job::Properties(p) => format!("No properties of {}", describe(p)),
-    Job::Offers { .. } => "Not done".into(),
+    Job::Offers { .. } | Job::Facts(_) => "Not done".into(),
   }
 }
 

@@ -135,7 +135,7 @@ impl Filled {
         label,
         enabled: !info.fState.contains(MFS_DISABLED),
         apart,
-        picture: picture(info.hbmpItem),
+        picture: picture(info.hbmpItem, 64),
       }));
       apart = false;
       if leads {
@@ -484,10 +484,9 @@ fn plain(label: &str) -> String {
   out.trim().to_string()
 }
 
-/// A menu item's picture, centered in a square.
-fn picture(bitmap: HBITMAP) -> Option<(u32, Vec<u8>)> {
-  /// Menu pictures are 16 to 64 pixels; a number this small isn't one but
-  /// stands for one of Windows' own.
+/// A picture no larger than `most`, centered in a square.
+pub fn picture(bitmap: HBITMAP, most: i32) -> Option<(u32, Vec<u8>)> {
+  /// A number this small isn't one but stands for one of Windows' own.
   const SYSTEM: isize = 16;
   let handle = bitmap.0 as isize;
   if (-1..SYSTEM).contains(&handle) {
@@ -502,7 +501,7 @@ fn picture(bitmap: HBITMAP) -> Option<(u32, Vec<u8>)> {
       return None;
     }
     let (w, h) = (about.bmWidth, about.bmHeight.abs());
-    if !(1..=64).contains(&w) || !(1..=64).contains(&h) {
+    if !(1..=most).contains(&w) || !(1..=most).contains(&h) {
       return None;
     }
     let mut info = BITMAPINFO {

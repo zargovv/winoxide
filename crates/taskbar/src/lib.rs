@@ -68,16 +68,20 @@ const ICONS: lithe::assets::Files = &[
     include_bytes!("../../../assets/taskbar/start.svg"),
   ),
   (
-    "loud.svg",
-    include_bytes!("../../../assets/taskbar/loud.svg"),
+    "speaker.svg",
+    include_bytes!("../../../assets/taskbar/speaker.svg"),
   ),
   (
-    "quiet.svg",
-    include_bytes!("../../../assets/taskbar/quiet.svg"),
+    "wave.svg",
+    include_bytes!("../../../assets/taskbar/wave.svg"),
   ),
   (
-    "muted.svg",
-    include_bytes!("../../../assets/taskbar/muted.svg"),
+    "wave-far.svg",
+    include_bytes!("../../../assets/taskbar/wave-far.svg"),
+  ),
+  (
+    "cross.svg",
+    include_bytes!("../../../assets/taskbar/cross.svg"),
   ),
   (
     "battery.svg",

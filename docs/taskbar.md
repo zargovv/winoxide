@@ -350,5 +350,6 @@ Wanted, in no fixed order. Nothing of it is built.
 - **Our own panels** for Start, the volume and notifications, in place of asking
   Windows for its. Winoxide itself then lives in Start.
 - **More widgets**, such as the weather.
-- **Our own windows in place of Windows' popups**: Explorer's Properties first.
-  `look::question` is the start of it.
+- **Our own windows in place of Windows' popups.** Explorer's Properties is the
+  first (`sheet.rs`), and `look::question` asks. Next could be "Open with", the
+  progress of copying, and what to do about a name that is taken.

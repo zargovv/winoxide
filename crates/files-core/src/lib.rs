@@ -2,6 +2,7 @@
 //! for a disk or another program runs on a thread or in a process of its own
 //! (see `docs/decisions.md`).
 
+pub mod about;
 pub mod folder;
 pub mod format;
 pub mod helper;

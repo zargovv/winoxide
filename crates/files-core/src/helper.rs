@@ -124,7 +124,13 @@ impl Helpers {
     let mut last = Word::Failed("The helper stopped unexpectedly".into());
     for line in output.into_iter().flat_map(|o| BufReader::new(o).lines()) {
       match Word::parse(&line?) {
-        Some(w @ (Word::Waiting(_) | Word::Offer(_) | Word::Offered)) => {
+        Some(
+          w @ (Word::Waiting(_)
+          | Word::Offer(_)
+          | Word::Offered
+          | Word::Fact(_)
+          | Word::Picture(..)),
+        ) => {
           let _ = tx.send_blocking(w);
         }
         Some(w) => last = w,

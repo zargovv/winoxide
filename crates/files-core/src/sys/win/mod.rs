@@ -1,6 +1,8 @@
 //! Windows.
 
+mod about;
 mod drag;
+mod facts;
 mod linger;
 mod offers;
 mod ops;
@@ -18,7 +20,8 @@ use windows::Win32::Globalization::{
   DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
 };
 use windows::Win32::Storage::FileSystem::{
-  FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM,
+  FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_OFFLINE,
+  FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_SYSTEM,
 };
 use windows::Win32::System::LibraryLoader::{
   GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
@@ -35,6 +38,7 @@ use windows::core::{Error, HSTRING, PCSTR, PCWSTR, w};
 use crate::job::Job;
 use crate::path::Held;
 
+pub use about::{cluster, disk, is_blocked, mark, marks, on_disk, unblock, why};
 pub use places::{ask, drives, places};
 pub use watch::Watch;
 
@@ -89,6 +93,7 @@ pub fn perform(job: &Job) -> Result<(), String> {
   match job {
     Job::Drag(paths) => drag::out(paths),
     Job::Offers { within, paths, all } => offers::serve(within, paths, *all),
+    Job::Facts(path) => facts::serve(path),
     other => ops::perform(other),
   }
   .or_else(|e| {
@@ -140,6 +145,12 @@ pub fn traits(_path: &Path, meta: &std::fs::Metadata, _label: &str) -> (bool, bo
     a & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
     a & (FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0) != 0,
   )
+}
+
+/// Whether what is in it is still in the cloud: reading it would fetch it.
+fn is_away(path: &Path) -> bool {
+  let away = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+  std::fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & away.0 != 0)
 }
 
 /// A date and time the way the user's region writes them.

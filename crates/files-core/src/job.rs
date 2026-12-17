@@ -41,6 +41,9 @@ pub enum Job {
   OpenWith(PathBuf),
   /// Windows' own sheet about them.
   Properties(Vec<PathBuf>),
+  /// Finds out what only other programs' code knows of a file: its picture,
+  /// its tags, what opens it.
+  Facts(PathBuf),
   /// A command line there.
   Terminal(PathBuf),
   /// What other programs offer to do with `paths`, or with the folder itself
@@ -100,6 +103,7 @@ impl Job {
       Job::Paste(to) => ("paste", vec![to.as_os_str()]),
       Job::OpenWith(path) => ("with", vec![path.as_os_str()]),
       Job::Properties(paths) => ("properties", refs(None, paths)),
+      Job::Facts(path) => ("facts", vec![path.as_os_str()]),
       Job::Terminal(path) => ("terminal", vec![path.as_os_str()]),
       Job::Offers { within, paths, all } => (
         if *all { "all" } else { "offers" },
@@ -136,6 +140,7 @@ impl Job {
     let mut next = || parts.next().ok_or_else(bad);
     Ok(match kind.to_str().ok_or_else(bad)? {
       "open" => Job::Open(next()?.into()),
+      "facts" => Job::Facts(next()?.into()),
       "reveal" => Job::Reveal(next()?.into()),
       "paste" => Job::Paste(next()?.into()),
       "with" => Job::OpenWith(next()?.into()),
@@ -211,10 +216,7 @@ impl Offer {
       u8::from(self.enabled),
       u8::from(self.apart)
     );
-    for b in bytes {
-      // Writing to text can't fail.
-      let _ = write!(out, "{b:02x}");
-    }
+    out.push_str(&hex(bytes));
     out.push(' ');
     out.push_str(&one_line(&self.label));
     out
@@ -226,25 +228,71 @@ impl Offer {
     let id = parts.next()?.parse().ok()?;
     let [enabled, apart] = [parts.next()?, parts.next()?].map(|f| f == "1");
     let side: u32 = parts.next()?.parse().ok()?;
-    let hex = parts.next()?.as_bytes();
-    let bytes: Option<Vec<u8>> = hex
-      .chunks(2)
-      .map(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())
-      .collect();
-    let whole = side > 0 && side <= 256 && hex.len() == (side * side * 8) as usize;
+    let bytes = pixels(side, parts.next()?);
     Some(Self {
       depth,
       id,
       enabled,
       apart,
-      picture: bytes.filter(|_| whole).map(|b| (side, b)),
+      picture: bytes.map(|b| (side, b)),
       label: parts.next()?.into(),
     })
   }
 }
 
+fn hex(bytes: &[u8]) -> String {
+  let mut out = String::with_capacity(bytes.len() * 2);
+  for b in bytes {
+    // Writing to text can't fail.
+    let _ = write!(out, "{b:02x}");
+  }
+  out
+}
+
+/// A square picture, if all of it is there.
+fn pixels(side: u32, hex: &str) -> Option<Vec<u8>> {
+  let whole = (1..=256).contains(&side) && hex.len() == (side * side * 8) as usize;
+  let bytes = hex.as_bytes().chunks(2).filter(|_| whole);
+  let bytes = bytes.map(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+  bytes.collect::<Option<Vec<u8>>>().filter(|_| whole)
+}
+
 fn one_line(s: &str) -> String {
   s.replace(['\r', '\n'], " ")
+}
+
+/// How many pixels wide and tall the picture of a file is.
+pub const FACTS_SIDE: u32 = 112;
+
+/// Something known about a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fact {
+  /// The heading it belongs under, as Windows calls it. None for what stands
+  /// by itself.
+  pub group: String,
+  pub label: String,
+  pub value: String,
+}
+
+impl Fact {
+  fn line(&self) -> String {
+    let part = |s: &str| one_line(s).replace('\t', " ");
+    let Self {
+      group,
+      label,
+      value,
+    } = self;
+    format!("fact {}\t{}\t{}", part(group), part(label), part(value))
+  }
+
+  fn parse(rest: &str) -> Option<Self> {
+    let mut parts = rest.splitn(3, '\t').map(String::from);
+    Some(Self {
+      group: parts.next()?,
+      label: parts.next()?,
+      value: parts.next()?,
+    })
+  }
 }
 
 /// A line a helper writes.
@@ -253,6 +301,9 @@ pub enum Word {
   /// The button is up, but this program hasn't answered yet.
   Waiting(String),
   Offer(Offer),
+  Fact(Fact),
+  /// A file's picture: its side, and blue, green, red, alpha.
+  Picture(u32, Vec<u8>),
   /// That was all of them.
   Offered,
   Done,
@@ -265,6 +316,8 @@ impl Word {
     match self {
       Word::Waiting(who) => format!("waiting {}", one_line(who)),
       Word::Offer(o) => o.line(),
+      Word::Fact(f) => f.line(),
+      Word::Picture(side, bytes) => format!("picture {side} {}", hex(bytes)),
       Word::Offered => "offered".into(),
       Word::Done => "done".into(),
       Word::Failed(why) => format!("failed {}", one_line(why)),
@@ -277,6 +330,12 @@ impl Word {
     match word {
       "waiting" => Some(Word::Waiting(rest.into())),
       "offer" => Offer::parse(rest).map(Word::Offer),
+      "fact" => Fact::parse(rest).map(Word::Fact),
+      "picture" => {
+        let (side, bytes) = rest.split_once(' ')?;
+        let side = side.parse().ok()?;
+        pixels(side, bytes).map(|b| Word::Picture(side, b))
+      }
       "offered" => Some(Word::Offered),
       "done" => Some(Word::Done),
       "failed" => Some(Word::Failed(rest.into())),
@@ -324,6 +383,7 @@ mod tests {
       Job::OpenWith(to.clone()),
       Job::Terminal(to.clone()),
       Job::Properties(vec![to.clone()]),
+      Job::Facts(to.clone()),
       Job::Offers {
         within: to.clone(),
         paths: Vec::new(),
@@ -369,6 +429,12 @@ mod tests {
         picture: Some((1, vec![0, 9, 255, 16])),
       }),
       Word::Failed("no".into()),
+      Word::Picture(1, vec![1, 2, 3, 255]),
+      Word::Fact(Fact {
+        group: "Image".into(),
+        label: "Width".into(),
+        value: "640 pixels".into(),
+      }),
     ] {
       assert_eq!(Word::parse(&w.line()), Some(w));
     }

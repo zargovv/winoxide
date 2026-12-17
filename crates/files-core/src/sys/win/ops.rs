@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
+use windows::Win32::Foundation::{ERROR_CANCELLED, GlobalFree, HGLOBAL};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows::Win32::System::Com::{
   CLSCTX_ALL, CoCreateInstance, DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0,
@@ -21,13 +21,13 @@ use windows::Win32::UI::Shell::{
   BHID_DataObject, CFSTR_PREFERREDDROPEFFECT, FILEOPERATION_FLAGS, FOF_ALLOWUNDO,
   FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING,
   FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT, FileOperation,
-  IFileOperation, ILFree, IShellItem, IShellItemArray, SEE_MASK_NOASYNC,
-  SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists, SHELLEXECUTEINFOW,
-  SHMultiFileProperties, SHOP_FILEPATH, SHObjectProperties, SHOpenFolderAndSelectItems,
-  SHParseDisplayName, ShellExecuteExW,
+  IFileOperation, ILFree, IShellItem, IShellItemArray, OAIF_ALLOW_REGISTRATION, OAIF_EXEC,
+  OPENASINFO, SEE_MASK_NOASYNC, SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists,
+  SHELLEXECUTEINFOW, SHMultiFileProperties, SHOP_FILEPATH, SHObjectProperties,
+  SHOpenFolderAndSelectItems, SHOpenWithDialog, SHParseDisplayName, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{Error, Interface as _, PCWSTR, Result, w};
+use windows::core::{Error, Interface as _, PCWSTR, Result};
 
 use super::{linger, wide};
 use crate::job::Job;
@@ -113,7 +113,7 @@ pub fn perform(job: &Job) -> Result<()> {
   // SAFETY: COM calls on live objects, with text that outlives them.
   unsafe {
     match job {
-      Job::Drag(_) | Job::Offers { .. } => Ok(()),
+      Job::Drag(_) | Job::Offers { .. } | Job::Facts(_) => Ok(()),
       Job::Copy { paths, to } => {
         let (items, dest) = (Ids::of(paths)?.items()?, item(to)?);
         with_engine(collisions(paths, to), |e| e.CopyItems(&items, &dest))
@@ -149,8 +149,8 @@ pub fn perform(job: &Job) -> Result<()> {
           )
         })
       }
-      Job::Open(path) => open(path, PCWSTR::null()),
-      Job::OpenWith(path) => open(path, w!("openas")),
+      Job::Open(path) => open(path),
+      Job::OpenWith(path) => open_with(path),
       Job::Properties(paths) => properties(paths),
       Job::Terminal(path) => terminal(path),
       Job::Reveal(path) => {
@@ -196,14 +196,30 @@ fn terminal(path: &Path) -> Result<()> {
     .map_err(Error::from)
 }
 
-fn open(path: &Path, verb: PCWSTR) -> Result<()> {
+/// Asks with which program, and opens it. The verb `openas` only knows files
+/// that no program is there for yet.
+fn open_with(path: &Path) -> Result<()> {
+  let file = wide(path);
+  let info = OPENASINFO {
+    pcszFile: PCWSTR(file.as_ptr()),
+    pcszClass: PCWSTR::null(),
+    oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC,
+  };
+  // SAFETY: the path outlives the call.
+  let asked = unsafe { SHOpenWithDialog(None, &raw const info) };
+  match asked {
+    Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(()),
+    other => other,
+  }
+}
+
+fn open(path: &Path) -> Result<()> {
   let file = wide(path);
   let within = path.parent().map(wide).unwrap_or_default();
   let mut info = SHELLEXECUTEINFOW {
     cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
     // This process ends right after.
     fMask: SEE_MASK_NOASYNC,
-    lpVerb: verb,
     lpFile: PCWSTR(file.as_ptr()),
     lpDirectory: PCWSTR(within.as_ptr()),
     nShow: SW_SHOWNORMAL.0,

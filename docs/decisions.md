@@ -168,3 +168,16 @@ still hold us.
 46. **Deleting for good is asked by us**, in the window, and done by Windows' engine
     without asking again. Windows still says what is in the way. What is too large
     for the Recycle Bin is still asked about by Windows.
+47. **The second right click only closes the menu**, even where another menu could
+    open. On the bar and in lists everything answers the right button, so there was
+    hardly a spot left to get rid of a menu. It costs a click to go from one thing's
+    menu to another's.
+48. **Properties: we read what is plain, a helper reads the rest.** Names, dates,
+    sizes and switches are read and set on a thread of their own. A file's picture
+    and its details come from other programs' code, so that runs in a helper, as
+    all of it does. What is still in the cloud isn't fetched for it.
+49. **Links are counted, not followed**, when a folder's size is added up: what is
+    behind them is somewhere else, and may lead back.
+50. **Another program is chosen in Windows' "Open with".** Windows refuses to let
+    programs change what opens a kind of file ("go to Settings"), and getting around
+    that is what we don't do. "Always" in its dialog changes it.
