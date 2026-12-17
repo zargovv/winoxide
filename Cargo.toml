@@ -20,6 +20,8 @@ plugin = { path = "crates/plugin" }
 settings = { path = "crates/settings" }
 files = { path = "crates/files" }
 tasks = { path = "crates/tasks" }
+picker = { path = "crates/picker" }
+screen = { path = "crates/screen" }
 shutter = { path = "crates/shutter" }
 shutter-core = { path = "crates/shutter-core" }
 taskbar = { path = "crates/taskbar" }
@@ -75,6 +77,12 @@ codegen-backend = "llvm"
 codegen-backend = "llvm"
 
 [profile.dev.package.settings]
+codegen-backend = "llvm"
+
+[profile.dev.package.picker]
+codegen-backend = "llvm"
+
+[profile.dev.package.screen]
 codegen-backend = "llvm"
 
 [profile.dev.package.shutter]

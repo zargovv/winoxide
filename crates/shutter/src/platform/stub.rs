@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::RgbaImage;
+use shutter_core::Rect;
 use shutter_core::pixels::OwnedPlane;
 use shutter_core::roll::Stamp;
 use shutter_core::targets::Scene;
-use shutter_core::{Pt, Rect};
 
 use super::{CursorShot, Monitor};
 
@@ -27,11 +27,6 @@ pub fn unseen() -> Unseen {
 #[must_use]
 pub fn capture(monitors: &[Monitor]) -> Vec<OwnedPlane> {
   super::card::capture(monitors)
-}
-
-#[must_use]
-pub fn cursor_pos() -> Pt {
-  Pt::new(500.0, 400.0)
 }
 
 #[must_use]
@@ -65,20 +60,6 @@ pub fn runs_elsewhere() -> bool {
   false
 }
 
-#[must_use]
-#[expect(
-  clippy::unnecessary_wraps,
-  reason = "the same signature as the Windows backend"
-)]
-pub fn window_id(_: &gpui::Window) -> Option<isize> {
-  Some(0)
-}
-pub fn place_overlay(_: isize, _: Rect) {}
-pub fn focus(window: &gpui::Window) {
-  window.activate_window();
-}
-pub fn hide(_: &gpui::Window) {}
-pub fn let_through(_: &[isize]) {}
 /// The language of the user's locale (`LC_ALL`, `LC_MESSAGES`, `LANG`).
 #[must_use]
 pub fn system_language() -> crate::i18n::Lang {

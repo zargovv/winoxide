@@ -304,3 +304,14 @@ still hold us.
     from the panel as it grew, which let one wrap to another row on the way.
 98. **An end belongs to one opening of the switcher.** It was one flag for all, so pressing Alt+Tab again while it
     closed could be taken for a press nobody answered, and went to Windows.
+99. **The color picker freezes the screens** instead of following a live one. A menu or a tooltip would
+    close at the click, and a video would have moved on; and it needs neither a hook on the mouse nor a window
+    that hides from recordings.
+100. **A tool may draw, but only while it is used.** The picker's thread sleeps until the shortcut, starts
+    gpui then, and gives it back a minute after the last color.
+101. **Shutter and the picker share `crates/screen`**: taking the screens and laying windows over them was
+    Shutter's. What it draws on them stayed there.
+102. **Color names come from Oklab, hue before lightness.** In RGB a pale blue is nearest to a gray. Grays
+    are named only by grays, or a page's background would be called after a flower.
+103. **What is remembered is written in order.** Two quick clicks wrote the same file at once, and the first could
+    win.

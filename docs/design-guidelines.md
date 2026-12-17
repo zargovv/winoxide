@@ -132,6 +132,14 @@ leads somewhere by itself.
 - In full screen all else is black, the controls float and leave with the pointer once it rests.
 - What can't be shown is said in words, with what can be done: again, with another app, in Explorer.
 
+## Color picker
+
+- **The pixel is never covered.** The card goes with the pointer, below it, and above where there is no room.
+- One card for everything: it unfolds into the list of formats, and folds into what was copied.
+- The pointer follows the hand at once; only the card's shape is on springs.
+- What was copied is said in full, where the hand is, on the real screen.
+- A hint says what the buttons do until the list was opened once.
+
 ## Properties
 
 A small window of Explorer's own, for one file or many, a folder or a disk.

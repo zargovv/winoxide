@@ -3383,6 +3383,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
+name = "picker"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "keys",
+ "lithe",
+ "look",
+ "plugin",
+ "screen",
+ "settings",
+ "shutter-core",
+]
+
+[[package]]
 name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4113,6 +4130,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
+name = "screen"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "plugin",
+ "raw-window-handle",
+ "shutter-core",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4281,8 +4309,8 @@ dependencies = [
  "look",
  "lyon",
  "plugin",
- "raw-window-handle",
  "resvg 0.45.1",
+ "screen",
  "serde",
  "serde_json",
  "settings",
@@ -5928,6 +5956,7 @@ dependencies = [
  "lithe",
  "lithe-build",
  "look",
+ "picker",
  "plugin",
  "settings",
  "shutter",

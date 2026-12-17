@@ -1,0 +1,24 @@
+[package]
+name = "screen"
+description = "The screens frozen, and windows laid over them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+shutter-core.workspace = true
+gpui.workspace = true
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+plugin.workspace = true
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Threading",
+  "Win32_UI_HiDpi",
+  "Win32_UI_WindowsAndMessaging",
+] }

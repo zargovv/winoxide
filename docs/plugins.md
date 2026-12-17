@@ -103,7 +103,7 @@ pub enum What { Act(glyph), Switch(bool), Choice(names, which) }
   (`crates/settings`), and `winoxide.txt` for which background plugins are on.
 
 Explorer, Task Manager and Viewer are apps; the taskbar and Shutter run in the
-background. Shutter's keyboard hook needs a thread that does nothing else: one
+background; Cursor and the [color picker](picker.md) are tools. Shutter's keyboard hook needs a thread that does nothing else: one
 that is slow to answer delays every key typed in Windows.
 
 ## Order
@@ -186,9 +186,3 @@ From what Windows documents; not tried yet.
 - **CPU temperature.** Windows has no dependable official source; tools that
   show it usually install a kernel driver. That is the kind of risk Winoxide
   avoids, so it stays out until there is a clean way.
-
-## Planned
-
-- **A color picker**, the second tool. Alt and the backtick key at first. The wheel zooms a box under the
-  cursor; it shows the color's name and its hex code. How colors are shown and copied is
-  chosen for each format.

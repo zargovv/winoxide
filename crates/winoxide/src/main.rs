@@ -53,6 +53,7 @@ const ICONS: lithe::assets::Files = glyphs!(
   "tray" in "taskbar",
   "performance" in "icons",
   "kept" in "icons",
+  "picker" in "picker",
   "keys" in "icons",
 );
 

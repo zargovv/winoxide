@@ -1,0 +1,21 @@
+[package]
+name = "picker"
+description = "Picks a color from the screen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+keys.workspace = true
+look.workspace = true
+plugin.workspace = true
+screen.workspace = true
+settings.workspace = true
+shutter-core.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+lithe.workspace = true
+async-channel.workspace = true
+image.workspace = true

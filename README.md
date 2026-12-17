@@ -18,11 +18,14 @@ taskbar can be switched on in its menu.
 | `crates/shutter`, `crates/shutter-core` | Screenshots |
 | `crates/taskbar` | The floating taskbar, and Windows' own put aside while it runs |
 | `crates/cursor` | The cursor kept on one screen |
+| `crates/picker` | Colors picked from the screen |
+| `crates/screen` | The screens frozen, and windows laid over them: for Shutter and the picker |
 | `crates/keys` | Shortcuts from anywhere: which can be had, and who has which |
 | `crates/look` | What they share on screen: colors, buttons, menus |
 | `crates/icons` | Icons of programs and file types |
 | `docs/decisions.md` | How they stay responsive and safe |
 | `docs/cursor.md` | How the cursor is kept |
+| `docs/picker.md` | The color picker |
 | `docs/plugins.md`, `docs/taskbar.md` | Where this is going |
 | `docs/design-guidelines.md` | Identity and rules |
 
@@ -97,6 +100,11 @@ can also be one panel (Taskbar, "A click on the tray opens").
 let it go. It has a button at the edge of the menu, beside the Task Manager's. While the cursor is kept, Start has a
 small lock on it.
 
+**Color picker** (`` Alt+` ``, or its button beside Cursor's) shows the pixels under the pointer up close, with the color's
+name and codes. The wheel zooms, a click copies, and a right-click opens all formats: how each is
+written, which are shown, and which one a click copies. The screen is frozen meanwhile, so menus and videos
+can be picked from.
+
 **Alt+Tab** shows the open windows live, the last used first. Tab, the arrows or the mouse choose, Esc
 leaves it, Delete closes a window. It can be switched off under Taskbar; then, and under a
 full-screen app or over an administrator's program, it is Windows' own.
@@ -116,6 +124,7 @@ For checks: `TASKS_DEMO` / `FILES_DEMO` run scripted steps and `TASKS_TRACE` /
 sampler sees. `files-core`'s example `stuck` is a drop target that hangs;
 `FILES_REHEARSE_DRAG` drags onto it without a mouse. `SHUTTER_DEMO` scripts Shutter
 (its own pictures folder, the clipboard left alone), `TASKBAR_DEMO` the taskbar, `VIEWER_DEMO` the Viewer (`VIEWER_TRACE` says how long files took);
+`PICKER_DEMO` the color picker, on a screen of its own making;
 `CURSOR_DRY=1` has Cursor only say
 what it would do, and `CURSOR_DEMO` scripts its window. `WINOXIDE_TASKBAR=leave` keeps Windows' own where it is. `WINOXIDE_STATE` names another
 folder for what is remembered. `WINOXIDE_APART=<name>` makes a run of its own beside the

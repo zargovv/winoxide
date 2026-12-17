@@ -19,16 +19,18 @@ pub enum App {
   Shutter,
   Taskbar,
   Cursor,
+  Picker,
 }
 
 impl App {
-  pub const ALL: [Self; 6] = [
+  pub const ALL: [Self; 7] = [
     Self::Explorer,
     Self::Tasks,
     Self::Viewer,
     Self::Shutter,
     Self::Taskbar,
     Self::Cursor,
+    Self::Picker,
   ];
 
   fn plugin(self) -> &'static dyn Plugin {
@@ -39,6 +41,7 @@ impl App {
       Self::Shutter => &shutter::Screenshots,
       Self::Taskbar => &taskbar::Bar,
       Self::Cursor => &cursor::Cursor,
+      Self::Picker => &picker::ColorPicker,
     }
   }
 

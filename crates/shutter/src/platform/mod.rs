@@ -22,18 +22,8 @@ mod stub;
 #[cfg(not(target_os = "windows"))]
 pub use stub::*;
 
-/// One monitor, in capture space (physical pixels).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Monitor {
-  /// Its index among the system's monitors (gpui's `DisplayId`).
-  pub index: usize,
-  pub rect: Rect,
-  /// Without the taskbar.
-  pub work: Rect,
-  /// Physical pixels per logical pixel (1.5 at 150 %).
-  pub scale: f32,
-  pub primary: bool,
-}
+pub use screen::Monitor;
+pub use screen::{cursor_pos, focus, hide, let_through, place_overlay, trace, window_id};
 
 /// The cursor as it was at the moment of the capture.
 #[derive(Clone, Debug)]
@@ -146,16 +136,6 @@ pub fn load_settings() -> shutter_core::settings::Settings {
   let ours = settings_path().filter(|p| p.exists());
   let file = ours.unwrap_or_else(|| config_dir().join("settings.json"));
   shutter_core::settings::Settings::load(&file)
-}
-
-/// A line on stderr when `SHUTTER_TRACE` is set (development).
-pub fn trace(what: impl FnOnce() -> String) {
-  static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-  static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-  let start = START.get_or_init(std::time::Instant::now);
-  if *ON.get_or_init(|| std::env::var("SHUTTER_TRACE").is_ok_and(|v| !v.is_empty())) {
-    eprintln!("shutter {:>6} ms: {}", start.elapsed().as_millis(), what());
-  }
 }
 
 /// A scripted development run (`SHUTTER_DEMO`): no greeting, its own pictures

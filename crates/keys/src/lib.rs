@@ -11,13 +11,38 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use gpui::Keystroke;
 use lithe::Shortcut;
 #[cfg(target_os = "windows")]
-pub use win::{chord, is_free};
+pub use win::{Hearing, chord, is_free};
 
 /// Not Windows: nobody has any.
 #[cfg(not(target_os = "windows"))]
 #[must_use]
 pub fn is_free(_: &Shortcut) -> bool {
   true
+}
+
+/// What [`Hearing`] hears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heard {
+  Pressed,
+  /// Another program has the shortcut: it won't be heard.
+  Taken,
+}
+
+/// Not Windows: nothing is ever heard.
+#[cfg(not(target_os = "windows"))]
+pub struct Hearing;
+
+#[cfg(not(target_os = "windows"))]
+impl Hearing {
+  /// # Errors
+  /// Never here.
+  pub fn start(
+    _: &'static str,
+    _: &Shortcut,
+    _: impl Fn(Heard) + Send + 'static,
+  ) -> std::io::Result<Self> {
+    Ok(Self)
+  }
 }
 
 /// Windows keeps these whatever.
