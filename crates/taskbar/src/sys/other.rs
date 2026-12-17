@@ -84,6 +84,7 @@ pub fn now() -> Now {
 }
 
 pub fn keep_out_of_focus(_id: isize) {}
+pub fn let_through(_id: isize) {}
 pub fn under_ours(_id: isize, _bars: &[isize]) {}
 pub fn forward(_id: isize) {}
 pub fn minimize(_id: isize) {}
@@ -198,6 +199,26 @@ impl Tray {
   pub fn press(&self, _: u64, _: Press, _: Point<f32>, _: Bounds<f32>) -> Result<(), String> {
     Ok(())
   }
+}
+
+pub struct TabKey;
+
+impl TabKey {
+  pub fn start(_events: Events<Event>) -> std::io::Result<Self> {
+    Ok(Self)
+  }
+  pub fn ask(_on: bool) {}
+  pub fn answer() {}
+  pub fn done() {}
+}
+
+impl Drop for TabKey {
+  fn drop(&mut self) {}
+}
+
+#[must_use]
+pub fn alt_held() -> bool {
+  false
 }
 
 pub struct WinKey;

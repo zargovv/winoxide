@@ -8,8 +8,14 @@
 //!
 //! An app that found Explorer's before ours was there keeps to it until it
 //! starts again.
+//!
+//! Development: `TASKBAR_BUTTONS` names a file that gets a line for whatever apps
+//! send here, but not the words on it.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -23,9 +29,9 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
   AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
   DestroyIcon, DestroyWindow, EnumWindows, GetPropW, HMENU, HWND_MESSAGE, IsWindow,
-  IsWindowVisible, MSGFLT_ALLOW, PostMessageW, RegisterClassW, RegisterWindowMessageW, RemovePropW,
-  SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetPropW, WINDOW_EX_STYLE, WM_COMMAND, WM_USER, WNDCLASSW,
-  WS_POPUP,
+  IsWindowVisible, KillTimer, MSGFLT_ALLOW, PostMessageW, RegisterClassW, RegisterWindowMessageW,
+  RemovePropW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetPropW, SetTimer, WINDOW_EX_STYLE,
+  WM_COMMAND, WM_USER, WNDCLASSW, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -45,9 +51,14 @@ const OTHERS: [u32; 3] = [WM_USER + 80, WM_USER + 81, WM_USER + 85];
 /// More is nothing an app would send.
 const MOST: usize = 1 << 20;
 const EXPLORER: u32 = 1000;
+/// A new window has sent its buttons by then, if it heard Explorer's word that
+/// it can. Some aren't ready to listen when that comes.
+const LATE: Duration = Duration::from_millis(2500);
 
 thread_local! {
   static SHELF: RefCell<Shelf> = RefCell::default();
+  /// The windows there are: those that are new, since when.
+  static KNOWN: RefCell<HashMap<isize, Option<Instant>>> = RefCell::default();
 }
 
 /// Is named by our tray's window for as long as this is there.
@@ -98,30 +109,101 @@ impl Band {
   /// Tells the apps that there is a taskbar, as Explorer does for each button
   /// it makes: they send theirs again.
   pub fn ask() {
-    unsafe extern "system" fn each(h: HWND, msg: LPARAM) -> BOOL {
-      // SAFETY: only leaves a message, which programs that don't know it
-      // ignore.
-      unsafe {
-        if IsWindowVisible(h).as_bool() {
-          let _ = PostMessageW(Some(h), msg.0 as u32, WPARAM(0), LPARAM(0));
-        }
-      }
-      BOOL(1)
+    let all = windows();
+    for h in &all {
+      made(*h);
     }
-    // SAFETY: the call above, for each window there is.
-    unsafe {
-      let made = RegisterWindowMessageW(w!("TaskbarButtonCreated"));
-      let _ = EnumWindows(Some(each), LPARAM(made as isize));
-    }
+    KNOWN.set(all.into_iter().map(|h| (h, None)).collect());
   }
 
-  /// Forgets windows that are gone.
+  /// Forgets windows that are gone, and has a look at new ones after a while.
   pub fn prune() {
+    let all = windows();
+    let new = KNOWN.with_borrow_mut(|known| {
+      known.retain(|h, _| all.contains(h));
+      let before = known.len();
+      for h in all {
+        known.entry(h).or_insert_with(|| Some(Instant::now()));
+      }
+      known.len() > before
+    });
+    if new {
+      wait();
+    }
     // SAFETY: a plain query.
     let there = |w: isize| unsafe { IsWindow(Some(super::hwnd(w))) }.as_bool();
     if SHELF.with_borrow_mut(|s| s.keep(there)) {
       tell();
     }
+  }
+}
+
+/// Those that are seen, whether or not they are on the bar.
+fn windows() -> Vec<isize> {
+  unsafe extern "system" fn each(h: HWND, data: LPARAM) -> BOOL {
+    // SAFETY: `data` is the `Vec` below, alive for the whole enumeration.
+    unsafe {
+      if IsWindowVisible(h).as_bool() {
+        (*(data.0 as *mut Vec<isize>)).push(h.0 as isize);
+      }
+    }
+    BOOL(1)
+  }
+  let mut all: Vec<isize> = Vec::new();
+  // SAFETY: the call above, for each window there is.
+  unsafe {
+    let _ = EnumWindows(Some(each), LPARAM(&raw mut all as isize));
+  }
+  all
+}
+
+/// Says to a window that it has a button now.
+fn made(window: isize) {
+  // SAFETY: only leaves a message, which programs that don't know it ignore.
+  unsafe {
+    let made = RegisterWindowMessageW(w!("TaskbarButtonCreated"));
+    let _ = PostMessageW(Some(super::hwnd(window)), made, WPARAM(0), LPARAM(0));
+  }
+}
+
+fn wait() {
+  // SAFETY: a timer of this thread, gone with its first call.
+  unsafe { SetTimer(None, 0, LATE.as_millis() as u32, Some(late)) };
+}
+
+/// Windows on the bar that have sent nothing by now are told once more.
+unsafe extern "system" fn late(_: HWND, _: u32, timer: usize, _: u32) {
+  // SAFETY: the timer that called.
+  unsafe {
+    let _ = KillTimer(None, timer);
+  }
+  let due = KNOWN.with_borrow_mut(|known| {
+    let old = known.iter_mut().filter(|(_, since)| {
+      // A timer comes up to 16 ms early or late.
+      since.is_some_and(|s| s.elapsed() + Duration::from_millis(50) >= LATE)
+    });
+    let old = old.map(|(h, since)| {
+      *since = None;
+      *h
+    });
+    old.collect::<Vec<_>>()
+  });
+  for window in due {
+    let sent = SHELF.with_borrow(|s| s.has(window));
+    if !sent && super::watch::belongs(super::hwnd(window)) {
+      trace(|| format!("{window:x} sent nothing yet: asked once more"));
+      made(window);
+    }
+  }
+}
+
+fn trace(what: impl FnOnce() -> String) {
+  let Some(file) = std::env::var_os("TASKBAR_BUTTONS") else {
+    return;
+  };
+  let mut options = std::fs::OpenOptions::new();
+  if let Ok(mut file) = options.append(true).create(true).open(file) {
+    let _ = writeln!(file, "{}", what());
   }
 }
 
@@ -133,6 +215,7 @@ impl Drop for Band {
       let _ = DestroyWindow(self.window);
     }
     SHELF.take();
+    KNOWN.take();
   }
 }
 
@@ -153,6 +236,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     return LRESULT(0);
   };
   let window = wp.0 as isize;
+  trace(|| {
+    let program = super::watch::program(super::watch::process_of(super::hwnd(window)));
+    let file = program.rsplit('\\').next().unwrap_or_default();
+    let on_bar = super::watch::belongs(super::hwnd(window));
+    let what = msg - WM_USER;
+    let sent = matches!(msg, ADD | UPDATE).then(|| read(&bytes));
+    format!("{window:x} of {file}, on the bar: {on_bar}, message {what}: {sent:?}")
+  });
   match msg {
     ADD | UPDATE => {
       if let Some(sent) = read(&bytes) {

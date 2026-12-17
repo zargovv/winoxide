@@ -338,6 +338,13 @@ arrives. `band.rs` is that window while our tray is in front of Explorer's:
   buttons. Presses go back the documented way (`THBN_CLICKED`).
 - An app that was talking to Explorer's bar before ours was there keeps to it: its buttons
   come once it starts again.
+- A window that has sent nothing 2.5 s after it came is told once more that there is a taskbar:
+  some apps aren't listening yet when Explorer says so.
+- Where the media strip has the same "next" or "pause", the app's own is left out
+  (`AppButton::is_in`, by the word in some languages; an unknown word stays).
+- With "its name" instead of live pictures, they are on the app's panel in words.
+- `TASKBAR_BUTTONS=<file>` writes down what arrives, without the words on it: for an app whose
+  buttons are missing.
 - With "Tray icons: In Windows' own taskbar" there is no window of ours, and no buttons.
 
 ## What plays
@@ -347,6 +354,10 @@ arrives. `band.rs` is that window while our tray is in front of Explorer's:
 volume panel does: what plays, its cover, and which buttons work. It only wakes when
 something changes, on a thread of its own, and waits 1.5 s at most for an answer.
 Tried once on a real desktop: two sessions, both with cover and controls.
+
+**A press** goes out on its own thread (`taskbar-media-asks`), not behind the covers being read. The
+sign turns at once, before the app has answered, and back if nothing has come of it after 2.5 s
+(`media::Guess`). How soon the sound follows is up to the app.
 
 A session belongs to an app by the id of its windows, or by the name of its file
 (`media::belongs`).
@@ -474,6 +485,12 @@ is pinned on the right. **A click on Start opens**, in the menu, chooses between
 - **Typing** finds an app by the start of its name, of a word, by its initials (`vsc`), or by what
   is in it (`apps.rs`). The arrows go through the list, Enter opens, Escape closes.
 - **Pinned** starts with what is on the bar. Windows tells nobody what is pinned in its own Start.
+  They are dragged into order (`pinned.rs`); dropped on the middle of another, an app goes into
+  that, and they are a folder. New ones grow in, and those that leave shrink.
+- **Folders** open out of their cell. The name is changed by typing over it; apps are dragged around in
+  it, and out of it. One app left is no folder any more. Also in the right-click menus: into
+  another folder, out of it, take it apart. `start-pins.txt` has an app a line, as before; a folder is
+  `> Name`, with its apps set in by a tab (`board.rs`).
 - **The power button** turns into Lock, Sign out, Sleep, Restart and Shut down: two clicks, so none
   of them is a slip. Programs are asked first and may say no, as with Windows' own.
 - **A right click** has what the app offers itself, Open, Run as administrator, and pinning here and
@@ -494,6 +511,26 @@ just has no such rows. The files an app opened last come from Windows (`IApplica
 They are read when the menu is asked for, off the window's thread. The menu waits 150 ms at most, and
 then opens without them rather than have rows move under the pointer.
 
+## Alt+Tab
+
+Our own switcher, as an option that is on (Taskbar, "Alt+Tab shows windows in Winoxide's switcher").
+The windows are in the order they were used, minimized ones too, as live pictures in the middle of
+the screen with the pointer.
+
+- **Tab** and **Shift+Tab** go through them, the arrows go where they point, **Esc** leaves all as it
+  was, **Delete** or a middle click closes one. Letting go of Alt, or a click, takes it.
+- A short press only goes to the last window: the panel comes after 110 ms.
+- **Nothing in Windows is set.** A keyboard hook (`tabkey.rs`) takes Tab while Alt is down; without it,
+  Windows' own is there again. It also is while something fills the screen, over an administrator's
+  program, and when our window hasn't answered the last press for 0.7 s.
+- The app in front would open its menu when Alt comes up alone, and Alt+Shift would change the
+  keyboard's layout: so each Tab we take is followed by a key no keyboard has.
+- Alt that came up without our being told (the lock screen) is noticed within 0.3 s.
+
+`switch.rs` has the keys, the order and the grid, and asks the system nothing. `switching.rs` is
+one choice from its start to its end, `switcher.rs` the window. `TASKBAR_DEMO="5:alt next; 6:alt take"`
+goes through it without the keys.
+
 ## What moves
 
 - **Panels grow from the bar each time.** A spring that is new starts where it is going, and a
@@ -510,7 +547,6 @@ then opens without them rather than have rows move under the pointer.
 
 Wanted, in no fixed order. Nothing of it is built.
 
-- **An Alt+Tab of our own**, as an option.
 - **Progress and badges on the icons.** They arrive in `band.rs` already, and are only passed on.
 - **More widgets**, such as the weather.
 - **Our own windows in place of Windows' popups.** Explorer's Properties is the

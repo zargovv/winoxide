@@ -14,14 +14,15 @@ mod paired;
 mod paper;
 mod sound;
 mod status;
+mod tabkey;
 mod tray;
 mod typing;
 mod watch;
 mod winkey;
 
 pub use act::{
-  close, forward, keep_out_of_focus, launch, minimize, open_page, open_panel, pick_output,
-  under_ours,
+  close, forward, keep_out_of_focus, launch, let_through, minimize, open_page, open_panel,
+  pick_output, under_ours,
 };
 pub use apps::{apps, end_session, launch_as_admin};
 pub use aside::{Aside, put_back, put_back_by};
@@ -35,6 +36,7 @@ pub use notes::Listener;
 pub use paper::{around, paper, papered};
 pub use sound::Sound;
 pub use status::{month, now, week};
+pub use tabkey::{TabKey, alt_held};
 pub use tray::Tray;
 pub use typing::type_with;
 pub use watch::{Watch, watch_tray};

@@ -23,6 +23,7 @@ use crate::notes::Listed;
 use crate::notice::Press;
 use crate::panel::BUTTONS;
 use crate::peek::Peeks;
+use crate::pinned::Pinned;
 use crate::plan::PAD;
 use crate::start::Search;
 use crate::state::{State, When};
@@ -62,6 +63,12 @@ pub enum Do {
   Admin(String),
   /// It is in our Start, or no longer.
   Starter(String, bool),
+  /// Open a folder in Start, also to name it.
+  Folder(u64, bool),
+  /// Its apps are beside each other again.
+  Scatter(u64),
+  /// An app goes into that folder, or comes out of its own.
+  Into(String, Option<u64>),
   /// An app and its program are on the bar, or no longer.
   PinApp(String, String, bool),
   /// Type with this layout.
@@ -125,7 +132,7 @@ pub struct View {
   pub(crate) around: ScrollHandle,
   pub(crate) search: Search,
   pub(crate) listed: ScrollHandle,
-  pub(crate) grid: ScrollHandle,
+  pub(crate) pins: Pinned,
   /// The power button has become the ways to leave.
   pub(crate) ending: bool,
   /// What an app offers is being asked for.
@@ -239,6 +246,18 @@ impl MenuHost for View {
         self.search_again(window, cx);
         state.update(cx, |s, cx| s.keep_in_start(&id, on, cx));
       }
+      Do::Folder(id, rename) => self.open_folder(id, rename, window, cx),
+      Do::Scatter(id) => {
+        self.search_again(window, cx);
+        state.update(cx, |s, cx| {
+          s.change_board(|b| b.scatter(id), cx);
+          s.keep_board(cx);
+        });
+      }
+      Do::Into(app, folder) => {
+        self.search_again(window, cx);
+        state.update(cx, |s, cx| s.move_in_start(&app, folder, cx));
+      }
       Do::PinApp(app, program, on) => {
         self.search_again(window, cx);
         state.update(cx, |s, cx| s.pin_app(&app, &program, on, cx));
@@ -320,7 +339,7 @@ impl View {
       around: ScrollHandle::new(),
       search: Search::new(window, cx),
       listed: ScrollHandle::new(),
-      grid: ScrollHandle::new(),
+      pins: Pinned::new(window, cx),
       ending: false,
       asking: Task::ready(()),
       opened: HashSet::new(),
@@ -636,6 +655,10 @@ impl View {
   }
 
   pub(crate) fn key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    if key == "escape" && !self.menus.is_open() && self.shut_folder(cx) {
+      self.search_again(window, cx);
+      return;
+    }
     let held = self.peeks.held().is_some();
     if key == "escape" && !self.menus.is_open() && (self.pop || self.panel.is_some() || held) {
       self.pop = false;
@@ -797,6 +820,7 @@ impl View {
           cx.emit(lithe::text_field::TextFieldEvent::Changed);
         });
       }
+      "pins" => self.demo_pins(which, window, cx),
       "devices" => self.devices = which == "on",
       "ending" => self.ending = which == "on",
       // The menu of the app that is found first.
@@ -845,14 +869,15 @@ impl View {
         self.ptr.hovered = (what != "none").then(|| what.into());
         cx.notify();
       }
-      ("peek", Some(entry)) => {
-        self.peeks.fix(Some(entry.app.clone()));
-        cx.notify();
-      }
+      ("peek", Some(entry)) => self.peeks.fix(Some(entry.app)),
+      // As it is where there are no live pictures.
+      ("hold", Some(entry)) => self.peeks.hold(&entry.app),
       ("unpeek", _) => self.peeks.shut(None),
       ("pop", _) => self.toggle_pop(window, cx),
       ("panel", _) if which == START => self.toggle_start(window, cx),
-      ("find" | "devices" | "ending" | "right", _) => self.demo_start(name, which, window, cx),
+      ("find" | "pins" | "devices" | "ending" | "right", _) => {
+        self.demo_start(name, which, window, cx);
+      }
       ("panel", _) => {
         if let Some(button) = BUTTONS.into_iter().find(|b| *b == which) {
           self.toggle_panel(button, window, cx);

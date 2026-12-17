@@ -72,7 +72,7 @@ fit scroll. With more than one keyboard layout, the one in use is shown (ENG); a
 click has the others.
 
 **Start** opens Winoxide's own menu: type to find an app, or pick a pinned one, and the power button
-has the ways to leave. Windows' own is one click away in it, or opens instead (Taskbar, "A click on
+has the ways to leave. Pinned apps are dragged into order, and one dropped on another makes a folder. Windows' own is one click away in it, or opens instead (Taskbar, "A click on
 Start opens"). The Windows key opens it too, which can be switched
 off; under a full-screen app and over an administrator's program it opens Windows'.
 
@@ -84,6 +84,10 @@ can also be one panel (Taskbar, "A click on the tray opens").
 **Cursor** keeps the cursor on the screen it is on: `Ctrl+Alt+Home`, and again to
 let it go. It has a button at the edge of the menu, beside the Task Manager's. While the cursor is kept, Start has a
 small lock on it.
+
+**Alt+Tab** shows the open windows live, the last used first. Tab, the arrows or the mouse choose, Esc
+leaves it, Delete closes a window. It can be switched off under Taskbar; then, and under a
+full-screen app or over an administrator's program, it is Windows' own.
 
 **Shortcuts** in the menu has all of them in one window, each to be changed there.
 

@@ -1,7 +1,7 @@
 //! What a click does to windows and programs. None of it waits for the
 //! window it is about, but starting a program may take its time.
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
   INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
@@ -10,9 +10,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
   EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-  PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-  SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WM_CLOSE,
-  WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+  LWA_ALPHA, PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
+  SWP_NOSIZE, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+  ShowWindowAsync, WM_CLOSE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
@@ -25,6 +25,18 @@ pub fn keep_out_of_focus(id: isize) {
   unsafe {
     let now = GetWindowLongPtrW(hwnd(id), GWL_EXSTYLE);
     SetWindowLongPtrW(hwnd(id), GWL_EXSTYLE, now | WS_EX_NOACTIVATE.0 as isize);
+  }
+}
+
+/// From now on clicks go to what is behind it. On its own thread.
+pub fn let_through(id: isize) {
+  // SAFETY: a style of our own window.
+  unsafe {
+    let now = GetWindowLongPtrW(hwnd(id), GWL_EXSTYLE);
+    let through = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+    SetWindowLongPtrW(hwnd(id), GWL_EXSTYLE, now | through);
+    // Only with these is it still drawn.
+    let _ = SetLayeredWindowAttributes(hwnd(id), COLORREF(0), 255, LWA_ALPHA);
   }
 }
 

@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use icons::Icon;
 
+use crate::media::Can;
+
 /// An app has so many at most.
 const MOST: usize = 7;
 /// One of them in what is sent, and the words in it.
@@ -23,6 +25,91 @@ const DISABLED: u32 = 1;
 const DISMISSES: u32 = 2;
 const HIDDEN: u32 = 8;
 const ONLY_SHOWN: u32 = 16;
+
+/// What the buttons of players say, in the languages Windows is used in most:
+/// the words for what was before, what comes next, and to play or to pause.
+/// Those in scripts without spaces are looked for anywhere.
+const SAYS: [&[&str]; 3] = [
+  &[
+    "previous",
+    "назад",
+    "предыдущ",
+    "попередн",
+    "zurück",
+    "vorherig",
+    "précédent",
+    "anterior",
+    "precedente",
+    "vorige",
+    "poprzedni",
+    "önceki",
+    "předchozí",
+    "föregående",
+    "前",
+    "上一",
+    "이전",
+  ],
+  &[
+    "next",
+    "вперед",
+    "вперёд",
+    "следующ",
+    "далее",
+    "наступн",
+    "weiter",
+    "nächst",
+    "suivant",
+    "siguiente",
+    "próxim",
+    "seguinte",
+    "successiv",
+    "volgende",
+    "następn",
+    "sonraki",
+    "další",
+    "nästa",
+    "次",
+    "下一",
+    "다음",
+  ],
+  &[
+    "play",
+    "pause",
+    "resume",
+    "воспроизв",
+    "пауза",
+    "приостан",
+    "слушать",
+    "відтвор",
+    "wiedergabe",
+    "abspielen",
+    "pausieren",
+    "lecture",
+    "lire",
+    "reproduc",
+    "pausa",
+    "pausar",
+    "riproduci",
+    "afspelen",
+    "pauzeren",
+    "odtwórz",
+    "odtwarz",
+    "wstrzymaj",
+    "oynat",
+    "duraklat",
+    "přehrát",
+    "pozastavit",
+    "spela",
+    "pausa",
+    "再生",
+    "一時停止",
+    "播放",
+    "暂停",
+    "暫停",
+    "재생",
+    "일시",
+  ],
+];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppButton {
@@ -51,6 +138,27 @@ impl AppButton {
     self.flags & (DISABLED | HIDDEN | ONLY_SHOWN) == 0
   }
 
+  /// It does what the bar has a button for itself where it shows what the app
+  /// plays. Only a short "Next track" says so for sure: whatever else it may
+  /// be stays.
+  #[must_use]
+  pub fn is_in(&self, can: Can) -> bool {
+    let tip = self.tip.to_lowercase();
+    let words = || tip.split(|c: char| !c.is_alphanumeric());
+    if words().filter(|w| !w.is_empty()).count() > 3 {
+      return false;
+    }
+    let says = |all: &&[&str]| {
+      all.iter().any(|w| {
+        let bare = w.chars().any(|c| c >= '\u{3000}');
+        bare && tip.contains(w) || words().any(|is| is.starts_with(w))
+      })
+    };
+    let does = [can.previous, can.next, can.toggle];
+    let mut each = SAYS.iter().zip(does);
+    each.any(|(all, can)| can && says(all))
+  }
+
   /// A click on it closes the panel.
   #[must_use]
   pub fn dismisses(&self) -> bool {
@@ -59,7 +167,7 @@ impl AppButton {
 }
 
 /// One as it is sent. Only what `mask` says is meant.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct Sent {
   mask: u32,
   id: u32,
@@ -67,6 +175,20 @@ pub struct Sent {
   icon: u32,
   tip: String,
   flags: u32,
+}
+
+/// Without its words, which are the user's.
+impl std::fmt::Debug for Sent {
+  fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+    let Self {
+      mask, id, flags, ..
+    } = self;
+    let (icon, tip) = (self.icon != 0, self.tip.len());
+    write!(
+      f,
+      "button {id} (mask {mask:x}, flags {flags:x}, icon {icon}, {tip} letters)"
+    )
+  }
 }
 
 /// How many there are, then one after the other.
@@ -175,6 +297,12 @@ impl Shelf {
     w.dress();
   }
 
+  /// A window has sent something.
+  #[must_use]
+  pub fn has(&self, window: isize) -> bool {
+    self.0.contains_key(&window)
+  }
+
   /// Forgets the windows that are gone. Whether there were any.
   pub fn keep(&mut self, there: impl Fn(isize) -> bool) -> bool {
     let before = self.0.len();
@@ -248,6 +376,47 @@ mod tests {
     assert_eq!(shelf.all()[&1][0].icon.as_deref(), picture(4).as_ref());
     shelf.put(1, read(&by).expect("one button"), true, picture);
     assert_eq!(shelf.all()[&1][0].icon.as_deref(), picture(4).as_ref());
+  }
+
+  #[test]
+  fn a_players_buttons_are_known_by_what_they_say() {
+    let all = Can {
+      previous: true,
+      toggle: true,
+      next: true,
+    };
+    let is = |tip: &str, can| {
+      let button = AppButton {
+        tip: tip.into(),
+        ..AppButton::default()
+      };
+      button.is_in(can)
+    };
+    for tip in [
+      "Previous",
+      "Play",
+      "Pause",
+      "Next track",
+      "Следующий трек",
+      "再生",
+      "下一首",
+    ] {
+      assert!(is(tip, all), "{tip}");
+    }
+    for tip in [
+      "Mute",
+      "Deafen",
+      "Leave",
+      "Like",
+      "",
+      "Display",
+      "Replay",
+      "Выключить микрофон",
+    ] {
+      assert!(!is(tip, all), "{tip}");
+    }
+    let less = Can { next: false, ..all };
+    assert!(!is("Next", less), "the bar has none for it");
   }
 
   #[test]

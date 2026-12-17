@@ -256,3 +256,14 @@ still hold us.
 78. **A Task Manager that hangs gives the key back.** It is the key for when something is stuck, and
     that may be us. A press is owed an answer; 2.6 s without one, and the next press is Windows' until ours
     answers again. The hook's thread decides that alone, so it holds when all the rest hangs.
+79. **Alt+Tab is ours as an option that is on**, like the Windows key (73): a hook on a thread of its own,
+    nothing set in Windows, and Windows' own switcher in a full-screen app, over an administrator's
+    program, and when ours doesn't answer. Windows' shortcut is never unregistered.
+80. **The order of windows is our own list.** Windows' order puts what is minimized last, where
+    the user wouldn't look for what they just used.
+81. **A media button shows what was asked, not what is.** Apps take a moment to say that they
+    paused, which looked like a press that was lost. It is taken back if nothing comes of it.
+82. **An app's button gives way to ours for the same thing.** Told by its words, as nothing else tells what
+    it does: a word we don't know means two buttons rather than one too few.
+83. **Folders in Start are made by dropping an app on another**, without a command for an empty one. A
+    folder with one app is that app again.

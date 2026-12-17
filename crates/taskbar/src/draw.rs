@@ -173,7 +173,7 @@ impl Seen {
 }
 
 /// How wide a line of text is.
-fn wide(text: &str, at: f32, window: &Window) -> f32 {
+pub(crate) fn wide(text: &str, at: f32, window: &Window) -> f32 {
   let run = TextRun {
     len: text.len(),
     font: gpui::font(FONT),
@@ -1017,8 +1017,11 @@ impl View {
         .filter(|s| Some(s.entry.app.as_str()) == app);
       let state = self.state.read(cx);
       let peeks = state.peek || self.peeks.open().is_some();
-      let says =
-        |s: &Shown| peeks && !s.entry.here.is_empty() || state.playing_in(&s.entry).is_some();
+      let says = |s: &Shown| {
+        peeks && !s.entry.here.is_empty()
+          || state.playing_in(&s.entry).is_some()
+          || state.keyed(&s.entry)
+      };
       if shown.any(says) {
         return None;
       }
@@ -1471,6 +1474,9 @@ impl View {
       cx.notify();
     }
     self.peeks.pressed(at, self.ptr.hovered.as_ref());
+    if !on_menu {
+      self.pressed_beside_folder(at, cx);
+    }
     let on_panel = self.spots.panel.is_some_and(|p| p.contains(&at));
     // Its arrow closes it itself, and an icon on the bar may be dragged in.
     let hovered = self.ptr.hovered.as_ref();

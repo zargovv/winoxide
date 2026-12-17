@@ -148,7 +148,7 @@ impl View {
         .child(layer(face).scale(press_scale(press, 0.12)))
         .on_click(cx.listener(move |v, _, _, cx| {
           cx.stop_propagation();
-          v.state.update(cx, |s, _| s.ask_player(&source, ask));
+          v.state.update(cx, |s, cx| s.ask_player(&source, ask, cx));
         }));
       let button = match around {
         Some(around) => interactive_in(around, &key, button, cx),

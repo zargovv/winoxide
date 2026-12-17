@@ -17,21 +17,23 @@ use plugin::{Home, PartOfScreen, Sign};
 use crate::Choices;
 use crate::apps::App;
 use crate::bar::View;
+use crate::board::{Board, Folder, Tile, Which};
 use crate::buttons::{AppButton, Buttons};
-use crate::media::{Ask, Can, Cover, Media, Stage, belongs, ordered};
+use crate::media::{Ask, Can, Cover, Guess, Media, Stage, belongs, ordered};
 use crate::mica::material;
 use crate::model::{Entry, Order, Pin, Seen, Win, arrange, entries, read_pins, write_pins};
 use crate::notice::{Notice, Places, Press};
 use crate::panel::Together;
 use crate::plan::{HEIGHT, MARGIN};
 use crate::queue::{Give, queue};
+use crate::switching::AltTab;
 use crate::sys::{
   self, Aside, End, Event, Layout, Layouts, Linked, Links, Listener, Mixer, Mode, Net, Network,
   Notes, Now, Player, Radio, SYSTEM, Sound, Tray, Voice, Volume, WinKey,
 };
 
 const PINS: &str = "taskbar-pins.txt";
-/// The apps in Start, one a line.
+/// The apps in Start ([`Board`]).
 const STARTERS: &str = "start-pins.txt";
 /// The list of apps is asked for again after this.
 const STALE: Duration = Duration::from_secs(20);
@@ -57,6 +59,8 @@ const JOINS: Duration = Duration::from_secs(12);
 pub const LARGE: f32 = 32.0;
 /// How long what was paused stays in the widget.
 const PAUSED: Duration = Duration::from_secs(300);
+/// How long a program may take to pause, or to play on.
+const PATIENCE: Duration = Duration::from_millis(2500);
 /// A cover that is gone is still drawn for a moment.
 const FADED: Duration = Duration::from_secs(2);
 /// Monitors that change do so several times in a row.
@@ -188,10 +192,10 @@ pub struct State {
   asked: Give<Asked>,
   /// The sides icons are needed in.
   sides: Vec<u32>,
-  events: Events<Event>,
+  pub(crate) events: Events<Event>,
   tray: Option<Tray>,
   /// Other programs' icons are to be shown here, and Windows' bar is aside.
-  wanted: (bool, bool),
+  pub(crate) wanted: (bool, bool),
   pub notices: Vec<Notice>,
   pub places: Places,
   /// The buttons apps have for their windows, with their pictures. Those that
@@ -207,6 +211,9 @@ pub struct State {
   sources: Vec<String>,
   stage: Stage,
   leaving: Task<()>,
+  /// What the user just asked of one of them, and what gives up on it.
+  guess: Option<Guess>,
+  guessing: Task<()>,
   /// The widgets are to be there.
   widgets: bool,
   pub net: Net,
@@ -232,7 +239,7 @@ pub struct State {
   pub listed: bool,
   asked_at: Option<Instant>,
   listing: Task<()>,
-  pub starters: Vec<String>,
+  pub board: Board,
   /// The user hasn't chosen those yet.
   unchosen: bool,
   /// Icons that are there in the size Start has them, too.
@@ -242,6 +249,7 @@ pub struct State {
   /// The Windows key opens ours, and what listens for it.
   pub win_key: bool,
   listener_of_key: Option<WinKey>,
+  pub(crate) tabs: AltTab,
   /// A test: the session isn't ended.
   dry: bool,
   /// A Bluetooth device that is to be connected, or not.
@@ -293,13 +301,14 @@ impl State {
       together,
       theirs,
       win_key,
+      alt_tab,
     }: Choices,
     cx: &mut Context<Self>,
   ) -> Self {
     let pins = kept_pins();
     let places = settings::path(PLACES).and_then(|f| std::fs::read_to_string(f).ok());
     let starters = settings::path(STARTERS).and_then(|f| std::fs::read_to_string(f).ok());
-    let starters = starters.map(|t| t.lines().map(Into::into).collect());
+    let board = starters.map(|t| Board::of(&t));
     let sound = Sound::start(events.clone());
     if let Err(e) = &sound {
       eprintln!("taskbar: no volume: {e}");
@@ -335,6 +344,8 @@ impl State {
       sources: Vec::new(),
       stage: Stage::default(),
       leaving: Task::ready(()),
+      guess: None,
+      guessing: Task::ready(()),
       widgets,
       events,
       tray: None,
@@ -360,12 +371,13 @@ impl State {
       listed: false,
       asked_at: None,
       listing: Task::ready(()),
-      unchosen: starters.is_none(),
-      starters: starters.unwrap_or_default(),
+      unchosen: board.is_none(),
+      board: board.unwrap_or_default(),
       large: HashSet::new(),
       theirs,
       win_key,
       listener_of_key: None,
+      tabs: AltTab::new(alt_tab),
       dry: check,
       joining: None,
       notes: Notes::default(),
@@ -578,6 +590,26 @@ impl State {
     self.replaced = old.into_iter().map(|(_, picture)| picture).collect();
   }
 
+  /// The buttons an app's window has now, but for those that are there anyway
+  /// beside what it `plays`.
+  #[must_use]
+  pub fn keys_of(&self, window: isize, plays: Option<&Playing>) -> Vec<(AppButton, Face)> {
+    let all = self.buttons.get(&window).into_iter().flatten();
+    let twice = |b: &AppButton| plays.is_some_and(|p| b.is_in(p.media.can));
+    all
+      .filter(|(b, _)| !b.is_hidden() && !twice(b))
+      .cloned()
+      .collect()
+  }
+
+  /// A window of this app here has buttons of its own.
+  #[must_use]
+  pub fn keyed(&self, entry: &Entry) -> bool {
+    let plays = self.playing_in(entry);
+    let mut here = entry.here.iter();
+    here.any(|id| !self.keys_of(*id, plays.as_ref()).is_empty())
+  }
+
   /// A button of an app's window was pressed.
   pub fn press_button(&self, window: isize, id: u32) {
     if let Err(why) = sys::press_button(window, id) {
@@ -733,6 +765,8 @@ impl State {
         self.order.note(&seen);
         self.seen = seen;
         self.ask_key();
+        self.ask_tab();
+        self.note_windows(cx);
         self.learn();
       }
       Event::Time => return self.tick(cx),
@@ -773,10 +807,12 @@ impl State {
       Event::Buttons(now) => self.take_buttons(now, cx),
       Event::Look => return self.paint(CHANGED, cx),
       Event::Start => return self.start_pressed(cx),
+      Event::Switch(turn) => return self.turn_switch(turn, cx),
       Event::Aside => {
         self.wanted.1 = true;
         self.tend(cx);
         self.tend_key(cx);
+        self.tend_tab(cx);
       }
       Event::GaveUp(_) => {}
     }
@@ -823,7 +859,8 @@ impl State {
   }
 
   fn heard_media(&mut self, now: Vec<Media>, cx: &mut Context<Self>) {
-    let now = ordered(now, &mut self.sources);
+    let mut now = ordered(now, &mut self.sources);
+    self.guess.take_if(|g| g.over(&mut now));
     let mut old = std::mem::take(&mut self.covers);
     for m in &now {
       let Some(cover) = &m.cover else { continue };
@@ -970,8 +1007,27 @@ impl State {
     cx.notify();
   }
 
-  pub fn ask_player(&mut self, source: &str, what: Ask) {
+  pub fn ask_player(&mut self, source: &str, what: Ask, cx: &mut Context<Self>) {
     self.stage.hold(source);
+    if what == Ask::Toggle {
+      // Seen at once. The program says so itself when it has done it.
+      let last = self.guess.take();
+      self.guess = Guess::toggled(&mut self.media, source, last);
+      self.guessing = cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(PATIENCE).await;
+        this
+          .update(cx, |s, cx| {
+            if let Some(guess) = s.guess.take() {
+              guess.take_back(&mut s.media);
+              s.note_stage(cx);
+              cx.notify();
+            }
+          })
+          .ok();
+      });
+      self.note_stage(cx);
+      cx.notify();
+    }
     if let Some(player) = &self.player {
       player.ask(source, what);
     }
@@ -1150,9 +1206,13 @@ impl State {
       // At first, what is on the bar.
       let own = |p: &Pin| all.iter().find(|a| a.id == p.app || a.window() == p.app);
       let own = self.pins.iter().filter_map(own).map(|a| a.id.clone());
-      self.starters = own.collect();
+      let own: Vec<_> = own.collect();
+      self.board = Board::default();
+      for id in &own {
+        self.board.add(id);
+      }
     }
-    let chosen = self.starters.iter().filter(|id| !self.large.contains(*id));
+    let chosen = self.board.apps().filter(|id| !self.large.contains(*id));
     let chosen: Vec<_> = chosen.cloned().collect();
     for id in chosen {
       self.look_at(&id, true);
@@ -1188,13 +1248,61 @@ impl State {
   /// Puts an app in Start, or takes it out.
   pub fn keep_in_start(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
     self.unchosen = false;
-    self.starters.retain(|s| s != id);
     if on {
-      self.starters.push(id.into());
+      self.board.add(id);
       self.look_at(id, true);
+    } else {
+      self.board.remove(id);
     }
-    self.keep(STARTERS, self.starters.join("\n"), cx);
+    self.keep_board(cx);
     cx.notify();
+  }
+
+  /// The user arranges what is in Start. It is written once that is done.
+  pub fn change_board(&mut self, how: impl FnOnce(&mut Board), cx: &mut Context<Self>) {
+    self.unchosen = false;
+    how(&mut self.board);
+    cx.notify();
+  }
+
+  pub fn keep_board(&self, cx: &Context<Self>) {
+    self.keep(STARTERS, self.board.text(), cx);
+  }
+
+  /// Puts an app into a folder, or next to the one it is in.
+  pub fn move_in_start(&mut self, app: &str, folder: Option<u64>, cx: &mut Context<Self>) {
+    let around = self.board.around(app).map(Which::Folder);
+    let tiles = self.board.tiles();
+    let at = tiles.iter().position(|t| Some(t.which()) == around);
+    let next = at.and_then(|at| tiles.get(at + 1)).map(Tile::which);
+    self.change_board(
+      |b| match folder {
+        Some(id) => b.join(app, &Which::Folder(id)),
+        None => b.put(&Which::App(app.into()), next.as_ref()),
+      },
+      cx,
+    );
+    self.keep_board(cx);
+  }
+
+  /// What is pinned in Start, but for apps that aren't there any more.
+  #[must_use]
+  pub fn tiles(&self) -> Vec<Tile> {
+    let there = |id: &String| self.apps.iter().any(|a| a.id == *id);
+    let each = self.board.tiles().iter().filter_map(|t| match t {
+      Tile::App(id) => there(id).then(|| t.clone()),
+      Tile::Folder(f) => self.folder(f.id).map(Tile::Folder),
+    });
+    each.collect()
+  }
+
+  #[must_use]
+  pub fn folder(&self, id: u64) -> Option<Folder> {
+    let mut folder = self.board.folder(id)?.clone();
+    folder
+      .apps
+      .retain(|id| self.apps.iter().any(|a| a.id == *id));
+    (!folder.apps.is_empty()).then_some(folder)
   }
 
   pub fn pin_app(&mut self, app: &str, program: &str, on: bool, cx: &mut Context<Self>) {
@@ -1301,6 +1409,7 @@ impl State {
     self.opening = Task::ready(());
     self.sound = None;
     self.listener_of_key = None;
+    self.tabs = AltTab::new(false);
     sys::watch_tray(None);
     Rest(
       self.tray.take(),
@@ -1429,6 +1538,8 @@ impl State {
   fn demo_media(&mut self, what: &str, cx: &mut Context<Self>) {
     let first = self.pins.first().map(|p| p.app.clone());
     let source = first.or(self.seen.windows.first().map(|w| w.app.clone()));
+    // `of firefox.exe`: in that program.
+    let source = what.strip_prefix("of ").map(Into::into).or(source);
     let shade = |i: u32| {
       if what == "other" {
         [90, i as u8, 200, 255]
@@ -1516,6 +1627,8 @@ impl State {
         let all = self.notes.all.iter().map(|n| n.id).collect();
         return self.take_away(all, cx);
       }
+      // How many there really are, but not what they say.
+      "count" => eprintln!("notes: {}, new {}", self.notes.all.len(), self.news()),
       "push" => {
         let first = self.buttons.iter().next();
         if let Some((window, [(button, _), ..])) = first.map(|(w, b)| (w, b.as_slice())) {
@@ -1541,7 +1654,7 @@ impl State {
     eprintln!(
       "apps {}, in start {}; paired {}, connected {}, can {}",
       self.apps.len(),
-      self.starters.len(),
+      self.board.apps().count(),
       all.len(),
       of(|d| d.connected),
       of(|d| d.can)
@@ -1562,9 +1675,10 @@ impl State {
       "keep" => self.choose(self.apart, When::Keep, cx),
       "stretch" => self.choose(self.apart, When::Stretch, cx),
       _ if step.starts_with("jumps ") => self.demo_jumps(&step[6..]),
-      "apps" | "paired" | "live" | "take" | "clear" | "keys" | "push" => self.demo_counts(step, cx),
-      // How many there really are, but not what they say.
-      "count" => eprintln!("notes: {}, new {}", self.notes.all.len(), self.news()),
+      _ if step.starts_with("alt ") => self.demo_switch(&step[4..], cx),
+      "count" | "apps" | "paired" | "live" | "take" | "clear" | "keys" | "push" => {
+        self.demo_counts(step, cx);
+      }
       // Takes those away that a test sent, by their title.
       _ if step.starts_with("dismiss ") => {
         let all = self.notes.all.iter().filter(|n| n.title == step[8..]);
@@ -1720,7 +1834,11 @@ fn strip(monitor: &Monitor) -> (Bounds<gpui::Pixels>, Bounds<f32>) {
   (area, Bounds::new(at, size(m.size.width, tall)))
 }
 
-fn options(monitor: &Monitor, area: Bounds<gpui::Pixels>, cx: &gpui::App) -> WindowOptions {
+pub(crate) fn options(
+  monitor: &Monitor,
+  area: Bounds<gpui::Pixels>,
+  cx: &gpui::App,
+) -> WindowOptions {
   WindowOptions {
     window_bounds: Some(WindowBounds::Windowed(area)),
     titlebar: None,

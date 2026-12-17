@@ -2,12 +2,14 @@
 //! panel and the keyboard's media keys go by. Documented, and a program takes
 //! part in it only if it wants to.
 //!
-//! All of it on a thread of its own, and nothing is waited for without end.
+//! All of it on threads of its own, and nothing is waited for without end. What
+//! is asked of a program goes out on one that does nothing else: covers take
+//! their time, and a press doesn't wait for them.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -45,7 +47,6 @@ const SIDE: u32 = 72;
 const MOST: u64 = 16 << 20;
 
 enum Order {
-  Ask(String, Ask),
   /// Programs came or went.
   Sessions,
   /// This one plays something else.
@@ -55,10 +56,14 @@ enum Order {
   Stop,
 }
 
+/// The programs that can be asked, by what they call themselves.
+type There = Arc<Mutex<HashMap<String, Session>>>;
+
 /// Tells what plays, for as long as this is there.
 pub struct Player {
   orders: Sender<Order>,
-  thread: Option<JoinHandle<()>>,
+  asks: Option<Sender<(String, Ask)>>,
+  threads: Vec<JoinHandle<()>>,
 }
 
 impl Player {
@@ -67,6 +72,12 @@ impl Player {
   pub fn start(events: Events<Event>) -> std::io::Result<Self> {
     let (orders, todo) = channel();
     let tell = orders.clone();
+    let (asks, asked) = channel();
+    let there = There::default();
+    let known = there.clone();
+    let asking = std::thread::Builder::new()
+      .name("taskbar-media-asks".into())
+      .spawn(move || pass_on(&asked, &known))?;
     let thread = std::thread::Builder::new()
       .name("taskbar-media".into())
       .spawn(move || {
@@ -74,7 +85,7 @@ impl Player {
         unsafe {
           let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        if let Err(e) = serve(&todo, &tell, &events) {
+        if let Err(e) = serve(&todo, &tell, &events, &there) {
           eprintln!("taskbar: not told what plays: {e}");
         }
         // What was told last is no longer known.
@@ -84,22 +95,50 @@ impl Player {
       })?;
     Ok(Self {
       orders,
-      thread: Some(thread),
+      asks: Some(asks),
+      threads: vec![asking, thread],
     })
   }
 
   pub fn ask(&self, source: &str, what: Ask) {
-    let _ = self.orders.send(Order::Ask(source.into(), what));
+    if let Some(asks) = &self.asks {
+      let _ = asks.send((source.into(), what));
+    }
   }
 }
 
 impl Drop for Player {
   fn drop(&mut self) {
     let _ = self.orders.send(Order::Stop);
-    if let Some(thread) = self.thread.take() {
+    self.asks = None;
+    for thread in self.threads.drain(..) {
       let _ = thread.join();
     }
   }
+}
+
+/// Asks the programs, each as soon as the user does.
+fn pass_on(asked: &Receiver<(String, Ask)>, there: &There) {
+  // SAFETY: COM for this thread, for as long as it lives.
+  unsafe {
+    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+  }
+  while let Ok((source, what)) = asked.recv() {
+    let session = {
+      let there = there.lock().unwrap_or_else(PoisonError::into_inner);
+      there.get(&source).cloned()
+    };
+    if let Some(session) = session {
+      // It says itself what came of it.
+      let _ = match what {
+        Ask::Previous => session.TrySkipPreviousAsync(),
+        Ask::Toggle => session.TryTogglePlayPauseAsync(),
+        Ask::Next => session.TrySkipNextAsync(),
+      };
+    }
+  }
+  // SAFETY: as above.
+  unsafe { CoUninitialize() };
 }
 
 pub(super) fn wait<T: RuntimeType + 'static>(work: &IAsyncOperation<T>) -> Result<T> {
@@ -146,8 +185,8 @@ impl Heard {
     })
   }
 
-  /// Reads what is new. The cover is only decoded if it is another one.
-  fn read(&mut self, covers: &mut HashMap<String, (u64, Arc<Cover>)>) -> Result<()> {
+  /// Whether it plays, and what it can do: known at once.
+  fn look(&mut self) -> Result<()> {
     let info = self.session.GetPlaybackInfo()?;
     self.media.playing = info.PlaybackStatus()? == Status::Playing;
     let can = info.Controls()?;
@@ -158,6 +197,12 @@ impl Heard {
         || can.IsPauseEnabled().unwrap_or_default(),
       next: can.IsNextEnabled().unwrap_or_default(),
     };
+    Ok(())
+  }
+
+  /// Reads what is new. The cover is only decoded if it is another one.
+  fn read(&mut self, covers: &mut HashMap<String, (u64, Arc<Cover>)>) -> Result<()> {
+    self.look()?;
     if !self.stale {
       return Ok(());
     }
@@ -197,7 +242,12 @@ impl Drop for Heard {
   }
 }
 
-fn serve(todo: &Receiver<Order>, tell: &Sender<Order>, events: &Events<Event>) -> Result<()> {
+fn serve(
+  todo: &Receiver<Order>,
+  tell: &Sender<Order>,
+  events: &Events<Event>,
+  there: &There,
+) -> Result<()> {
   let manager = wait(&Manager::RequestAsync()?)?;
   let changed = tell.clone();
   let token = manager.SessionsChanged(&TypedEventHandler::new(move |_, _| {
@@ -207,6 +257,14 @@ fn serve(todo: &Receiver<Order>, tell: &Sender<Order>, events: &Events<Event>) -
   let mut covers = HashMap::new();
   let mut all: Vec<Heard> = Vec::new();
   let mut told: Vec<Media> = Vec::new();
+  // False once nobody listens any more.
+  let mut say = |all: Vec<Media>| {
+    let now: Vec<Media> = all.into_iter().filter(|m| !m.title.is_empty()).collect();
+    now == told || {
+      told.clone_from(&now);
+      events.send_blocking(Event::Media(now)).is_ok()
+    }
+  };
   let mut next = Some(Order::Sessions);
   'on: while let Some(first) = next.take().or_else(|| todo.recv().ok()) {
     let mut fresh = false;
@@ -215,20 +273,19 @@ fn serve(todo: &Receiver<Order>, tell: &Sender<Order>, events: &Events<Event>) -
     while let Some(now) = order {
       match now {
         Order::Stop => break 'on,
-        Order::Ask(source, what) => {
-          if let Some(it) = all.iter().find(|h| h.source == source) {
-            // It says itself what came of it.
-            let _ = match what {
-              Ask::Previous => it.session.TrySkipPreviousAsync(),
-              Ask::Toggle => it.session.TryTogglePlayPauseAsync(),
-              Ask::Next => it.session.TrySkipNextAsync(),
-            };
-          }
-        }
         Order::Sessions => fresh = true,
         Order::Track(source) => {
           for it in all.iter_mut().filter(|h| h.source == source) {
             it.stale = true;
+          }
+        }
+        // It went on or stopped: that is seen before anything else.
+        Order::State if !fresh => {
+          let states = all
+            .iter_mut()
+            .filter_map(|h| h.look().ok().map(|()| h.media.clone()));
+          if !say(states.collect()) {
+            break 'on;
           }
         }
         Order::State => {}
@@ -240,18 +297,16 @@ fn serve(todo: &Receiver<Order>, tell: &Sender<Order>, events: &Events<Event>) -
       for session in manager.GetSessions()? {
         all.extend(Heard::of(session, tell));
       }
+      let each = all.iter().map(|h| (h.source.clone(), h.session.clone()));
+      *there.lock().unwrap_or_else(PoisonError::into_inner) = each.collect();
       covers.retain(|source, _| all.iter().any(|h| h.source == *source));
     }
     // One that is just ending can't be asked any more.
-    let there = all
+    let now = all
       .iter_mut()
       .filter_map(|h| h.read(&mut covers).ok().map(|()| h.media.clone()));
-    let now: Vec<Media> = there.filter(|m| !m.title.is_empty()).collect();
-    if now != told {
-      told.clone_from(&now);
-      if events.send_blocking(Event::Media(now)).is_err() {
-        break;
-      }
+    if !say(now.collect()) {
+      break;
     }
   }
   let _ = manager.RemoveSessionsChanged(token);

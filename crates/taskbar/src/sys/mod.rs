@@ -20,6 +20,7 @@ use crate::buttons::Buttons;
 use crate::media::Media;
 use crate::model::Seen;
 use crate::notice::Notice;
+use crate::switch::Turn;
 
 /// What the system has to say.
 #[derive(Debug)]
@@ -43,6 +44,8 @@ pub enum Event {
   Buttons(Buttons),
   /// The Windows key was pressed by itself.
   Start,
+  /// The keys of Alt+Tab.
+  Switch(Turn),
   /// The wallpaper or the colors may have changed.
   Look,
   /// Windows' own bar is aside, so the rest can start.

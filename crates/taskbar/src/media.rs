@@ -58,6 +58,50 @@ impl Media {
   }
 }
 
+/// The user asked a program to play or to pause. That is shown at once, and
+/// taken back if the program doesn't do it.
+#[derive(Debug)]
+pub struct Guess {
+  source: String,
+  playing: bool,
+  /// What it said last.
+  really: bool,
+}
+
+impl Guess {
+  /// None if it isn't there.
+  pub fn toggled(all: &mut [Media], source: &str, last: Option<Self>) -> Option<Self> {
+    let it = all.iter_mut().find(|m| m.source == source)?;
+    let really = last
+      .filter(|g| g.source == source)
+      .map_or(it.playing, |g| g.really);
+    it.playing = !it.playing;
+    Some(Self {
+      source: source.into(),
+      playing: it.playing,
+      really,
+    })
+  }
+
+  /// Puts it in what is told meanwhile. True once the program says the same,
+  /// or is gone.
+  pub fn over(&mut self, now: &mut [Media]) -> bool {
+    let Some(it) = now.iter_mut().find(|m| m.source == self.source) else {
+      return true;
+    };
+    self.really = it.playing;
+    it.playing = self.playing;
+    self.really == self.playing
+  }
+
+  /// It took too long: as it really is.
+  pub fn take_back(self, all: &mut [Media]) {
+    if let Some(it) = all.iter_mut().find(|m| m.source == self.source) {
+      it.playing = self.really;
+    }
+  }
+}
+
 fn stem(name: &str) -> String {
   let file = name.rsplit(['\\', '/']).next().unwrap_or_default();
   let file = file.to_lowercase();
@@ -229,6 +273,26 @@ mod tests {
     stage.hold("c");
     stage.note(&paused);
     assert_eq!(stage.of(&paused).map(|m| &*m.source), Some("c"));
+  }
+
+  #[test]
+  fn a_press_is_seen_at_once_and_taken_back_if_nothing_comes_of_it() {
+    let mut all = [media("a", true), media("b", true)];
+    let mut guess = Guess::toggled(&mut all, "a", None).expect("it is there");
+    assert!(!all[0].playing && all[1].playing);
+    // Something else is told before it has paused.
+    let mut now = [media("a", true), media("b", false)];
+    assert!(!guess.over(&mut now));
+    assert!(!now[0].playing, "it doesn't go back and forth");
+    assert!(guess.over(&mut [media("a", false)]), "done");
+    let mut guess = Guess::toggled(&mut all, "b", None).expect("it is there");
+    guess.over(&mut [media("b", true)]);
+    guess.take_back(&mut all);
+    assert!(all[1].playing);
+    let twice = Guess::toggled(&mut all, "b", None);
+    let twice = Guess::toggled(&mut all, "b", twice).expect("it is there");
+    assert!(all[1].playing && twice.really);
+    assert!(Guess::toggled(&mut all, "c", None).is_none());
   }
 
   #[test]

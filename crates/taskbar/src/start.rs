@@ -15,18 +15,16 @@ use crate::apps::{App, Line, found, lines, seen};
 use crate::bar::{Do, START, View};
 use crate::draw::{NAME, SMALL};
 use crate::panel::{INNER, LINE, Row, row, ruled};
-use crate::state::{ICON, LARGE, OURS, State};
+use crate::state::{ICON, OURS, State};
 use crate::sys::{self, End, Panel};
 
 const FIND: f32 = 48.0;
 const LIST: f32 = 409.0;
 const HEAD: f32 = 40.0;
 /// So that both columns are as tall.
-const GRID: f32 = FIND + LIST - HEAD - LINE - crate::panel::RULE;
+pub const GRID: f32 = FIND + LIST - HEAD - LINE - crate::panel::RULE;
 const ITEM: f32 = 38.0;
 const LETTER: f32 = 28.0;
-const ACROSS: usize = 4;
-const CELL: f32 = 80.0;
 
 /// What is typed, and which of what it finds the keyboard is at.
 pub struct Search {
@@ -62,6 +60,7 @@ impl View {
     let style = Theme::of(window.appearance()).search();
     self.search.at = None;
     self.ending = false;
+    self.pins.fresh();
     self.listed.set_offset(gpui::Point::default());
     self.search.field.update(cx, |f, cx| {
       f.set_style(style, cx);
@@ -88,7 +87,7 @@ impl View {
     }
   }
 
-  fn start_app(&mut self, id: &str, cx: &mut Context<Self>) {
+  pub(crate) fn start_app(&mut self, id: &str, cx: &mut Context<Self>) {
     self.set_panel(None, cx);
     self.state.update(cx, |s, cx| s.start(id, cx));
   }
@@ -203,7 +202,7 @@ impl View {
     scroll_area(self, "apps", &handle, &rails, &style, cx, rows)
   }
 
-  fn picture(&self, id: &str, side: f32, t: &Theme, cx: &Context<Self>) -> AnyElement {
+  pub(crate) fn picture(&self, id: &str, side: f32, t: &Theme, cx: &Context<Self>) -> AnyElement {
     let known = self.state.read(cx).known.get(id);
     let picture = known.and_then(|k| k.icon.at(side, self.monitor.scale));
     let picture = picture.map_or_else(
@@ -254,79 +253,14 @@ impl View {
   }
 
   pub(crate) fn pinned_rows(&mut self, t: &Theme, cx: &mut Context<Self>) -> Vec<Row> {
-    let s = self.state.read(cx);
-    let apps = s
-      .starters
-      .iter()
-      .filter_map(|id| s.apps.iter().find(|a| a.id == *id));
-    let apps: Vec<App> = apps.cloned().collect();
     let head = div().h(px(HEAD)).pl(px(10.)).flex().items_center();
     let head = head.text_size(px(NAME + 2.0)).child("Pinned");
-    let grid = if apps.is_empty() {
-      let words = "Right-click an app to pin it here";
-      let words = div().pt(px(40.)).w_full().text_center().child(words);
-      words.text_color(t.dim).into_any_element()
-    } else {
-      let each: Vec<_> = apps.iter().map(|a| self.cell(a, t, cx)).collect();
-      let rows = each.len().div_ceil(ACROSS) as f32;
-      let mut placed = Vec::new();
-      for (i, cell) in each.into_iter().enumerate() {
-        let at = div().absolute().top(px((i / ACROSS) as f32 * CELL));
-        placed.push(
-          at.left(px((i % ACROSS) as f32 * INNER / ACROSS as f32))
-            .child(cell),
-        );
-      }
-      let cells = div().relative().flex_none().w(px(INNER)).h(px(rows * CELL));
-      let cells = cells.children(placed);
-      let (handle, rails, style) = (self.grid.clone(), self.rails.clone(), t.bars());
-      scroll_area(self, "pinned", &handle, &rails, &style, cx, cells)
-    };
-    let grid = div().w(px(INNER)).h(px(GRID)).child(grid);
+    let grid = self.pinned_grid(t, cx);
     vec![
       row("pinned", HEAD, head.into_any_element()),
-      row("cells", GRID, grid.into_any_element()),
+      row("cells", GRID, grid),
       ruled("start.end", LINE, self.endings(t, cx), t),
     ]
-  }
-
-  fn cell(&mut self, app: &App, t: &Theme, cx: &Context<Self>) -> AnyElement {
-    let key = format!("start:pin:{}", app.id);
-    let (hover, press) = hp(self, &key);
-    let content = div()
-      .size_full()
-      .px(px(4.))
-      .pt(px(5.))
-      .flex()
-      .flex_col()
-      .items_center()
-      .gap(px(5.))
-      .child(self.picture(&app.id, LARGE, t, cx))
-      .child(
-        div()
-          .w_full()
-          .text_center()
-          .line_height(px(17.))
-          .line_clamp(2)
-          .child(app.name.clone()),
-      );
-    let (id, right) = (app.id.clone(), app.clone());
-    let el = div()
-      .id(SharedString::from(key.clone()))
-      .w(px(INNER / ACROSS as f32))
-      .h(px(CELL))
-      .rounded(px(9.))
-      .bg(t.row.opacity(hover.clamp(0.0, 1.0)))
-      .child(layer(content).scale(press_scale(press, 0.06)))
-      .on_click(cx.listener(move |v, _, _, cx| v.start_app(&id, cx)))
-      .on_mouse_down(
-        MouseButton::Right,
-        cx.listener(move |v, e: &MouseDownEvent, window, cx| {
-          cx.stop_propagation();
-          v.start_menu(&right, e.position, window, cx);
-        }),
-      );
-    interactive(&key, el, cx).into_any_element()
   }
 
   /// Windows' own Start, and the power button, which becomes the ways to end
@@ -456,7 +390,8 @@ impl View {
           ..admin
         });
       }
-      let here = s.starters.contains(&id);
+      let here = s.board.has(&id);
+      let folders = v.folder_rows(&id, cx);
       let on_bar = s.pins.iter().any(|p| p.app == name);
       let row = |on: bool, words: [&'static str; 2], act| {
         let (glyph, label) = if on {
@@ -468,6 +403,7 @@ impl View {
       };
       let words = ["Pin to Start", "Unpin from Start"];
       rows.push(row(here, words, Do::Starter(id, !here)).apart());
+      rows.extend(folders);
       let words = ["Pin to the taskbar", "Unpin from the taskbar"];
       rows.push(row(on_bar, words, Do::PinApp(name, app.program, !on_bar)));
       v.asked = None;
@@ -479,6 +415,33 @@ impl View {
       window.focus(&v.focus, cx);
       cx.notify();
     });
+  }
+
+  /// Other folders for an app that is in Start, and out of its own.
+  fn folder_rows(&self, app: &str, cx: &Context<Self>) -> Vec<MenuItem<Do>> {
+    let board = &self.state.read(cx).board;
+    if !board.has(app) {
+      return Vec::new();
+    }
+    let is = board.around(app);
+    let plain = |label: String, act| MenuItem {
+      mark: Mark::None,
+      ..MenuItem::new("", label, act)
+    };
+    let others = board.folders().filter(|f| Some(f.id) != is);
+    let others = others.map(|f| plain(f.name.clone(), Do::Into(app.into(), Some(f.id))));
+    let others: Vec<_> = others.collect();
+    let mut rows = Vec::new();
+    if !others.is_empty() {
+      rows.push(MenuItem::leading("Put into", others));
+    }
+    if is.is_some() {
+      rows.push(plain(
+        "Take out of the folder".into(),
+        Do::Into(app.into(), None),
+      ));
+    }
+    rows
   }
 
   /// The keyboard is for the search again, if Start is open.

@@ -448,7 +448,7 @@ unsafe extern "system" fn each(h: HWND, data: LPARAM) -> BOOL {
 
 /// The rule of Windows' own taskbar, as far as it is documented: visible
 /// windows without an owner, unless they say otherwise.
-fn belongs(h: HWND) -> bool {
+pub(super) fn belongs(h: HWND) -> bool {
   // SAFETY: plain queries.
   unsafe {
     if !IsWindowVisible(h).as_bool() {

@@ -12,7 +12,7 @@ use crate::bar::View;
 use crate::plan::{HEIGHT, STEP};
 
 /// How far the pointer goes before a press is a drag.
-const SLACK: f32 = 4.0;
+pub const SLACK: f32 = 4.0;
 /// How far an app can be pulled off the bar.
 const OFF: f32 = 10.0;
 /// How far anything can be pulled away from where it can be put.
@@ -106,7 +106,7 @@ impl Track {
 
 /// Follows the pointer between two places, and resists beyond them: whatever is
 /// carried stays near where it can be put.
-fn pulled(to: f32, (least, most): (f32, f32), away: f32) -> f32 {
+pub fn pulled(to: f32, (least, most): (f32, f32), away: f32) -> f32 {
   let inside = to.max(least).min(most.max(least));
   inside + rubber_band(to - inside, away)
 }
@@ -219,15 +219,20 @@ impl View {
   pub(crate) fn drag_input(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
     lithe::captured(
       cx,
-      self.grab.is_some(),
+      self.grab.is_some() || self.pins.is_carried(),
       |v, e, cx| {
         if e.dragging() {
           v.pull(e.position, cx);
+          v.pull_pin(e.position, cx);
         } else {
           v.let_go(cx);
+          v.drop_pin(cx);
         }
       },
-      |v, _, cx| v.let_go(cx),
+      |v, _, cx| {
+        v.let_go(cx);
+        v.drop_pin(cx);
+      },
     )
   }
 
