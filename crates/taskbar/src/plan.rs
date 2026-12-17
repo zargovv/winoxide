@@ -22,6 +22,8 @@ const SMALL_HANDLE: f32 = 56.0;
 const MOST: f32 = 0.5;
 /// How far from the edge the pointer calls a tucked bar.
 pub const REACH: f32 = 6.0;
+/// And where the pointer isn't stopped there, as another screen goes on below.
+pub const REACH_BELOW: f32 = 24.0;
 
 /// How the bar is right now, each from 0 to 1 and on its way.
 #[derive(Clone, Copy, Debug, Default)]
@@ -229,6 +231,20 @@ pub fn reveal(scroll: f32, at: usize, view: f32) -> f32 {
   let from = at as f32 * STEP;
   let (least, most) = (from + STEP * 1.5 - view, from - STEP * 0.5);
   scroll.max(least).min(most)
+}
+
+/// Whether the pointer goes on to another screen through the bottom edge of
+/// this one, somewhere between `left` and `right`. All in physical pixels.
+#[must_use]
+pub fn goes_on(
+  screen: Bounds<f32>,
+  (left, right): (f32, f32),
+  mut others: impl Iterator<Item = Bounds<f32>>,
+) -> bool {
+  others.any(|o| {
+    let touches = (o.top() - screen.bottom()).abs() < 1.5;
+    touches && o.left() < right && o.right() > left
+  })
 }
 
 #[cfg(test)]
@@ -455,5 +471,18 @@ mod tests {
     assert!((to - (STEP * 21.5 - view)).abs() < 0.01);
     assert!((reveal(to, 20, view) - to).abs() < 0.01);
     assert!((reveal(to, 2, view) - STEP * 1.5).abs() < 0.01);
+  }
+
+  #[test]
+  fn the_pointer_goes_on_where_a_screen_is_right_below() {
+    let at = |x: f32, y: f32| Bounds::new(point(x, y), size(1920.0, 1080.0));
+    let upper = at(0.0, 0.0);
+    let middle = (900.0, 1020.0);
+    let on = |other| goes_on(upper, middle, [upper, other].into_iter());
+    assert!(on(at(0.0, 1080.0)), "right below");
+    assert!(on(at(-1000.0, 1080.0)), "below half of it");
+    assert!(!on(at(-1100.0, 1080.0)), "below, but not there");
+    assert!(!on(at(1920.0, 0.0)), "beside");
+    assert!(!on(at(0.0, -1080.0)), "above");
   }
 }

@@ -152,6 +152,26 @@ pub fn swung(before: &Seen, now: &Seen) -> Vec<(isize, String, bool)> {
   turned.collect()
 }
 
+/// A window, and its app.
+type Of = (isize, String);
+
+/// The window that got the focus, and the one that had it until then. Coming up
+/// from the bar or going down to it has its own motion, and two windows of one
+/// app are one icon: only what came forward counts.
+#[must_use]
+pub fn focused(before: &Seen, now: &Seen) -> (Option<Of>, Option<Of>) {
+  let Some(front) = now.front.filter(|f| before.front != Some(*f)) else {
+    return (None, None);
+  };
+  let find = |id: isize| now.windows.iter().find(|w| w.id == id);
+  let down = |id: isize| before.windows.iter().any(|w| w.id == id && w.minimized);
+  let of = |w: &Win| (w.id, w.app.clone());
+  let came = find(front).filter(|_| !down(front));
+  let left = before.front.and_then(find).filter(|w| !w.minimized);
+  let left = left.filter(|l| find(front).is_some_and(|c| c.app != l.app));
+  (came.map(of), left.map(of))
+}
+
 /// What a click on an app does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Click {
@@ -359,6 +379,31 @@ mod tests {
     let turned = swung(&before, &now);
     assert_eq!(turned, [(1, "a".into(), true), (2, "b".into(), false)]);
     assert_eq!(swung(&now, &now), []);
+  }
+
+  #[test]
+  fn an_icon_steps_forward_with_the_focus() {
+    let front = |id| Seen {
+      front: Some(id),
+      ..seen(vec![win(1, "a", 0), win(2, "b", 0), win(3, "b", 0)])
+    };
+    let of = |id, app: &str| Some((id, app.to_string()));
+    assert_eq!(focused(&front(1), &front(2)), (of(2, "b"), of(1, "a")));
+    assert_eq!(
+      focused(&front(2), &front(3)),
+      (of(3, "b"), None),
+      "one icon"
+    );
+    assert_eq!(focused(&front(2), &front(2)), (None, None));
+    // It came up from the bar, which has its own motion.
+    let mut low = front(1);
+    low.windows[1].minimized = true;
+    assert_eq!(focused(&low, &front(2)), (None, of(1, "a")));
+    let nothing = Seen {
+      front: None,
+      ..front(1)
+    };
+    assert_eq!(focused(&front(1), &nothing), (None, None));
   }
 
   #[test]

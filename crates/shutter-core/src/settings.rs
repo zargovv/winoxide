@@ -60,6 +60,15 @@ impl Default for Shortcuts {
 }
 
 impl Shortcuts {
+  #[must_use]
+  pub fn all(&self) -> [&str; 3] {
+    [&self.frame, &self.screen, &self.again]
+  }
+
+  pub fn all_mut(&mut self) -> [&mut String; 3] {
+    [&mut self.frame, &mut self.screen, &mut self.again]
+  }
+
   /// None at all.
   #[must_use]
   pub fn none() -> Self {

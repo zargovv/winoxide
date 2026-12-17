@@ -11,6 +11,7 @@ pub mod order;
 pub mod path;
 pub mod pins;
 pub mod selection;
+pub mod session;
 pub mod state;
 pub mod sys;
 

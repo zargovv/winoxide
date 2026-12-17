@@ -1,16 +1,18 @@
 //! The way to a plugin, for those outside it. Nothing here waits for the
 //! plugin's thread.
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 use async_channel::{Receiver, Sender};
 use gpui::{Bounds, Point};
+use lithe::Shortcut;
 
 use crate::pulse::Pulse;
-use crate::{About, Control, Kind, Plugin, Value, host};
+use crate::{About, Control, Keys, Kind, Plugin, Value, host};
 
 /// What a plugin can have from Winoxide, on any thread.
 pub trait Home: Send + Sync {
@@ -23,13 +25,43 @@ pub trait Home: Send + Sync {
   fn menu(&self, at: Point<f32>);
   /// Opens an app of Winoxide's, or one more window of it.
   fn open(&self, app: &str, another: bool);
+  /// Shows a folder in our Explorer, or a file in it.
+  fn show(&self, at: At);
+}
+
+/// A place for an app that shows folders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct At {
+  pub folder: PathBuf,
+  /// What is to be selected there.
+  pub pick: Option<OsString>,
+}
+
+impl At {
+  #[must_use]
+  pub fn folder(folder: impl Into<PathBuf>) -> Self {
+    Self {
+      folder: folder.into(),
+      pick: None,
+    }
+  }
+
+  /// Where a file is. None if the path doesn't say.
+  #[must_use]
+  pub fn file(path: &Path) -> Option<Self> {
+    let within = path.parent().filter(|p| !p.as_os_str().is_empty())?;
+    Some(Self {
+      folder: within.into(),
+      pick: path.file_name().map(Into::into),
+    })
+  }
 }
 
 /// What an app is asked for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ask {
-  /// The folder to show, for an app that shows folders.
-  pub at: Option<PathBuf>,
+  /// What to show, for an app that shows folders.
+  pub at: Option<At>,
   /// A window more, even if one is open.
   pub another: bool,
 }
@@ -143,15 +175,34 @@ impl Door {
     Ok(())
   }
 
+  /// Its shortcuts that work from anywhere. May wait for the disk.
+  #[must_use]
+  pub fn keys(&self) -> Vec<Keys> {
+    self.plugin.keys()
+  }
+
+  /// The user chose a shortcut. May wait for the disk.
+  ///
+  /// # Errors
+  /// In words for the user, if it can't be kept.
+  pub fn assign(&self, keys: &'static str, to: &Shortcut) -> Result<(), String> {
+    self.plugin.assign(keys, to)?;
+    if let Some(t) = &*self.thread() {
+      let _ = t.orders.try_send(Order::Set(keys, Value::Done));
+    }
+    Ok(())
+  }
+
   /// Asks an app for a window. Returns at once.
   ///
   /// # Errors
   /// If the app has no thread yet and gets none.
   pub fn ask(&self, ask: Ask) -> std::io::Result<()> {
     self.order(Order::Window(ask), |orders, more, shared, before| {
+      let home = self.home.clone();
       self.spawn(move |plugin| {
         join(before);
-        host::serve(plugin, &orders, &more, &shared);
+        host::serve(plugin, &orders, &host::More::new(more, home), &shared);
       })
     })?;
     // It will tell whether it was heard.
@@ -396,6 +447,7 @@ mod tests {
     }
     fn menu(&self, _: Point<f32>) {}
     fn open(&self, _: &str, _: bool) {}
+    fn show(&self, _: At) {}
   }
 
   fn until(what: impl Fn() -> bool) {
@@ -404,6 +456,15 @@ mod tests {
       assert!(began.elapsed() < Duration::from_secs(5), "never happened");
       std::thread::sleep(Duration::from_millis(1));
     }
+  }
+
+  #[test]
+  fn a_file_is_shown_in_its_folder() {
+    let at = At::file(Path::new("/a b/c.txt")).expect("it has a folder");
+    assert_eq!(at.folder, Path::new("/a b"));
+    assert_eq!(at.pick, Some("c.txt".into()));
+    assert_eq!(At::file(Path::new("c.txt")), None);
+    assert_eq!(At::file(Path::new("/")), None);
   }
 
   #[test]

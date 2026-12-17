@@ -17,13 +17,16 @@ mod theme;
 use std::borrow::Cow;
 
 use gpui::{AppContext as _, QuitMode};
-use plugin::{About, Control, Link, Plugin};
+use lithe::Shortcut;
+use plugin::{About, Control, Keys, Link, Plugin};
+use shutter_core::settings::Shortcuts;
 
 use app::Shutter;
 use panel::Page;
 
 pub struct Screenshots;
 
+const ID: &str = "shutter";
 const FRAME: &str = "frame";
 const SOON: &str = "soon";
 const SCREEN: &str = "screen";
@@ -31,28 +34,59 @@ const AGAIN: &str = "again";
 const PICTURES: &str = "pictures";
 const FOLDER: &str = "folder";
 const SETTINGS: &str = "settings";
+/// Its shortcuts, in the order of [`Shortcuts`].
+const KEYS: [&str; 3] = ["frame-keys", "screen-keys", "again-keys"];
 
 impl Plugin for Screenshots {
   fn about(&self) -> About {
-    About::background("shutter", "Shutter", 4)
+    About::background(ID, "Shutter", 4)
   }
 
   fn controls(&self) -> Vec<Control> {
     let en = &i18n::EN;
     let settings = platform::load_settings();
-    let keys = |keys: &str| panel::shortcut_text(&lithe::Shortcut::parse(keys));
+    let text = |keys: &str| keys::text(&lithe::Shortcut::parse(keys));
     let on = &settings.shortcuts;
     vec![
-      Control::act(FRAME, "aperture", en.frame_something).hint(keys(&on.frame)),
+      Control::act(FRAME, "aperture", en.frame_something).hint(text(&on.frame)),
       Control::act(SOON, "timer", en.frame_in_3),
-      Control::act(SCREEN, "screen", en.take_screen).hint(keys(&on.screen)),
+      Control::act(SCREEN, "screen", en.take_screen).hint(text(&on.screen)),
       Control::act(AGAIN, "repeat", en.same_area)
-        .hint(keys(&on.again))
+        .hint(text(&on.again))
         .enabled(settings.last_frame.is_some()),
       Control::act(PICTURES, "roll", en.recent).apart(),
       Control::act(FOLDER, "folder", en.open_folder),
       Control::act(SETTINGS, "settings", en.settings),
     ]
+  }
+
+  fn keys(&self) -> Vec<Keys> {
+    let en = &i18n::EN;
+    let (now, usual) = (platform::load_settings().shortcuts, Shortcuts::default());
+    let names = [en.frame_something, en.take_screen, en.same_area];
+    let each = KEYS.into_iter().zip(names);
+    let each = each.zip(now.all().into_iter().zip(usual.all()));
+    let each = each.map(|((id, label), (now, usual))| Keys {
+      id,
+      label: label.into(),
+      now: Shortcut::parse(now),
+      usual: Shortcut::parse(usual),
+      // It listens to the keyboard itself: no other program can have it all.
+      is_free: |_| true,
+    });
+    each.collect()
+  }
+
+  fn assign(&self, keys: &'static str, to: &Shortcut) -> Result<(), String> {
+    let Some(path) = platform::settings_path() else {
+      return Err("There is no folder for its settings".into());
+    };
+    let mut settings = platform::load_settings();
+    let all = KEYS.into_iter().zip(settings.shortcuts.all_mut());
+    for (_, one) in all.filter(|(id, _)| *id == keys) {
+      *one = to.to_string();
+    }
+    settings.save(&path).map_err(|e| e.to_string())
   }
 
   fn run(&self, link: Link) {
@@ -91,6 +125,7 @@ fn live(link: Link, cx: &mut gpui::App) {
     }
     // The keys are the user's again first.
     drop(ears);
+    keys::claim(ID, []);
     platform::set_sink(None);
     drop(pump);
     cx.update(|cx| {
@@ -118,7 +153,15 @@ impl Shutter {
       FOLDER => {
         let folder = self.folder();
         let _ = std::fs::create_dir_all(&folder);
-        platform::open(&folder);
+        platform::show(folder);
+      }
+      keys if KEYS.contains(&keys) => {
+        let kept = cx.background_spawn(async { platform::load_settings().shortcuts });
+        cx.spawn(async move |this, cx| {
+          let kept = kept.await;
+          this.update(cx, |a, _| a.take_keys(kept)).ok();
+        })
+        .detach();
       }
       _ => {}
     }

@@ -2,8 +2,11 @@
 //! resource, and of the list itself. The common commands are a strip nearest
 //! the pointer, as in the Explorer.
 
+use std::path::Path;
+
 use gpui::{ClipboardItem, Context, Pixels, Point, Window};
 use look::{Contents, Mark, MenuHost, MenuItem, Menus};
+use plugin::At;
 use tasks_core::action::{Action, Verb};
 use tasks_core::startup::StartupItem;
 use tasks_core::sys::{self, Place};
@@ -345,6 +348,18 @@ impl Tasks {
     }
   }
 
+  /// Shows a file where it is, in our Explorer.
+  pub fn reveal(&self, path: String, cx: &mut Context<Self>) {
+    let home = self.home.clone();
+    Self::ask_system(cx, move || {
+      sys::there(&path)?;
+      if let Some(at) = At::file(Path::new(&path)) {
+        home.show(at);
+      }
+      Ok(())
+    });
+  }
+
   /// Asked to confirm: the menu stays for the answer.
   fn confirm(&mut self, c: Chosen) -> bool {
     let armed = self.is_armed(c);
@@ -373,7 +388,7 @@ impl MenuHost for Tasks {
       Do::FoldAll(open) => self.fold_all(open, cx),
       Do::Sort(column) => self.sort_by(column, cx),
       Do::Act(action) => self.act(action, false, cx),
-      Do::Reveal(path) => Self::ask_system(cx, move || sys::reveal(&path)),
+      Do::Reveal(path) => self.reveal(path, cx),
       Do::Copy(text, said) => {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.say(said, cx);

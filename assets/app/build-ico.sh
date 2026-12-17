@@ -2,7 +2,7 @@
 # Render the app icons to PNGs and pack an .ico of each (commit the result).
 set -euo pipefail
 cd "$(dirname "$0")"
-for app in tasks files shutter taskbar winoxide; do
+for app in tasks files shutter taskbar cursor winoxide; do
   tmp=$(mktemp -d)
   for n in 16 20 24 32; do rsvg-convert -w $n -h $n "$app-small.svg" -o "$tmp/$n.png"; done
   # One drawn for the smallest size, where there is.

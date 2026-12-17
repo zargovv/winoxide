@@ -168,10 +168,10 @@ still hold us.
 46. **Deleting for good is asked by us**, in the window, and done by Windows' engine
     without asking again. Windows still says what is in the way. What is too large
     for the Recycle Bin is still asked about by Windows.
-47. **The second right click only closes the menu**, even where another menu could
-    open. On the bar and in lists everything answers the right button, so there was
-    hardly a spot left to get rid of a menu. It costs a click to go from one thing's
-    menu to another's.
+47. **The second right click on the same thing only closes its menu.** On the bar and
+    in lists everything answers the right button, so there was hardly a spot left to
+    get rid of a menu. On another thing it opens that one's menu: at first it only
+    closed there too, and felt like a click that was lost.
 48. **Properties: we read what is plain, a helper reads the rest.** Names, dates,
     sizes and switches are read and set on a thread of their own. A file's picture
     and its details come from other programs' code, so that runs in a helper, as
@@ -181,3 +181,33 @@ still hold us.
 50. **Another program is chosen in Windows' "Open with".** Windows refuses to let
     programs change what opens a kind of file ("go to Settings"), and getting around
     that is what we don't do. "Always" in its dialog changes it.
+51. **Our apps lead to our apps.** Where we have our own of something, no app of ours
+    opens Windows' one, except where the row says so ("Show in Windows Explorer").
+    What opens in Windows still: what we don't have yet.
+52. **The pointer isn't held at the edge** to reach a tucked bar with a screen below
+    it. A wall there would be felt on every way down. A larger place to call it from
+    costs a few pixels over the handles only.
+53. **The cursor is kept by Windows' own means, and never by itself.** No hook on the
+    mouse, nothing at the start, and a game's own hold on it is left alone
+    ([cursor.md](cursor.md)).
+54. **What is going on is seen.** A mode that can be forgotten, such as a cursor that
+    doesn't leave its screen, has a mark on Start, and the menu there ends it. At first it had an icon of its own on
+    the bar, which was one more thing there.
+55. **Shortcuts are shared knowledge.** A plugin says which it has, and what another has
+    is refused with its name, not taken silently. All of them are chosen in one window,
+    also those of what is switched off, which it says.
+56. **Tools are in Start's menu**, not on the bar: each is a button in the row at the menu's
+    edge, and is there without being switched on. At first they had a menu of their own to
+    be switched on in, which was one more place for one thing. The Task Manager is there
+    too: it is opened, like them, for a moment. The next one, a color picker, joins them.
+57. **The taskbar's menus are part of the screen** for pictures of it. What was opened to
+    take the picture isn't.
+58. **The focus has a motion of its own**, smaller than minimizing: toward the viewer, not
+    up or down, as nothing goes anywhere.
+59. **What can't be dropped somewhere can't be carried there.** It resists instead.
+60. **The Explorer goes on where it was**: tabs, sorting, scrolling, the way back, and the
+    window's place, as it was in the window used last. It is written a moment after each
+    change, so a crash doesn't lose it. A second window starts afresh. What was asked for
+    gets a tab beside the others.
+61. **Nothing undocumented for choosing the sound's device.** It stays a click further away,
+    in Windows' own list.

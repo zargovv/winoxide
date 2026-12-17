@@ -304,6 +304,8 @@ pub enum Word {
   Fact(Fact),
   /// A file's picture: its side, and blue, green, red, alpha.
   Picture(u32, Vec<u8>),
+  /// What was to be opened leads to a folder, which is ours to show.
+  Folder(PathBuf),
   /// That was all of them.
   Offered,
   Done,
@@ -318,6 +320,7 @@ impl Word {
       Word::Offer(o) => o.line(),
       Word::Fact(f) => f.line(),
       Word::Picture(side, bytes) => format!("picture {side} {}", hex(bytes)),
+      Word::Folder(path) => format!("folder {}", one_line(&path.to_string_lossy())),
       Word::Offered => "offered".into(),
       Word::Done => "done".into(),
       Word::Failed(why) => format!("failed {}", one_line(why)),
@@ -336,6 +339,7 @@ impl Word {
         let side = side.parse().ok()?;
         pixels(side, bytes).map(|b| Word::Picture(side, b))
       }
+      "folder" => Some(Word::Folder(rest.into())),
       "offered" => Some(Word::Offered),
       "done" => Some(Word::Done),
       "failed" => Some(Word::Failed(rest.into())),
@@ -430,6 +434,7 @@ mod tests {
       }),
       Word::Failed("no".into()),
       Word::Picture(1, vec![1, 2, 3, 255]),
+      Word::Folder("/a b/ü".into()),
       Word::Fact(Fact {
         group: "Image".into(),
         label: "Width".into(),

@@ -1,7 +1,6 @@
 //! What is there without a window: the tray icon, and the popup while it is
 //! open.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,16 +11,17 @@ use gpui::{
 use lithe::platform::desktop::{self, Monitor};
 use lithe::platform::tray::{Tray, TrayEvent};
 
-use plugin::Home;
+use plugin::{At, Home, PartOfScreen, Value};
 
 use crate::apps::{App, Change, Doors};
 use crate::popup::{Popup, SHADOW};
+use crate::shortcuts;
 use crate::sys;
 use crate::wish::Wish;
 
 /// Room around the pointer, whichever way the menu opens, with a panel beside
 /// it and another beside that.
-const REACH: (f32, f32) = (890.0 + SHADOW, 300.0 + SHADOW);
+const REACH: (f32, f32) = (890.0 + SHADOW, 420.0 + SHADOW);
 /// A press on the icon takes the focus, which closes the menu; the click it
 /// becomes must not open it again.
 const SAME_CLICK: Duration = Duration::from_millis(400);
@@ -38,6 +38,8 @@ pub enum Event {
   Menu(Point<f32>),
   /// And an app, or one more window of it.
   Open(App, bool),
+  /// And a place, in the Explorer.
+  Show(At),
 }
 
 /// What plugins have from us: the tray icon, what it says, and the menu.
@@ -61,6 +63,10 @@ impl Home for AtTray {
       let _ = self.1.try_send(Event::Open(app, another));
     }
   }
+
+  fn show(&self, at: At) {
+    let _ = self.1.try_send(Event::Show(at));
+  }
 }
 
 pub struct Shell {
@@ -73,6 +79,8 @@ pub struct Shell {
   /// Its window is being made.
   opening: bool,
   pub dismissed: Option<Instant>,
+  /// The window with the shortcuts, if it was opened.
+  shortcuts: Option<gpui::AnyWindowHandle>,
 }
 
 impl Shell {
@@ -95,6 +103,7 @@ impl Shell {
       popup: None,
       opening: false,
       dismissed: None,
+      shortcuts: None,
     }
   }
 
@@ -148,6 +157,42 @@ impl Shell {
     let _ = self.changes.try_send(change);
   }
 
+  /// A change to something that runs for it, started if it doesn't.
+  pub fn apply(&self, change: Change) {
+    let app = change.app();
+    if !self.doors.is_at_work(app) {
+      self.change(Change::Switch(app, true));
+    }
+    self.change(change);
+  }
+
+  /// Opens the window with all shortcuts, or brings it forward.
+  pub fn show_shortcuts(&mut self, cx: &mut Context<Self>) {
+    if let Some(window) = self.shortcuts
+      && window
+        .update(cx, |_, window, _| window.activate_window())
+        .is_ok()
+    {
+      return;
+    }
+    let doors = self.doors.clone();
+    let found = doors.clone();
+    let found = cx.background_spawn(async move { found.keys() });
+    cx.spawn(async move |this, cx| {
+      let found = found.await;
+      let shell = this.clone();
+      let opened = cx.update(|cx| shortcuts::open(found, doors, shell, cx));
+      if let Ok(window) = opened.await {
+        this.update(cx, |s, _| s.shortcuts = Some(window)).ok();
+        let front = |_: gpui::AnyView, window: &mut gpui::Window, _: &mut Gpui| {
+          window.activate_window();
+        };
+        window.update(cx, front).ok();
+      }
+    })
+    .detach();
+  }
+
   pub fn say(&self, title: &str, body: &str) {
     self.tray.notify(title, body);
   }
@@ -157,7 +202,10 @@ impl Shell {
     let at = match event {
       Event::Tray(TrayEvent::Open { at } | TrayEvent::Menu { at }) | Event::Menu(at) => Some(at),
       Event::Open(app, another) => return self.launch(app, None, another, cx),
-      Event::Wish(Wish::Open(app, at)) => return self.launch(app, at, false, cx),
+      Event::Wish(Wish::Open(app, at)) => {
+        return self.launch(app, at.map(At::folder), false, cx);
+      }
+      Event::Show(at) => return self.launch(App::Explorer, Some(at), true, cx),
       Event::Wish(_) => desktop::cursor(),
     };
     if self
@@ -224,6 +272,7 @@ impl Shell {
         .update(cx, |p, window, cx| {
           desktop::activate(window);
           window.focus(&p.focus, cx);
+          p.part = desktop::window_id(window).map(PartOfScreen::new);
           let at = monitor.local(at) - area.origin;
           p.show((at, beside), found, startup, cx);
           if lithe::platform::env_flag("WINOXIDE_TRACE") {
@@ -248,7 +297,7 @@ impl Shell {
     }
   }
 
-  pub fn launch(&self, app: App, at: Option<PathBuf>, another: bool, cx: &mut Context<Self>) {
+  pub fn launch(&self, app: App, at: Option<At>, another: bool, cx: &mut Context<Self>) {
     if let Err(why) = self.doors.ask(app, at, another) {
       self.say(&format!("{} did not start", app.label()), &why);
       return;
@@ -304,11 +353,33 @@ impl Shell {
           self.launch(app, None, false, cx);
         }
       }
+      // A folder, or a file in it.
+      "show" => {
+        if let Some(at) = At::file(std::path::Path::new(arg)) {
+          self.heard(Event::Show(at), cx);
+        }
+      }
       // `on=shutter`, `off=shutter`.
       "on" | "off" => {
-        let app = App::ALL.into_iter().find(|a| a.id() == arg);
-        if let Some(app) = app {
+        if let Some(app) = App::named(arg) {
           self.change(Change::Switch(app, name == "on"));
+        }
+      }
+      "shortcuts" => self.show_shortcuts(cx),
+      // `touch=cursor:keep:on`, `touch=shutter:folder`.
+      "touch" => {
+        let mut arg = arg.split(':');
+        let (plugin, control) = (arg.next(), arg.next());
+        let value = arg.next().map_or(Value::Done, |v| Value::On(v == "on"));
+        let found = self.doors.found().into_iter();
+        let mut found = found.filter(|f| Some(f.app.id()) == plugin);
+        let of = found.next().map(|f| (f.app, f.controls));
+        let id = of.and_then(|(app, all)| {
+          let control = all.into_iter().find(|c| Some(c.id) == control)?;
+          Some((app, control.id))
+        });
+        if let Some((app, id)) = id {
+          self.change(Change::Set(app, id, value));
         }
       }
       "quit" => self.quit(cx),

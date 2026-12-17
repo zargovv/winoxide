@@ -11,6 +11,7 @@ mod apps;
 mod guard;
 mod popup;
 mod shell;
+mod shortcuts;
 mod sys;
 mod wish;
 
@@ -48,6 +49,9 @@ const ICONS: lithe::assets::Files = glyphs!(
   "folder" in "shutter/icons",
   "settings" in "shutter/icons",
   "tray" in "taskbar",
+  "performance" in "icons",
+  "kept" in "icons",
+  "keys" in "icons",
 );
 
 /// Puts Windows' own taskbar back, whatever happened to us.
@@ -133,5 +137,6 @@ fn main() -> ExitCode {
     });
   // The taskbar has no time to end by itself when all of it ends.
   taskbar::put_back_by(std::process::id());
+  cursor::let_go();
   ExitCode::SUCCESS
 }

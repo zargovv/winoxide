@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+keys.workspace = true
 look.workspace = true
 plugin.workspace = true
 settings.workspace = true

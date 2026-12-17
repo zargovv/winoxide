@@ -51,9 +51,6 @@ pub fn find_elements(_: u64) -> Vec<Rect> {
 
 pub fn set_shortcuts(_: &[(super::Hotkey, lithe::Shortcut)]) {}
 pub fn set_recording(_: bool) {}
-pub fn can_take(_: &lithe::Chord) -> bool {
-  true
-}
 /// Nothing to listen to.
 pub struct Ears;
 impl Drop for Ears {
@@ -146,10 +143,4 @@ pub fn now() -> Stamp {
 
 pub fn open(path: &Path) {
   let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-}
-
-pub fn reveal(path: &Path) {
-  if let Some(dir) = path.parent() {
-    open(dir);
-  }
 }

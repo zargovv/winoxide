@@ -16,6 +16,7 @@ use gpui::{
   Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img, point,
   prelude::FluentBuilder, px, size,
 };
+use keys::Judged;
 use lithe::{
   Anchors, Expansion, Host, Motion, Pointer, Scrollbars, Shortcut, ShortcutEvent, ShortcutField,
   ShortcutLabels, ShortcutStyle, SpringCfg, Verdict, hp, interactive, lerp_bounds, mix,
@@ -1113,43 +1114,6 @@ pub fn feed_key(app: &mut Shutter, key: &gpui::Keystroke, cx: &mut Context<Shutt
   .ok();
 }
 
-/// `Ctrl+Shift+S`, a sequence's chords separated by spaces.
-pub fn shortcut_text(s: &Shortcut) -> String {
-  s.chords
-    .iter()
-    .map(|c| {
-      c.caps()
-        .iter()
-        .map(AsRef::<str>::as_ref)
-        .collect::<Vec<_>>()
-        .join("+")
-    })
-    .collect::<Vec<_>>()
-    .join(" ")
-}
-
-/// Shortcuts a keyboard hook never sees: Windows keeps them whatever.
-const WINDOWS_NEVER: [&str; 2] = ["ctrl-alt-delete", "super-l"];
-
-/// Windows' own shortcuts: taking one stops it working everywhere.
-const WINDOWS_OWN: [&str; 6] = [
-  "alt-tab",
-  "alt-f4",
-  "alt-escape",
-  "ctrl-shift-escape",
-  "super-d",
-  "super-tab",
-];
-
-/// Keys that type nothing and do nothing on their own: a shortcut alone
-/// without a cost.
-fn types_nothing(key: &str) -> bool {
-  matches!(key, "printscreen" | "pause" | "scrolllock" | "insert")
-    || key
-      .strip_prefix('f')
-      .is_some_and(|n| n.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n)))
-}
-
 /// What shortcut field `i` says to a shortcut. Refused only when it can't
 /// work: a key the hook can't see, another action's. A key alone that other
 /// apps use (Page Up, a letter) or one of Windows' own works, at a cost the
@@ -1160,35 +1124,22 @@ fn verdict(
 ) -> impl Fn(&Shortcut) -> Verdict + 'static {
   move |s| {
     let tx = crate::i18n::tr();
-    let Some(chord) = s.chords.first() else {
-      return Verdict::Take;
-    };
-    let text = s.to_string();
-    if !platform::can_take(chord) {
-      return Verdict::Refuse(tx.shortcut_unknown.into());
-    }
-    if WINDOWS_NEVER.contains(&text.as_str()) {
-      return Verdict::Refuse(tx.shortcut_never.into());
-    }
+    let taken = |what: &str| Verdict::Refuse(format!("{} {what}", tx.shortcut_taken).into());
     let actions = [tx.frame_something, tx.take_screen, tx.same_area];
-    let taken = assigned
-      .borrow()
-      .iter()
-      .enumerate()
-      .find(|(j, other)| *j != i && *other == s)
-      .map(|(j, _)| j);
-    if let Some(action) = taken.and_then(|j| actions.get(j)) {
-      return Verdict::Refuse(format!("{} {action}", tx.shortcut_taken).into());
+    let assigned = assigned.borrow();
+    let others = assigned.iter().zip(actions).enumerate();
+    let ours = others.filter(|(j, (other, _))| *j != i && !s.is_empty() && *other == s);
+    if let Some((_, (_, action))) = ours.into_iter().next() {
+      return taken(action);
     }
-    if WINDOWS_OWN.contains(&text.as_str()) {
-      return Verdict::Confirm(tx.shortcut_windows.into());
+    match keys::judge(crate::ID, s) {
+      Judged::Fine => Verdict::Take,
+      Judged::Unknown => Verdict::Refuse(tx.shortcut_unknown.into()),
+      Judged::Never => Verdict::Refuse(tx.shortcut_never.into()),
+      Judged::Taken(what) => taken(&what),
+      Judged::Windows => Verdict::Confirm(tx.shortcut_windows.into()),
+      Judged::Alone => Verdict::Confirm(tx.shortcut_alone.into()),
     }
-    let m = chord.mods;
-    let held = m.control || m.alt || m.platform;
-    if !held && !types_nothing(&chord.key) {
-      return Verdict::Confirm(tx.shortcut_alone.into());
-    }
-    Verdict::Take
   }
 }
 

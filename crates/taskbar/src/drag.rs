@@ -9,12 +9,14 @@ use lithe::gesture::rubber_band;
 use lithe::{Key, SpringCfg, VelocityTracker};
 
 use crate::bar::View;
-use crate::plan::STEP;
+use crate::plan::{HEIGHT, STEP};
 
 /// How far the pointer goes before a press is a drag.
 const SLACK: f32 = 4.0;
 /// How far an app can be pulled off the bar.
 const OFF: f32 = 10.0;
+/// How far anything can be pulled away from where it can be put.
+const AWAY: f32 = 22.0;
 /// So close to the end of the apps, what is dragged scrolls them, and how far
 /// each time.
 const END: f32 = 26.0;
@@ -72,6 +74,8 @@ pub struct Spots {
   pub view: (f32, f32),
   pub far: f32,
   pub icons: f32,
+  /// How many tray icons are on the bar.
+  pub many: usize,
   pub top: f32,
   pub panel: Option<Bounds<Pixels>>,
   pub columns: usize,
@@ -100,6 +104,13 @@ impl Track {
   }
 }
 
+/// Follows the pointer between two places, and resists beyond them: whatever is
+/// carried stays near where it can be put.
+fn pulled(to: f32, (least, most): (f32, f32), away: f32) -> f32 {
+  let inside = to.max(least).min(most.max(least));
+  inside + rubber_band(to - inside, away)
+}
+
 fn springs(key: &str) -> [Key; 2] {
   let key = Key::new(key);
   [key.join(".dx"), key.join(".dy")]
@@ -112,10 +123,21 @@ impl View {
     let keys = springs(key);
     let held = self.grab.as_ref().filter(|g| g.moved && g.key == key);
     let off = if let Some(g) = held {
-      let to = g.at.map(f32::from) - g.hold - base;
+      let middle = g.at.map(f32::from) - g.hold;
       let off = match g.held {
-        Held::App(_) => [to.x, rubber_band(f32::from(g.at.y - g.from.y), OFF)],
-        Held::Icon(_) => [to.x, to.y],
+        Held::App(_) => {
+          let (from, to) = self.spots.view;
+          let half = STEP / 2.0;
+          let x = pulled(middle.x, (from + half, to - half), AWAY);
+          [x - base.x, rubber_band(f32::from(g.at.y - g.from.y), OFF)]
+        }
+        Held::Icon(_) => {
+          let (across, down) = self.homes();
+          [
+            pulled(middle.x, across, AWAY) - base.x,
+            pulled(middle.y, down, AWAY) - base.y,
+          ]
+        }
       };
       for (key, off) in keys.into_iter().zip(off) {
         self.m.set(key, off);
@@ -140,6 +162,25 @@ impl View {
     };
     self.tracks.0.insert(key.into(), place);
     off
+  }
+
+  /// Where a tray icon's middle can be put: along the bar's icons, and in the
+  /// popup above them as far as that has opened.
+  fn homes(&self) -> ((f32, f32), (f32, f32)) {
+    let s = self.spots;
+    let half = ICON_STEP / 2.0;
+    let mut across = (s.icons - half, s.icons + s.many as f32 * ICON_STEP + half);
+    let level = s.top + HEIGHT / 2.0;
+    let mut down = (level, level);
+    if let Some(p) = s.panel {
+      let there = self.m.value("pop").unwrap_or(0.0).clamp(0.0, 1.0);
+      let half = CELL / 2.0 + INSET;
+      let to = |from: f32, to: f32| from + (to - from) * there;
+      across.0 = to(across.0, across.0.min(f32::from(p.left()) + half));
+      across.1 = to(across.1, across.1.max(f32::from(p.right()) - half));
+      down.0 = to(down.0, f32::from(p.top()) + half);
+    }
+    (across, down)
   }
 
   /// How much something is lifted, from 0 to 1.
@@ -325,6 +366,11 @@ impl View {
     }
     self.landed = true;
     let (x, y) = g.speed.velocity();
+    // Held back by the edge, it wasn't as fast as the pointer.
+    let middle = g.at.map(f32::from) - g.hold;
+    let at = self.tracks.at(&g.key).unwrap_or(middle);
+    let free = |a: f32, b: f32| if (a - b).abs() > 1.0 { 0.0 } else { 1.0 };
+    let (x, y) = (x * free(middle.x, at.x), y * free(middle.y, at.y));
     for (key, speed) in springs(&g.key).into_iter().zip([x, y]) {
       self.m.release(key, speed * KEEPS);
     }
@@ -343,5 +389,21 @@ impl View {
           .ok();
       });
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn what_is_carried_stays_near_its_places() {
+    let at = |to| pulled(to, (100.0, 200.0), AWAY);
+    assert!((at(150.0) - 150.0).abs() < 0.01, "with the pointer");
+    assert!(at(210.0) > 200.0 && at(210.0) < 210.0, "it resists");
+    assert!(at(5000.0) <= 200.0 + AWAY, "and goes no further");
+    assert!(at(-5000.0) >= 100.0 - AWAY);
+    // No room at all: it has one place.
+    assert!((pulled(90.0, (90.0, 80.0), AWAY) - 90.0).abs() < 0.01);
   }
 }

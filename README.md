@@ -15,9 +15,12 @@ taskbar can be switched on in its menu.
 | `crates/plugin` | How it runs an app: on a window thread of its own |
 | `crates/shutter`, `crates/shutter-core` | Screenshots |
 | `crates/taskbar` | The floating taskbar, and Windows' own put aside while it runs |
+| `crates/cursor` | The cursor kept on one screen |
+| `crates/keys` | Shortcuts from anywhere: which can be had, and who has which |
 | `crates/look` | What they share on screen: colors, buttons, menus |
 | `crates/icons` | Icons of programs and file types |
 | `docs/decisions.md` | How they stay responsive and safe |
+| `docs/cursor.md` | How the cursor is kept |
 | `docs/plugins.md`, `docs/taskbar.md` | Where this is going |
 | `docs/design-guidelines.md` | Identity and rules |
 
@@ -39,7 +42,8 @@ menu, `Esc` backs out.
 `Ctrl+A`, `Alt+Enter` (properties), `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+L`, `Alt+←/→/↑`. Typing jumps to a
 name; `Ctrl+H` shows hidden files. Tabs: `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`,
 `Ctrl+1`…`9`, and `Ctrl+Shift+T` brings back the last one closed.
-A click on the tab that is shown scrolls to the top.
+A click on the tab that is shown scrolls to the top. Closed and opened again, also with
+Winoxide itself, it has the same tabs, as far down, in the same place.
 
 **Tray:** either click on the icon opens the menu. An app that is open comes
 forward instead of starting twice. Beside it is what can be set from here, such as
@@ -58,13 +62,20 @@ what is on it. It is off until its row in the menu is ticked. While it is on,
 Windows' own is hidden; that comes back as it was when you switch it off, quit,
 or after a crash. A click brings a window forward or minimizes it, a right click has the
 rest, a middle click opens one more, and dragging puts it elsewhere; scroll over
-the volume to change it. The arrow opens the other programs' tray icons: drag
+the volume to change it, or click it for what plays and the volume of each program. The arrow opens the other programs' tray icons: drag
 them onto the bar to keep them in sight, or back. "Each screen shows apps" in its settings
 chooses between a screen's own windows and all of them. "Tray icons" there
 leaves them to Windows' own bar instead. If Windows' bar is ever missing:
 `winoxide.exe --restore`. What plays is
 shown in the left corner with its controls, and above its app's icon; more apps than
-fit scroll.
+fit scroll. With more than one keyboard layout, the one in use is shown (ENG); a
+click has the others.
+
+**Cursor** keeps the cursor on the screen it is on: `Ctrl+Alt+Home`, and again to
+let it go. It has a button at the edge of the menu, beside the Task Manager's. While the cursor is kept, Start has a
+small lock on it.
+
+**Shortcuts** in the menu has all of them in one window, each to be changed there.
 
 **Command line:** `winoxide.exe` opens the menu at the pointer if it runs
 already; `--open explorer [folder]` and `--open tasks` open an app, and a folder
@@ -75,6 +86,7 @@ For checks: `TASKS_DEMO` / `FILES_DEMO` run scripted steps and `TASKS_TRACE` /
 sampler sees. `files-core`'s example `stuck` is a drop target that hangs;
 `FILES_REHEARSE_DRAG` drags onto it without a mouse. `SHUTTER_DEMO` scripts Shutter
 (its own pictures folder, the clipboard left alone), `TASKBAR_DEMO` the taskbar;
-`WINOXIDE_TASKBAR=leave` keeps Windows' own where it is. `WINOXIDE_STATE` names another
+`CURSOR_DRY=1` has Cursor only say
+what it would do, and `CURSOR_DEMO` scripts its window. `WINOXIDE_TASKBAR=leave` keeps Windows' own where it is. `WINOXIDE_STATE` names another
 folder for what is remembered. `WINOXIDE_APART=<name>` makes a run of its own beside the
 one in use.

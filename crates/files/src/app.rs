@@ -14,6 +14,7 @@ use files_core::order::{self, Column, Sort};
 use files_core::path::{bad_name, typed};
 use files_core::pins::{self, Edit};
 use files_core::selection::{Reach, Selection};
+use files_core::session::{self, Session};
 use files_core::state;
 use files_core::{Drive, Entry, Place, sys};
 use gpui::{
@@ -24,7 +25,7 @@ use gpui::{
 };
 use lithe::{Anchors, Host, Motion, Pointer, Scrollbars, TextField, TextFieldEvent};
 use look::{AskHost as _, Asked, FONT, Menus, Pressed, Reply, Theme, Wave};
-use plugin::More;
+use plugin::{At, More};
 
 use crate::drag::{Aim, describe, title};
 use crate::list::ROW;
@@ -126,6 +127,14 @@ pub struct Explorer {
   pub paths: Arc<Vec<PathBuf>>,
   /// To be selected once it turns up, and whether to rename it then.
   pub expected: Option<(OsString, bool)>,
+  /// Its row, and for how many frames it has waited to be shown.
+  to_show: Option<(usize, u8)>,
+  /// How far down the folder is scrolled once it is read, and for which visit.
+  pub resume: Option<(u64, Pixels)>,
+  /// What was remembered last, for the next start.
+  pub kept: Session,
+  pub place: Option<session::Place>,
+  pub saving: Option<Task<()>>,
   typed: (String, Instant),
 
   /// What is pinned to the sidebar.
@@ -190,7 +199,8 @@ impl Host for Explorer {
 
 impl Explorer {
   pub fn new(
-    start: Option<PathBuf>,
+    start: Option<At>,
+    last: Session,
     more: More,
     began: Instant,
     window: &mut Window,
@@ -207,11 +217,14 @@ impl Explorer {
           this.searched(cx);
         }
       }),
-      cx.observe_window_activation(window, |_, window, cx| {
+      cx.observe_window_activation(window, |this: &mut Self, window, cx| {
         if window.is_window_active() {
+          // Of several windows, the one used last is the one that comes back.
+          this.kept = Session::default();
           Self::look_for_hidden(cx);
         }
       }),
+      cx.on_release(Self::keep_session),
       cx.observe_window_appearance(window, |this, window, cx| {
         this.set_theme(&Theme::of(window.appearance()), cx);
       }),
@@ -222,9 +235,8 @@ impl Explorer {
     let follows = vec![Self::show_pictures(fetched, cx), Self::follow_drives(cx)];
     let usual = sys::places();
     let places = pins::load(&usual);
-    let start = start
-      .or_else(|| usual.first().map(|p| p.path.clone()))
-      .unwrap_or_else(|| PathBuf::from("/"));
+    let first = usual.first().map(|p| p.path.clone());
+    let first = first.unwrap_or_else(|| PathBuf::from("/"));
     let helpers = Helpers::default();
     helpers.warm();
     let mut new = Self {
@@ -251,6 +263,11 @@ impl Explorer {
       press: Press::Plain,
       paths: Arc::default(),
       expected: None,
+      resume: None,
+      kept: Session::default(),
+      place: None,
+      saving: None,
+      to_show: None,
       typed: (String::new(), began),
       places,
       pins: Pins::default(),
@@ -287,7 +304,7 @@ impl Explorer {
       _follows: follows,
       _subs: subs,
     };
-    new.enter(start, cx);
+    new.begin(start, last, first, cx);
     new
   }
 
@@ -394,6 +411,7 @@ impl Explorer {
 
   pub fn enter(&mut self, to: PathBuf, cx: &mut Context<Self>) {
     self.sweep = None;
+    self.to_show = None;
     if let Some(drive) = self.drives.iter().find(|d| to.starts_with(&d.root)) {
       Self::ask_drive(drive.clone(), cx);
     }
@@ -472,6 +490,9 @@ impl Explorer {
           this.wave.begin();
         }
         this.refilter();
+        if let Some((_, down)) = this.resume.take_if(|(visit, _)| *visit == this.visit) {
+          this.list.set_offset(point(px(0.), -down));
+        }
         this.meet_expected(cx);
         cx.notify();
       });
@@ -585,7 +606,7 @@ impl Explorer {
       return;
     };
     self.pick(&name, Reach::Only, cx);
-    self.show_row(at);
+    self.to_show = Some((at, 0));
     if rename {
       self.wish = Some(Wish::Rename);
     }
@@ -609,6 +630,24 @@ impl Explorer {
 
   fn view_height(&self) -> f32 {
     f32::from(self.list.bounds().size.height)
+  }
+
+  /// Shows the row that was waited for, once the list has been laid out with
+  /// it: before that it can't scroll so far.
+  fn show_expected(&mut self) {
+    const FRAMES: u8 = 60;
+    let Some((row, frames)) = self.to_show else {
+      return;
+    };
+    let needed = (row as f32 + 1.0) * ROW - self.view_height();
+    let laid_out = self.view_height() > 0.0 && f32::from(self.list.max_offset().y) + 1.0 > needed;
+    // The scrollbar hears of it a frame later.
+    self.to_show = Some((row, if laid_out { FRAMES } else { frames + 1 }));
+    if frames >= FRAMES {
+      self.to_show = None;
+      self.show_row(row);
+    }
+    self.m.request_frame();
   }
 
   pub fn show_row(&mut self, row: usize) {
@@ -707,6 +746,7 @@ impl Explorer {
       Word::Offer(offer) => self.offered.take(id, offer),
       // Not for a job of this window.
       Word::Fact(_) | Word::Picture(..) => {}
+      Word::Folder(to) => self.go(to, cx),
       Word::Offered => self.show_offers(id, cx),
       Word::Done => {
         let Under { job, .. } = self.jobs.remove(at);
@@ -1273,7 +1313,9 @@ impl Render for Explorer {
       window.set_window_title(&format!("{} - {}", title(&self.path), crate::TITLE));
       self.titled.clone_from(&self.path);
     }
+    self.note_session(window, cx);
     self.m.begin_frame();
+    self.show_expected();
     let t = self.theme;
     let (base, on_page) = t.over_mica();
     let tab_bar = self.tab_bar(window, cx);

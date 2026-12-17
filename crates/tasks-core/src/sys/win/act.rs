@@ -10,8 +10,7 @@ use windows::Win32::System::Threading::{
   PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
-  ILCreateFromPathW, ILFree, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-  SHOpenFolderAndSelectItems, ShellExecuteExW,
+  SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 use windows::core::{BOOL, Error, HSTRING, PCWSTR, w};
@@ -161,30 +160,6 @@ pub fn perform_elevated(action: &Action) -> Result<(), Failure> {
     Ok(())
   } else {
     Err(fail("Windows refused this even with admin rights"))
-  }
-}
-
-/// Shows a file in its folder, in Explorer. May wait for Explorer: never
-/// call this on the window's thread.
-///
-/// # Errors
-/// If the file is gone or Explorer doesn't answer.
-pub fn reveal(path: &str) -> Result<(), Failure> {
-  // SAFETY: the list is freed once, after its use.
-  unsafe {
-    let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-    let item = ILCreateFromPathW(&HSTRING::from(path));
-    let shown = if item.is_null() {
-      Err(failure("The file isn't there anymore".into()))
-    } else {
-      let shown = SHOpenFolderAndSelectItems(item, None, 0).map_err(|e| failure(explain(&e)));
-      ILFree(Some(item));
-      shown
-    };
-    if initialized {
-      CoUninitialize();
-    }
-    shown
   }
 }
 

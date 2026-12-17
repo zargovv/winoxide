@@ -21,7 +21,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::IsUserAnAdmin;
 use windows::core::{PCWSTR, w};
 
-pub use act::{open, perform, perform_elevated, reveal};
+pub use act::{open, perform, perform_elevated};
 
 use crate::{Machine, Update};
 

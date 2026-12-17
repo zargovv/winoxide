@@ -54,8 +54,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
   BringWindowToTop, CURSOR_SHOWING, CURSORINFO, CallNextHookEx, CreateWindowExW, DI_NORMAL,
   DefWindowProcW, DestroyWindow, DispatchMessageW, DrawIconEx, EnumChildWindows, EnumWindows,
-  FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorInfo, GetCursorPos,
-  GetForegroundWindow, GetIconInfo, GetMessageW, GetWindowLongPtrW, GetWindowRect,
+  FindWindowW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorInfo, GetCursorPos,
+  GetForegroundWindow, GetIconInfo, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect,
   GetWindowThreadProcessId, HHOOK, HICON, HWND_TOPMOST, ICONINFO, InternalGetWindowText, IsIconic,
   IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LWA_ALPHA, MONITORINFOF_PRIMARY, MSG,
   PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, SW_HIDE, SW_SHOWNORMAL,
@@ -209,7 +209,9 @@ pub fn unseen() -> Unseen {
   unsafe {
     let _ = EnumWindows(Some(each), LPARAM(&raw mut ours as isize));
   }
-  ours.retain(|&h| surface_of_ours(h) && unsafe { IsWindowVisible(h) }.as_bool() && !cloaked(h));
+  ours.retain(|&h| {
+    surface_of_ours(h) && !stays(h) && unsafe { IsWindowVisible(h) }.as_bool() && !cloaked(h)
+  });
   for &h in &ours {
     cloak(h, true);
   }
@@ -238,6 +240,15 @@ fn surface_of_ours(h: HWND) -> bool {
   unsafe { GetWindowThreadProcessId(h, Some(&raw mut process)) };
   let style = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
   process == unsafe { GetCurrentProcessId() } && style & WS_EX_TOOLWINDOW.0 != 0
+}
+
+/// Whether it belongs to the screen, or to a window that does: the taskbar, and
+/// its live previews.
+fn stays(h: HWND) -> bool {
+  let owner = unsafe { GetWindow(h, GW_OWNER) }.unwrap_or_default();
+  [h, owner]
+    .iter()
+    .any(|h| plugin::PartOfScreen::has(h.0 as isize))
 }
 
 fn cloak(h: HWND, on: bool) {
@@ -522,56 +533,6 @@ static RECORDING: AtomicBool = AtomicBool::new(false);
 /// The key whose press the hook took: its repeats and release are taken too.
 static TAKEN: AtomicU16 = AtomicU16::new(0);
 
-/// The virtual key for gpui's name of a key (its place on a US keyboard).
-fn key_vk(name: &str) -> Option<u16> {
-  let mut chars = name.chars();
-  if let (Some(c), None) = (chars.next(), chars.next()) {
-    return match c {
-      'a'..='z' => Some(c.to_ascii_uppercase() as u16),
-      '0'..='9' => Some(c as u16),
-      '`' => Some(0xC0),
-      '-' => Some(0xBD),
-      '=' => Some(0xBB),
-      '[' => Some(0xDB),
-      ']' => Some(0xDD),
-      '\\' => Some(0xDC),
-      ';' => Some(0xBA),
-      '\'' => Some(0xDE),
-      ',' => Some(0xBC),
-      '.' => Some(0xBE),
-      '/' => Some(0xBF),
-      _ => None,
-    };
-  }
-  if let Some(n) = name.strip_prefix('f').and_then(|n| n.parse::<u16>().ok())
-    && (1..=24).contains(&n)
-  {
-    return Some(0x6F + n);
-  }
-  Some(match name {
-    "space" => 0x20,
-    "enter" => 0x0D,
-    "tab" => 0x09,
-    "escape" => 0x1B,
-    "backspace" => 0x08,
-    "delete" => 0x2E,
-    "insert" => 0x2D,
-    "home" => 0x24,
-    "end" => 0x23,
-    "pageup" => 0x21,
-    "pagedown" => 0x22,
-    "left" => 0x25,
-    "up" => 0x26,
-    "right" => 0x27,
-    "down" => 0x28,
-    "printscreen" => 0x2C,
-    "pause" => 0x13,
-    "scrolllock" => 0x91,
-    "menu" => 0x5D,
-    _ => return None,
-  })
-}
-
 /// Keys the window never gets (Windows sends no key-down for Print Screen):
 /// a listening shortcut field hears them from the hook.
 fn unseen_key(vk: u16) -> Option<&'static str> {
@@ -581,11 +542,6 @@ fn unseen_key(vk: u16) -> Option<&'static str> {
     0x91 => Some("scrolllock"),
     _ => None,
   }
-}
-
-/// Whether the hook can take `chord` (it knows the key).
-pub fn can_take(chord: &lithe::Chord) -> bool {
-  key_vk(&chord.key).is_some()
 }
 
 /// Take these shortcuts from now on (the first chord of each; a shortcut
@@ -599,7 +555,7 @@ pub fn set_shortcuts(list: &[(Hotkey, lithe::Shortcut)]) {
         function: false,
         ..chord.mods
       };
-      Some((key_vk(&chord.key)?, mods, *kind))
+      Some((keys::code(&chord.key)?, mods, *kind))
     })
     .collect();
   if let Ok(mut s) = SHORTCUTS.lock() {
@@ -610,6 +566,7 @@ pub fn set_shortcuts(list: &[(Hotkey, lithe::Shortcut)]) {
 /// A shortcut field started (or stopped) listening.
 pub fn set_recording(on: bool) {
   RECORDING.store(on, Ordering::Relaxed);
+  keys::listen(on);
 }
 
 fn held(v: VIRTUAL_KEY) -> bool {
@@ -666,6 +623,19 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
               key: key.into(),
               key_char: None,
             }));
+          }
+          TAKEN.store(vk, Ordering::Relaxed);
+          return LRESULT(1);
+        }
+      } else if keys::is_listening() {
+        // A field elsewhere in Winoxide.
+        if let Some(key) = unseen_key(vk) {
+          if !repeat {
+            keys::feed(&gpui::Keystroke {
+              modifiers: mods,
+              key: key.into(),
+              key_char: None,
+            });
           }
           TAKEN.store(vk, Ordering::Relaxed);
           return LRESULT(1);
@@ -1126,7 +1096,7 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
   s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// Open a file or folder with its default app.
+/// Open a file with its default app.
 pub fn open(path: &Path) {
   let p = wide(path.as_os_str());
   unsafe {
@@ -1139,15 +1109,4 @@ pub fn open(path: &Path) {
       SW_SHOWNORMAL,
     );
   }
-}
-
-/// Show a file selected in Explorer.
-pub fn reveal(path: &Path) {
-  use std::os::windows::process::CommandExt;
-  // Explorer parses its own command line: the path must be quoted after
-  // the comma (`/select,"C:\a b\c.png"`). Quoting the whole argument, as
-  // `arg` does for paths with spaces, makes it open Documents instead.
-  let _ = std::process::Command::new("explorer.exe")
-    .raw_arg(format!("/select,\"{}\"", path.display()))
-    .spawn();
 }

@@ -11,7 +11,7 @@ use lithe::platform::{InputRegion, desktop};
 use lithe::{Host, Line, Motion, Pointer};
 use look::{Contents, FONT, Mark, MenuHost, MenuItem, Menus, Pressed, Theme, picture};
 
-use plugin::{Control, Kind, Value, What};
+use plugin::{Control, Kind, PartOfScreen, Value, What};
 
 use crate::apps::{App, Change, Found};
 use crate::shell::Shell;
@@ -25,6 +25,9 @@ pub enum Do {
   Open(App),
   Another(App),
   Change(Change),
+  /// What a tool is for.
+  Use(App, &'static str, Value),
+  Shortcuts,
   Startup(bool),
   Restart,
   Quit,
@@ -42,6 +45,9 @@ pub struct Popup {
   shown: bool,
   /// How many panels there were.
   panels: usize,
+  /// While it is open, it belongs in pictures of the screen. Not while it
+  /// folds away: a picture may have been what was chosen.
+  pub part: Option<PartOfScreen>,
   _active: Subscription,
 }
 
@@ -75,11 +81,18 @@ impl MenuHost for Popup {
         self.tell(cx, move |s, _| s.change(change));
         return self.mark(change);
       }
+      Do::Use(app, control, value) => {
+        let change = Change::Set(app, control, value);
+        self.tell(cx, move |s, _| s.apply(change));
+        return self.mark(change);
+      }
+      Do::Shortcuts => self.tell(cx, Shell::show_shortcuts),
       Do::Startup(on) => {
         self.switch_startup(on, cx);
         return true;
       }
     }
+    self.part = None;
     false
   }
 }
@@ -103,6 +116,7 @@ impl Popup {
       shell,
       shown: false,
       panels: 0,
+      part: None,
       _active: active,
     }
   }
@@ -137,6 +151,8 @@ impl Popup {
     match change {
       Change::Set(_, _, Value::Done) => return false,
       Change::Set(_, id, value) => {
+        // A tool that had stopped is started by being used.
+        found.at_work |= found.tool.is_some();
         if let Some(touched) = found.controls.iter_mut().find(|c| c.id == id) {
           touched.take(value);
         }
@@ -173,7 +189,8 @@ impl Popup {
     let Some(contents) = self.menus.contents() else {
       return;
     };
-    for found in &self.found {
+    contents.strip = self.found.iter().filter_map(tool).collect();
+    for found in self.found.iter().filter(|f| f.tool.is_none()) {
       let row = contents.rows.iter_mut().find(|r| match r.act {
         Some(Do::Open(app) | Do::Change(Change::Switch(app, _))) => app == found.app,
         _ => false,
@@ -189,6 +206,7 @@ impl Popup {
   }
 
   pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+    self.part = None;
     if self.menus.shut() {
       self.tell(cx, |s, _| s.dismissed = Some(Instant::now()));
       cx.notify();
@@ -255,7 +273,7 @@ impl Popup {
 fn startup_row(on: bool) -> MenuItem<Do> {
   MenuItem {
     mark: Mark::Tick(on),
-    ..MenuItem::new("", "Start with Windows", Do::Startup(!on)).apart()
+    ..MenuItem::new("", "Start with Windows", Do::Startup(!on))
   }
 }
 
@@ -285,7 +303,7 @@ fn plugin_row(f: &Found) -> MenuItem<Do> {
   let more = f.controls.iter().map(|c| {
     let row = control_row(f.app, c);
     // Nobody would hear it.
-    let off = f.kind == Kind::Background && !f.at_work && matches!(c.what, What::Act(_));
+    let off = f.kind == Kind::Background && !f.at_work && c.live;
     let row = row.hint(c.hint.clone()).enabled(c.enabled && !off);
     if c.apart { row.apart() } else { row }
   });
@@ -295,6 +313,25 @@ fn plugin_row(f: &Found) -> MenuItem<Do> {
       .hint(hint)
       .more(more.collect())
   }
+}
+
+/// A tool's button at the top: an app is opened there, and anything else does
+/// what it is for.
+fn tool(f: &Found) -> Option<MenuItem<Do>> {
+  let glyph = f.tool?;
+  let button = |act| MenuItem::new(glyph, f.app.label(), act);
+  if f.kind == Kind::App {
+    return Some(button(Do::Open(f.app)));
+  }
+  let control = f.controls.first()?;
+  let (on, value) = match control.what {
+    What::Switch(on) => (on, Value::On(!on)),
+    _ => (false, Value::Done),
+  };
+  Some(MenuItem {
+    on: on && f.at_work,
+    ..button(Do::Use(f.app, control.id, value)).enabled(control.enabled)
+  })
 }
 
 fn control_row(app: App, control: &Control) -> MenuItem<Do> {
@@ -319,10 +356,11 @@ fn contents(found: &[Found], startup: bool) -> Contents<Do> {
   let mut rows = Vec::new();
   // They are ours: they go with us.
   let closes = found.iter().any(|f| f.kind == Kind::App && f.at_work);
-  for (i, f) in found.iter().enumerate() {
+  let plain: Vec<&Found> = found.iter().filter(|f| f.tool.is_none()).collect();
+  for (i, f) in plain.iter().enumerate() {
     let row = plugin_row(f);
     // What is opened and what is switched are two groups.
-    let other = i > 0 && found[i - 1].kind != f.kind;
+    let other = i > 0 && plain[i - 1].kind != f.kind;
     rows.push(if other { row.apart() } else { row });
     if let Some(another) = f.another.filter(|_| f.at_work) {
       rows.push(MenuItem::new("newwindow", another, Do::Another(f.app)).under());
@@ -331,11 +369,13 @@ fn contents(found: &[Found], startup: bool) -> Contents<Do> {
   if found.iter().any(|f| f.stuck) {
     rows.push(restart_row().apart());
   }
+  // What is about all of them.
+  rows.push(MenuItem::new("keys", "Shortcuts\u{2026}", Do::Shortcuts).apart());
   rows.push(startup_row(startup));
   let quit = MenuItem::new("close", "Quit", Do::Quit).apart();
   rows.push(quit.hint(if closes { "Closes the apps" } else { "" }));
   Contents {
-    strip: Vec::new(),
+    strip: found.iter().filter_map(tool).collect(),
     rows,
   }
 }
@@ -389,6 +429,7 @@ mod tests {
     Found {
       app,
       kind: Kind::App,
+      tool: None,
       another: (app == App::Explorer).then_some("New Explorer window"),
       at_work,
       stuck: false,
@@ -411,7 +452,7 @@ mod tests {
     let both = |open| contents(&apps.map(|a| found(a, open)), false).rows;
     let (open, another) = (Do::Open, Do::Another(App::Explorer));
     let [explorer, tasks] = apps.map(open);
-    let rest = [Do::Startup(true), Do::Quit];
+    let rest = [Do::Shortcuts, Do::Startup(true), Do::Quit];
     assert_eq!(
       acts(&both(false)),
       [vec![explorer, tasks], rest.into()].concat()
@@ -468,6 +509,32 @@ mod tests {
     );
     let ticked = |r: &MenuItem<Do>| matches!(r.mark, Mark::Tick(true));
     assert_eq!(choice.iter().map(ticked).collect::<Vec<_>>(), [false, true]);
+  }
+
+  #[test]
+  fn tools_are_buttons_at_the_top_and_nowhere_else() {
+    let cursor = |at_work, kept| Found {
+      kind: Kind::Background,
+      tool: Some("kept"),
+      controls: vec![Control::switch("keep", "Keep", kept).live()],
+      ..found(App::Cursor, at_work)
+    };
+    let tasks = Found {
+      tool: Some("performance"),
+      ..found(App::Tasks, false)
+    };
+    let menu = contents(&[tasks, cursor(true, false)], false);
+    let keep = |on| Do::Use(App::Cursor, "keep", Value::On(on));
+    assert_eq!(acts(&menu.strip), [Do::Open(App::Tasks), keep(true)]);
+    assert!(!menu.strip[1].on);
+    let rest = [Do::Shortcuts, Do::Startup(true), Do::Quit];
+    assert_eq!(acts(&menu.rows), rest);
+    let kept = contents(&[cursor(true, true)], false);
+    assert_eq!(kept.strip[0].act, Some(keep(false)));
+    assert!(kept.strip[0].on);
+    // It stopped by itself: its button starts it again.
+    let gone = contents(&[cursor(false, false)], false);
+    assert_eq!(acts(&gone.strip), [keep(true)]);
   }
 
   #[test]

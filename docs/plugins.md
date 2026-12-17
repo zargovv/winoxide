@@ -54,7 +54,7 @@ pub trait Plugin: Sync {
   fn set(&self, control: &'static str, value: Value) -> Result<(), String>;
 
   // An app, on its own thread:
-  fn window(&self, at: Option<PathBuf>, more: &More, cx: &mut App) -> Opening;
+  fn window(&self, at: Option<At>, more: &More, cx: &mut App) -> Opening;
   fn told(&self, control: &'static str, value: Value, cx: &mut App);
 
   // A background plugin: its life, on the thread it was given.
@@ -78,7 +78,22 @@ pub enum What { Act(glyph), Switch(bool), Choice(names, which) }
   Its thread stays, and switched off and on at once, the next run waits for
   the last one to end. One that ends by itself is told to the user.
 - **`Home`** is what a plugin has from Winoxide: a notification, where the icon
-  is, its menu at a point, and its apps. Plugins have no tray icons of their own.
+  is, its menu at a point, its apps, and a folder
+  or a file shown in our Explorer (`Home::show`). Plugins have no tray icons of their own.
+- **`Sign`** is what a plugin has going on that should be seen, such as a cursor
+  that is kept. The taskbar marks Start with it and says it there; if nobody shows
+  signs, the plugin says it in a notification.
+- **`About::tool(glyph)`** makes a plugin a tool: it is a button at the menu's edge instead of
+  a row among the plugins. An app is opened there. In the background, it is what its first
+  control does; such a tool has no switch and always runs, so it has to cost next to nothing.
+- **A control that is `live`** is about what the plugin does right now. It is gray
+  while the plugin is off; the others are settings and work always.
+- **Shortcuts from anywhere** go through `crates/keys`: a plugin claims its own, so
+  that no other takes them, and all are still while any field listens for a new one.
+  `Plugin::keys` says which there are, for the window under Shortcuts in the menu, and
+  `Plugin::assign` remembers another. The plugin's thread then hears the shortcut's id.
+- **`PartOfScreen`** marks a window that belongs to the screen, such as the
+  taskbar's and its menus: Shutter hides our other surfaces from its pictures, but not it.
 - **A plugin that stops answering** for 2 s after it was asked (the menu
   opening, or a window wanted) is named: in the menu, which then offers to
   restart Winoxide, or in a notification. Nothing asks while nobody looks.
@@ -169,3 +184,9 @@ From what Windows documents; not tried yet.
 - **CPU temperature.** Windows has no dependable official source; tools that
   show it usually install a kernel driver. That is the kind of risk Winoxide
   avoids, so it stays out until there is a clean way.
+
+## Planned
+
+- **A color picker**, the second tool. Alt and the backtick key at first. The wheel zooms a box under the
+  cursor; it shows the color's name and its hex code. How colors are shown and copied is
+  chosen for each format.

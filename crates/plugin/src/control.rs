@@ -1,6 +1,8 @@
 //! What a plugin lets the user do from outside its own windows. It is data:
 //! Winoxide draws it, wherever it fits.
 
+use lithe::Shortcut;
+
 /// Something to do, to turn on, or to choose.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Control {
@@ -12,6 +14,9 @@ pub struct Control {
   pub enabled: bool,
   /// Starts a new group.
   pub apart: bool,
+  /// It is about what the plugin does right now, not a setting: there is
+  /// nothing to set while it is off.
+  pub live: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,10 +41,11 @@ impl Control {
     Self {
       id,
       label,
-      what,
       hint: String::new(),
       enabled: true,
       apart: false,
+      live: matches!(what, What::Act(_)),
+      what,
     }
   }
 
@@ -69,6 +75,11 @@ impl Control {
   }
 
   #[must_use]
+  pub fn live(self) -> Self {
+    Self { live: true, ..self }
+  }
+
+  #[must_use]
   pub fn apart(self) -> Self {
     Self {
       apart: true,
@@ -84,6 +95,19 @@ impl Control {
       _ => {}
     }
   }
+}
+
+/// A shortcut a plugin works with from anywhere.
+#[derive(Clone, Debug)]
+pub struct Keys {
+  pub id: &'static str,
+  /// What it does.
+  pub label: String,
+  pub now: Shortcut,
+  /// What it is until the user chooses another.
+  pub usual: Shortcut,
+  /// Whether Windows would let the plugin have one. Returns at once.
+  pub is_free: fn(&Shortcut) -> bool,
 }
 
 #[cfg(test)]

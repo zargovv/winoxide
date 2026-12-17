@@ -5,28 +5,42 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use async_channel::{Receiver, Sender};
 use gpui::{
-  App as Gpui, AsyncApp, Bounds, Entity, Global, Pixels, QuitMode, Render, SharedString, Size,
-  Task, TitlebarOptions, Window, WindowBounds, WindowId, WindowOptions, px, size,
+  App as Gpui, AsyncApp, Bounds, DisplayId, Entity, Global, Pixels, QuitMode, Render, SharedString,
+  Size, Task, TitlebarOptions, Window, WindowBounds, WindowId, WindowOptions, px, size,
 };
 use lithe::platform::desktop;
 use lithe::platform::identity::{Identified, Identity};
 
-use crate::door::{Gone, Order, Shared};
+use crate::door::{At, Gone, Home, Order, Shared};
 use crate::{About, Ask, Opening, Plugin};
 
 /// How an app asks for another window of its own.
 #[derive(Clone)]
-pub struct More(Sender<Order>);
+pub struct More {
+  orders: Sender<Order>,
+  home: Arc<dyn Home>,
+}
 
 impl More {
+  pub(crate) fn new(orders: Sender<Order>, home: Arc<dyn Home>) -> Self {
+    Self { orders, home }
+  }
+
+  /// What the app can have from Winoxide, other apps included.
+  #[must_use]
+  pub fn home(&self) -> Arc<dyn Home> {
+    self.home.clone()
+  }
+
   pub fn window(&self, at: PathBuf) {
     // Heard by the thread it is called on: it is there.
-    let _ = self.0.try_send(Order::Window(Ask {
-      at: Some(at),
+    let _ = self.orders.try_send(Order::Window(Ask {
+      at: Some(At::folder(at)),
       another: true,
     }));
   }
@@ -52,9 +66,11 @@ pub struct Sheet {
   pub smallest: Size<Pixels>,
 }
 
-/// Opens a window as all of Winoxide's apps have them.
+/// Opens a window as all of Winoxide's apps have them, where it was before if
+/// that is still on a screen.
 pub fn open<V: Render>(
   about: &About,
+  was: Option<WindowBounds>,
   cx: &mut Gpui,
   view: impl FnOnce(&mut Window, &mut Gpui) -> Entity<V> + 'static,
 ) -> Opening {
@@ -64,7 +80,21 @@ pub fn open<V: Render>(
     bounds: Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx),
     smallest: size(px(wide), px(tall)),
   };
-  window_of(about, sheet, true, cx, view)
+  let there = was.and_then(|was| {
+    let middle = was.get_bounds().center();
+    let mut all = cx.displays().into_iter();
+    let on = all.find(|d| d.bounds().contains(&middle))?;
+    Some((was, on.id()))
+  });
+  window_of(about, sheet, Kept { main: true, there }, cx, view)
+}
+
+/// What is special about a window.
+struct Kept {
+  /// It is the app's, and comes forward for it.
+  main: bool,
+  /// Where it was before.
+  there: Option<(WindowBounds, DisplayId)>,
 }
 
 /// Opens a window that belongs to the app without being it: asked to come
@@ -75,19 +105,24 @@ pub fn open_sheet<V: Render>(
   cx: &mut Gpui,
   view: impl FnOnce(&mut Window, &mut Gpui) -> Entity<V> + 'static,
 ) -> Opening {
-  window_of(about, sheet, false, cx, view)
+  let kept = Kept {
+    main: false,
+    there: None,
+  };
+  window_of(about, sheet, kept, cx, view)
 }
 
 fn window_of<V: Render>(
   about: &About,
   sheet: Sheet,
-  main: bool,
+  Kept { main, there }: Kept,
   cx: &mut Gpui,
   view: impl FnOnce(&mut Window, &mut Gpui) -> Entity<V> + 'static,
 ) -> Opening {
   let about = *about;
   let options = WindowOptions {
-    window_bounds: Some(WindowBounds::Windowed(sheet.bounds)),
+    window_bounds: Some(there.map_or(WindowBounds::Windowed(sheet.bounds), |(was, _)| was)),
+    display_id: there.map(|(_, on)| on),
     titlebar: Some(TitlebarOptions {
       title: Some(sheet.title),
       appears_transparent: true,
@@ -120,20 +155,14 @@ fn window_of<V: Render>(
 pub(crate) fn serve(
   app: &'static dyn Plugin,
   orders: &Receiver<Order>,
-  more: &Sender<Order>,
+  more: &More,
   shared: &Shared,
 ) {
   let _gone = Gone(shared);
   while let Ok(order) = orders.recv_blocking() {
     match order {
       Order::Window(first) => {
-        live(
-          app,
-          first,
-          orders.clone(),
-          More(more.clone()),
-          shared.clone(),
-        );
+        live(app, first, orders.clone(), more.clone(), shared.clone());
         shared.windows.store(0, Ordering::SeqCst);
       }
       Order::Ping => shared.pulse.answer(),
@@ -223,7 +252,7 @@ async fn answer(app: &dyn Plugin, ask: Ask, more: &More, cx: &mut AsyncApp) -> g
   Ok(())
 }
 
-fn window(app: &dyn Plugin, at: Option<PathBuf>, more: &More, cx: &mut AsyncApp) -> Opening {
+fn window(app: &dyn Plugin, at: Option<At>, more: &More, cx: &mut AsyncApp) -> Opening {
   cx.update(|cx| app.window(at, more, cx))
 }
 

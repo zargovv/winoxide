@@ -61,6 +61,10 @@ impl Sound {
   }
   pub fn step(&self, _by: f32) {}
   pub fn mute(&self) {}
+  pub fn set(&self, _to: f32) {}
+  pub fn set_voice(&self, _id: &str, _to: f32) {}
+  pub fn hush(&self, _id: &str, _on: bool) {}
+  pub fn watch(&self, _on: bool) {}
 }
 
 pub struct Player;
@@ -82,6 +86,10 @@ pub fn under_ours(_id: isize, _bars: &[isize]) {}
 pub fn forward(_id: isize) {}
 pub fn minimize(_id: isize) {}
 
+pub fn type_with(_window: isize, _layout: isize) -> Result<(), String> {
+  Ok(())
+}
+
 pub fn close(_id: isize) -> Result<(), String> {
   Ok(())
 }
@@ -91,6 +99,8 @@ pub fn launch(_app: &str, _program: &str) -> Result<(), String> {
 }
 
 pub fn open_panel(_panel: Panel) {}
+pub fn pick_output() {}
+pub fn sound_settings() {}
 
 #[must_use]
 pub fn paper(_screen: Bounds<f32>, _all: Bounds<f32>) -> Option<Paper> {

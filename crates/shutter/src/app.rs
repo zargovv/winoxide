@@ -719,7 +719,13 @@ impl Shutter {
   /// empty: none).
   #[must_use]
   pub fn frame_keys(&self) -> String {
-    panel::shortcut_text(&lithe::Shortcut::parse(&self.settings.shortcuts.frame))
+    keys::text(&lithe::Shortcut::parse(&self.settings.shortcuts.frame))
+  }
+
+  /// The shortcuts were chosen outside its own settings, and are kept.
+  pub fn take_keys(&mut self, now: shutter_core::settings::Shortcuts) {
+    self.settings.shortcuts = now;
+    take_shortcuts(&self.settings);
   }
 
   /// Settings changed in the panel.
@@ -974,9 +980,17 @@ pub fn pump(app: &Entity<Shutter>, cx: &mut App) -> gpui::Task<()> {
 /// Take the shortcuts the settings name, from anywhere.
 fn take_shortcuts(settings: &shutter_core::settings::Settings) {
   let s = &settings.shortcuts;
-  platform::set_shortcuts(&[
+  let all = [
     (Hotkey::Frame, lithe::Shortcut::parse(&s.frame)),
     (Hotkey::Screen, lithe::Shortcut::parse(&s.screen)),
     (Hotkey::Again, lithe::Shortcut::parse(&s.again)),
-  ]);
+  ];
+  let tx = crate::i18n::tr();
+  let names = [tx.frame_something, tx.take_screen, tx.same_area];
+  let claimed = all.iter().zip(names);
+  keys::claim(
+    crate::ID,
+    claimed.map(|((_, s), name)| (s.clone(), name.into())),
+  );
+  platform::set_shortcuts(&all);
 }

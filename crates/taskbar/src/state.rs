@@ -12,16 +12,19 @@ use gpui::{
   size,
 };
 use lithe::platform::desktop::{self, Monitor};
-use plugin::Home;
+use plugin::{Home, PartOfScreen, Sign};
 
 use crate::Choices;
 use crate::bar::View;
 use crate::media::{Can, Cover, Media, Stage, belongs};
 use crate::mica::material;
-use crate::model::{Entry, Order, Pin, Seen, arrange, entries, read_pins, write_pins};
+use crate::model::{Entry, Order, Pin, Seen, Win, arrange, entries, read_pins, write_pins};
 use crate::notice::{Notice, Places, Press};
 use crate::plan::{HEIGHT, MARGIN};
-use crate::sys::{self, Aside, Event, Net, Network, Now, Player, Sound, Tray, Volume};
+use crate::sys::{
+  self, Aside, Event, Layout, Layouts, Mixer, Net, Network, Now, Player, SYSTEM, Sound, Tray,
+  Voice, Volume,
+};
 
 const PINS: &str = "taskbar-pins.txt";
 const PLACES: &str = "taskbar-tray.txt";
@@ -42,6 +45,13 @@ const PAUSED: Duration = Duration::from_secs(300);
 const FADED: Duration = Duration::from_secs(2);
 /// Monitors that change do so several times in a row.
 const SETTLED: Duration = Duration::from_millis(800);
+
+/// A screen by where it is among the others: another arrangement is asked
+/// anew.
+fn named(monitor: &Monitor) -> String {
+  let at = monitor.rect.origin;
+  format!("{},{}", at.x.round(), at.y.round())
+}
 
 /// What becomes of the bar when a window needs its space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -173,8 +183,17 @@ pub struct State {
   painting: Task<()>,
   pub now: Now,
   pub volume: Option<Volume>,
+  pub mixer: Mixer,
+  /// The screen whose bar shows it.
+  mixed: Option<usize>,
+  /// What the keyboard types.
+  pub layouts: Layouts,
+  /// What other plugins have going on.
+  pub signs: Vec<Sign>,
   pub apart: bool,
   pub when: When,
+  /// The screens where its space is kept free anyway.
+  kept_free: Vec<String>,
   /// Each bar shows the windows of all screens.
   all: bool,
   /// Windows' own bar is out.
@@ -185,6 +204,7 @@ pub struct State {
   /// Bars being made, for the latest set of screens.
   opening: Task<()>,
   _clock: Task<()>,
+  _signs: Task<()>,
   _learning: Task<()>,
 }
 
@@ -196,6 +216,7 @@ impl State {
     Choices {
       apart,
       when,
+      kept_free,
       icons,
       all,
       peek,
@@ -256,19 +277,40 @@ impl State {
       painting: Task::ready(()),
       now: sys::now(),
       volume: None,
+      mixer: Mixer::default(),
+      mixed: None,
+      layouts: Layouts::default(),
+      signs: Vec::new(),
       apart,
       when,
+      kept_free,
       all,
       peek,
       lent: false,
       bars: Vec::new(),
       opening: Self::open(Duration::ZERO, cx),
       _clock: Self::clock(cx),
+      _signs: Self::watch_signs(cx),
       _learning: learning,
     };
     state.learn();
     state.paint(Duration::ZERO, cx);
     state
+  }
+
+  fn watch_signs(cx: &mut Context<Self>) -> Task<()> {
+    let told = Sign::watch();
+    cx.spawn(async move |this, cx| {
+      loop {
+        let seen = this.update(cx, |s, cx| {
+          s.signs = Sign::all();
+          cx.notify();
+        });
+        if seen.is_err() || told.recv().await.is_err() {
+          return;
+        }
+      }
+    })
   }
 
   /// The clock moves with the minute, and nothing in between.
@@ -529,6 +571,8 @@ impl State {
         return;
       }
       Event::Volume(volume) => self.volume = volume,
+      Event::Mixer(mixer) => self.mix(mixer),
+      Event::Layouts(layouts) => self.layouts = layouts,
       Event::Lent(lent) => self.lent = lent,
       Event::Media(media) => self.heard_media(media, cx),
       Event::Network(net) if net == self.net => return,
@@ -549,6 +593,34 @@ impl State {
   pub fn choose(&mut self, apart: bool, when: When, cx: &mut Context<Self>) {
     (self.apart, self.when) = (apart, when);
     self.reserve();
+    cx.notify();
+  }
+
+  /// What becomes of the bar on one of the screens.
+  #[must_use]
+  pub fn when_on(&self, monitor: &Monitor) -> When {
+    let kept = self.kept_free.contains(&named(monitor));
+    if self.when == When::Tuck && kept {
+      When::Keep
+    } else {
+      self.when
+    }
+  }
+
+  pub fn keep_free(&mut self, monitor: &Monitor, on: bool, cx: &mut Context<Self>) {
+    let name = named(monitor);
+    self.kept_free.retain(|m| *m != name);
+    if on {
+      self.kept_free.push(name);
+    }
+    self.reserve();
+    let (all, home) = (self.kept_free.join(";"), self.home.clone());
+    cx.background_spawn(async move {
+      if let Err(e) = crate::SETTINGS.put(crate::KEPT_FREE, &all) {
+        home.say("Not remembered for next time", &e.to_string());
+      }
+    })
+    .detach();
     cx.notify();
   }
 
@@ -608,6 +680,45 @@ impl State {
         .map(|(_, p)| p.clone())
         .filter(|_| media.cover.is_some()),
     }
+  }
+
+  fn mix(&mut self, mut mixer: Mixer) {
+    for voice in &mixer.voices {
+      let app = self.app_of(&voice.id);
+      if voice.id.contains('\\') && !self.known.contains_key(app) {
+        let asked = (app.to_string(), voice.id.clone(), self.sides.clone());
+        let _ = self.asked.try_send(asked);
+      }
+    }
+    // They keep their places, whoever plays: Windows goes last.
+    mixer.voices.sort_by_key(|v| (v.id == SYSTEM, v.id.clone()));
+    self.mixer = mixer;
+  }
+
+  /// The app a program is known by: that of its window, if it has one.
+  #[must_use]
+  pub fn app_of<'a>(&'a self, program: &'a str) -> &'a str {
+    let mut all = self.seen.windows.iter();
+    let own = |w: &&Win| w.program.eq_ignore_ascii_case(program) && !w.app.contains("._crx_");
+    all.find(own).map_or(program, |w| &w.app)
+  }
+
+  /// A bar shows the programs that play sound, or no longer does.
+  pub fn show_mixer(&mut self, screen: usize, on: bool) {
+    if on {
+      self.mixed = Some(screen);
+    } else if self.mixed == Some(screen) {
+      self.mixed = None;
+    }
+    if let Some(sound) = &self.sound {
+      sound.watch(self.mixed.is_some());
+    }
+  }
+
+  /// What plays, whether or not the widget shows it.
+  #[must_use]
+  pub fn staged(&self) -> Option<Playing> {
+    Some(self.with_cover(self.stage.of(&self.media)?))
   }
 
   /// What the widget shows.
@@ -722,7 +833,8 @@ impl State {
   /// The space of the bars, where it is to be kept free.
   fn reserve(&self) {
     let Some(aside) = &self.aside else { return };
-    let places = self.bars.iter().filter(|_| self.when != When::Tuck);
+    let all = self.bars.iter();
+    let places = all.filter(|(m, ..)| self.when_on(m) != When::Tuck);
     let places = places.map(|(monitor, _, id)| {
       // Stretched, it lies on the edge.
       let margin = if self.when == When::Stretch {
@@ -768,7 +880,11 @@ impl State {
         });
         let Ok(made) = made else { return };
         let Ok(window) = made.await else { continue };
-        let Ok(Some(id)) = window.update(cx, |_, w, _| desktop::window_id(w)) else {
+        let Ok(Some(id)) = window.update(cx, |v, w, _| {
+          let id = desktop::window_id(w);
+          v.part = id.map(PartOfScreen::new);
+          id
+        }) else {
           continue;
         };
         // Placed outside any update (`desktop::place_popup`).
@@ -838,11 +954,45 @@ impl State {
         let media = (what != "none").then_some(media);
         self.heard(Event::Media(media.into_iter().collect()), cx);
       }
+      // As if there were these two, and which one is in use.
+      _ if step.starts_with("types ") => {
+        let layout = |short: &str, name: &str| Layout {
+          id: 0,
+          short: short.into(),
+          name: name.into(),
+        };
+        let all = vec![
+          layout("ENG", "English (United States), US"),
+          layout("РУС", "Russian (Russia), Russian"),
+        ];
+        let at = step[6..].parse().unwrap_or_default();
+        self.heard(Event::Layouts(Layouts { all, at }), cx);
+      }
       // How loud, in percent. Only the sign changes, not the sound.
       _ if step.starts_with("sound ") => {
         let level = step[6..].parse().unwrap_or(0.0) / 100.0;
         let muted = false;
         self.heard(Event::Volume(Some(Volume { level, muted })), cx);
+      }
+      // So many programs that play sound.
+      _ if step.starts_with("mixer ") => {
+        let many = step[6..].parse::<u8>().unwrap_or_default();
+        let names = ["notepad", "mspaint", "charmap", "calc", "write"];
+        let voice = |i: u8| Voice {
+          id: names.get(usize::from(i)).map_or_else(
+            || format!("process {i}"),
+            |name| format!(r"C:\Windows\System32\{name}.exe"),
+          ),
+          volume: Volume {
+            level: 1.0 - f32::from(i) * 0.15,
+            muted: i == 2,
+          },
+        };
+        let mixer = Mixer {
+          device: Some("Speakers (Test Audio)".into()),
+          voices: (0..many).map(voice).collect(),
+        };
+        self.heard(Event::Mixer(mixer), cx);
       }
       _ if step.starts_with("crowd ") => {
         let many = step[6..].parse::<usize>().unwrap_or_default();

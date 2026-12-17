@@ -1,7 +1,7 @@
 //! Colors. Dark and light are designed apart; heat is one blue in both.
 
 use gpui::{Hsla, WindowAppearance, rgb, rgba};
-use lithe::{ScrollbarStyle, TextFieldStyle};
+use lithe::{ScrollbarStyle, ShortcutStyle, SliderStyle, TextFieldStyle};
 
 pub const FONT: &str = "Segoe UI";
 
@@ -147,6 +147,41 @@ impl Theme {
       thumb_hover: gpui::black().opacity(0.42),
       thumb_active: gpui::black().opacity(0.52),
       ..ScrollbarStyle::default()
+    }
+  }
+
+  #[must_use]
+  pub fn slider(&self) -> SliderStyle {
+    SliderStyle {
+      track: self.text.opacity(0.14),
+      fill: self.accent,
+      knob: self.text,
+      line: 4.0,
+      rests: 8.0,
+      held: 14.0,
+      reach: 24.0,
+    }
+  }
+
+  #[must_use]
+  pub fn shortcut(&self) -> ShortcutStyle {
+    ShortcutStyle {
+      height: 28.0,
+      radius: 7.0,
+      font_size: 12.0,
+      field: self.field,
+      field_hover: self.hover.blend(self.field),
+      field_recording: self.field,
+      ring: self.accent,
+      keycap: self.text.opacity(0.14),
+      keycap_text: self.text,
+      dim: self.dim,
+      refuse: self.danger,
+      warn: self.accent,
+      hint: self.raised,
+      hint_text: self.dim,
+      hint_shadow: vec![crate::menu::shadow(self.shadow, 0.5)],
+      hint_at_end: true,
     }
   }
 

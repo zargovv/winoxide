@@ -2,9 +2,10 @@
 //! window it is about, but starting a program may take its time.
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
   INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-  VIRTUAL_KEY, VK_A, VK_LWIN, VK_N,
+  VIRTUAL_KEY, VK_A, VK_LCONTROL, VK_LWIN, VK_N, VK_V,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -119,17 +120,58 @@ pub fn launch(app: &str, program: &str) -> Result<(), String> {
 
 /// Presses the shortcut Windows has for one of its panels.
 pub fn open_panel(panel: Panel) {
-  let with = match panel {
-    Panel::Start => None,
-    Panel::QuickSettings => Some(VK_A),
-    Panel::Notifications => Some(VK_N),
+  press(match panel {
+    Panel::Start => &[VK_LWIN],
+    Panel::QuickSettings => &[VK_LWIN, VK_A],
+    Panel::Notifications => &[VK_LWIN, VK_N],
+  });
+}
+
+/// Where the user picks what plays the sound. Windows lets no other program do
+/// that, but has had a shortcut for it since the second Windows 11.
+pub fn pick_output() {
+  if build() >= 22621 {
+    press(&[VK_LWIN, VK_LCONTROL, VK_V]);
+  } else {
+    sound_settings();
+  }
+}
+
+pub fn sound_settings() {
+  icons::prepare();
+  // SAFETY: the texts live through the call.
+  unsafe {
+    let page = w!("ms-settings:sound");
+    let nothing = PCWSTR::null();
+    ShellExecuteW(None, w!("open"), page, nothing, nothing, SW_SHOWNORMAL);
+  }
+}
+
+/// Which Windows this is.
+fn build() -> u32 {
+  let mut text = [0u16; 16];
+  let mut len = size_of_val(&text) as u32;
+  // SAFETY: the buffer goes with its length.
+  let read = unsafe {
+    RegGetValueW(
+      HKEY_LOCAL_MACHINE,
+      w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
+      w!("CurrentBuildNumber"),
+      RRF_RT_REG_SZ,
+      None,
+      Some(text.as_mut_ptr().cast()),
+      Some(&raw mut len),
+    )
   };
-  let down = [Some(VK_LWIN), with].into_iter().flatten();
-  let up = [with, Some(VK_LWIN)].into_iter().flatten();
-  let keys: Vec<INPUT> = down
-    .map(|k| key(k, KEYBD_EVENT_FLAGS(0)))
-    .chain(up.map(|k| key(k, KEYEVENTF_KEYUP)))
-    .collect();
+  let known = read.is_ok().then(|| super::text(&text).parse().ok());
+  known.flatten().unwrap_or(0)
+}
+
+/// Presses these keys together.
+fn press(all: &[VIRTUAL_KEY]) {
+  let down = all.iter().map(|k| key(*k, KEYBD_EVENT_FLAGS(0)));
+  let up = all.iter().rev().map(|k| key(*k, KEYEVENTF_KEYUP));
+  let keys: Vec<INPUT> = down.chain(up).collect();
   // SAFETY: whole records, with their size.
   unsafe {
     SendInput(&keys, size_of::<INPUT>() as i32);

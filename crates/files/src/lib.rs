@@ -12,12 +12,11 @@ mod sheet;
 mod sweep;
 mod tabs;
 
-use std::path::PathBuf;
 use std::time::Instant;
 
-use files_core::state;
+use files_core::{session::Session, state};
 use gpui::AppContext as _;
-use plugin::{About, Control, More, Opening, Plugin, Value, Windows};
+use plugin::{About, At, Control, More, Opening, Plugin, Value, Windows};
 
 const ICONS: lithe::assets::Files = lithe::embed!(
   "../../../assets/icons/",
@@ -109,14 +108,19 @@ impl Plugin for Explorer {
     }
   }
 
-  fn window(&self, at: Option<PathBuf>, more: &More, cx: &mut gpui::App) -> Opening {
+  fn window(&self, at: Option<At>, more: &More, cx: &mut gpui::App) -> Opening {
     let began = Instant::now();
     let more = more.clone();
     // A script is for the first window, not for those it opens.
     let script = std::env::var("FILES_DEMO").ok();
     let script = script.filter(|_| cx.windows().is_empty());
-    plugin::open(&self.about(), cx, move |window, cx| {
-      let view = cx.new(|cx| app::Explorer::new(at, more, began, window, cx));
+    // One more window starts afresh beside the others.
+    let open = cx.windows();
+    let first = open.iter().all(|w| w.downcast::<app::Explorer>().is_none());
+    let last = first.then(Session::last).unwrap_or_default();
+    let was = last.place.map(tabs::placed);
+    plugin::open(&self.about(), was, cx, move |window, cx| {
+      let view = cx.new(|cx| app::Explorer::new(at, last, more, began, window, cx));
       if let Some(script) = script {
         lithe::script::run(view.downgrade(), &script, cx, app::Explorer::demo);
       }

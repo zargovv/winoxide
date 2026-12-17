@@ -1,7 +1,7 @@
 //! What other programs' code has to say about a file: its picture and its
 //! tags. Like all of that, it runs in a helper and nowhere else.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{PROPERTYKEY, SIZE};
 use windows::Win32::Graphics::Gdi::DeleteObject;
@@ -50,6 +50,19 @@ fn shown(store: &IPropertyStore, key: &PROPERTYKEY) -> String {
   let unseen = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}');
   let words = words.map(taken).unwrap_or_default();
   words.replace(unseen, "").trim().to_string()
+}
+
+/// The folder a shortcut leads to, if it is one and does.
+pub fn folder_behind(path: &Path) -> Option<PathBuf> {
+  path.extension().filter(|e| e.eq_ignore_ascii_case("lnk"))?;
+  let file = wide(path);
+  // SAFETY: COM calls on live objects, with text that outlives them.
+  let to = unsafe {
+    let item: IShellItem2 = SHCreateItemFromParsingName(PCWSTR(file.as_ptr()), None).ok()?;
+    let store: IPropertyStore = item.GetPropertyStore(GPS_DEFAULT).ok()?;
+    shown(&store, &PKEY_Link_TargetParsingPath)
+  };
+  Some(PathBuf::from(to)).filter(|p| p.is_absolute() && p.is_dir())
 }
 
 /// Says what there is, as it comes: the picture is what takes longest.

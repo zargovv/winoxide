@@ -12,6 +12,7 @@ mod drag;
 mod draw;
 mod media;
 mod mica;
+mod mixer;
 mod model;
 mod notice;
 mod peek;
@@ -34,6 +35,7 @@ pub struct Bar;
 static SETTINGS: Settings = Settings::new("taskbar.txt");
 const TRAY: &str = "tray";
 const WHEN: &str = "maximized";
+const KEPT_FREE: &str = "kept-free";
 const THEIRS: &str = "icons";
 const APPS: &str = "apps";
 const PEEK: &str = "resting";
@@ -100,6 +102,10 @@ const ICONS: lithe::assets::Files = &[
     include_bytes!("../../../assets/taskbar/offline.svg"),
   ),
   (
+    "lock.svg",
+    include_bytes!("../../../assets/taskbar/lock.svg"),
+  ),
+  (
     "tray.svg",
     include_bytes!("../../../assets/taskbar/tray.svg"),
   ),
@@ -152,6 +158,8 @@ struct Choices {
   peek: bool,
   /// What plays is shown beside the apps.
   widgets: bool,
+  /// The screens where the space is kept free though it is tucked elsewhere.
+  kept_free: Vec<String>,
 }
 
 fn choices() -> Choices {
@@ -167,6 +175,10 @@ fn choices() -> Choices {
     all: SETTINGS.get(APPS).is_some_and(|v| v == "all"),
     peek: SETTINGS.get(PEEK).is_some_and(|v| v == "windows"),
     widgets: SETTINGS.get(WIDGETS).is_none_or(|v| v != "off"),
+    kept_free: SETTINGS
+      .get(KEPT_FREE)
+      .map(|all| all.split(';').map(Into::into).collect())
+      .unwrap_or_default(),
   }
 }
 
@@ -183,6 +195,7 @@ impl Plugin for Bar {
       all,
       peek,
       widgets,
+      ..
     } = choices();
     let rests = ["Its name", "Its windows, live"];
     let whose = ["Open on that screen", "Open on any screen"];

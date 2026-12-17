@@ -1,0 +1,12 @@
+[package]
+name = "keys"
+description = "Shortcuts from anywhere, as all of Winoxide shares them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui.workspace = true
+lithe.workspace = true

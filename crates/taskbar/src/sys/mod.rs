@@ -29,7 +29,9 @@ pub enum Event {
   /// Monitors came, went or changed.
   Screens,
   Volume(Option<Volume>),
+  Mixer(Mixer),
   Network(Net),
+  Layouts(Layouts),
   /// What programs play, or have paused.
   Media(Vec<Media>),
   /// The icons other programs show.
@@ -44,11 +46,77 @@ pub enum Event {
   GaveUp(&'static str),
 }
 
+/// A way to type: a language and how its keys lie.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+  /// Windows' own number for it.
+  pub id: isize,
+  /// "ENG".
+  pub short: String,
+  /// "English (United States), US".
+  pub name: String,
+}
+
+/// Those the user switches between, and which one is typed with now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Layouts {
+  pub all: Vec<Layout>,
+  pub at: usize,
+}
+
+impl Layouts {
+  /// The one in use, where there is another to switch to.
+  #[must_use]
+  pub fn now(&self) -> Option<&Layout> {
+    self.all.get(self.at).filter(|_| self.all.len() > 1)
+  }
+}
+
+/// How a language is called on the bar, from its own name for itself, as
+/// Windows does it: ENG, DEU, РУС.
+#[must_use]
+pub fn short(name: &str) -> String {
+  let letters = name.chars().filter(|c| c.is_alphabetic());
+  letters.take(3).flat_map(char::to_uppercase).collect()
+}
+
+/// The name in Windows' registry of what stands behind a layout's number.
+/// `by_id` finds those that only have an id of their own.
+#[must_use]
+pub fn registered(layout: isize, by_id: impl Fn(u16) -> Option<String>) -> Option<String> {
+  let keys = (layout as u32 >> 16) as u16;
+  match keys >> 12 {
+    0xF => by_id(keys & 0xFFF),
+    // An input method: all of it is the name.
+    0xE => Some(format!("{:08X}", layout as u32)),
+    _ => Some(format!("{keys:08X}")),
+  }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Volume {
   /// From 0 to 1.
   pub level: f32,
   pub muted: bool,
+}
+
+/// How loud a program is, of the whole.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Voice {
+  /// Its file, or [`SYSTEM`], or something nobody can read if Windows doesn't
+  /// tell which it is.
+  pub id: String,
+  pub volume: Volume,
+}
+
+/// Windows itself: its signals.
+pub const SYSTEM: &str = "system";
+
+/// What plays the sound, and the programs it plays.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mixer {
+  pub device: Option<String>,
+  pub voices: Vec<Voice>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,6 +174,38 @@ impl Kept {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_language_is_called_as_windows_does() {
+    let of = ["English", "Deutsch", "русский", "日本語", "français"].map(short);
+    assert_eq!(of, ["ENG", "DEU", "РУС", "日本語", "FRA"]);
+  }
+
+  #[test]
+  fn a_layout_is_found_by_its_number() {
+    let by_id = |id| (id == 2).then(|| "00010409".to_string());
+    let named = |id: u32| registered(id as i32 as isize, by_id);
+    assert_eq!(named(0x0409_0409).as_deref(), Some("00000409"));
+    assert_eq!(named(0xF002_0409).as_deref(), Some("00010409"), "Dvorak");
+    assert_eq!(named(0xE001_0411).as_deref(), Some("E0010411"));
+    assert_eq!(named(0xF003_0409), None);
+  }
+
+  #[test]
+  fn one_layout_alone_is_not_worth_a_word() {
+    let one = Layout {
+      id: 1,
+      short: "ENG".into(),
+      name: "English".into(),
+    };
+    let mut layouts = Layouts {
+      all: vec![one.clone()],
+      at: 0,
+    };
+    assert_eq!(layouts.now(), None);
+    layouts.all.push(one.clone());
+    assert_eq!(layouts.now(), Some(&one));
+  }
 
   #[test]
   fn the_setting_found_is_read_back() {

@@ -4,11 +4,11 @@
 //! Windows is the real one; elsewhere a stub keeps the app runnable for
 //! development (a synthetic screen, no hook).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use image::RgbaImage;
-use plugin::Home;
+use plugin::{At, Home};
 use shutter_core::{Pt, Rect};
 
 pub mod card;
@@ -98,6 +98,20 @@ pub fn at_home(home: Arc<dyn Home>) {
 
 fn home() -> Option<Arc<dyn Home>> {
   HOME.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// Shows a file where it is, in Winoxide's Explorer.
+pub fn reveal(path: &Path) {
+  if let (Some(home), Some(at)) = (home(), At::file(path)) {
+    home.show(at);
+  }
+}
+
+/// Shows a folder, in Winoxide's Explorer.
+pub fn show(folder: PathBuf) {
+  if let Some(home) = home() {
+    home.show(At::folder(folder));
+  }
 }
 
 /// A quiet notification.

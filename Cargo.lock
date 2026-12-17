@@ -834,6 +834,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cursor"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "keys",
+ "lithe",
+ "plugin",
+ "settings",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "data-url"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2369,6 +2381,14 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "keys"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "lithe",
 ]
 
 [[package]]
@@ -4254,6 +4274,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "keys",
  "lithe",
  "look",
  "lyon",
@@ -5866,11 +5887,13 @@ name = "winoxide"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "cursor",
  "files",
  "files-core",
  "gpui",
  "gpui_platform",
  "icons",
+ "keys",
  "lithe",
  "lithe-build",
  "look",

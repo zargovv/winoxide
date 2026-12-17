@@ -30,7 +30,8 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{Error, Interface as _, PCWSTR, Result};
 
 use super::{linger, wide};
-use crate::job::Job;
+use crate::helper::say;
+use crate::job::{Job, Word};
 
 /// Shell ids of paths, freed with it.
 pub struct Ids(pub Vec<*mut ITEMIDLIST>);
@@ -149,7 +150,14 @@ pub fn perform(job: &Job) -> Result<()> {
           )
         })
       }
-      Job::Open(path) => open(path),
+      Job::Open(path) => match super::facts::folder_behind(path) {
+        // Windows would show it in its own Explorer.
+        Some(folder) => {
+          say(&Word::Folder(folder));
+          Ok(())
+        }
+        None => open(path),
+      },
       Job::OpenWith(path) => open_with(path),
       Job::Properties(paths) => properties(paths),
       Job::Terminal(path) => terminal(path),

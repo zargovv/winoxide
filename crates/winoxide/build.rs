@@ -13,6 +13,7 @@ fn main() {
       (3, "../../assets/app/tasks.ico"),
       (4, "../../assets/app/shutter.ico"),
       (5, "../../assets/app/taskbar.ico"),
+      (6, "../../assets/app/cursor.ico"),
     ],
   );
 }

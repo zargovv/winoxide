@@ -2,15 +2,30 @@
 
 use std::fmt::Write as _;
 
+use crate::action::Failure;
+
 #[cfg(target_os = "windows")]
 mod win;
 #[cfg(target_os = "windows")]
-pub use win::{open, perform, perform_elevated, reveal, start, urgent};
+pub use win::{open, perform, perform_elevated, start, urgent};
 
 #[cfg(not(target_os = "windows"))]
 mod other;
 #[cfg(not(target_os = "windows"))]
-pub use other::{open, perform, perform_elevated, reveal, start, urgent};
+pub use other::{open, perform, perform_elevated, start, urgent};
+
+/// Whether a file is still there. May wait for the disk.
+///
+/// # Errors
+/// If it isn't.
+pub fn there(path: &str) -> Result<(), Failure> {
+  std::fs::symlink_metadata(path)
+    .map(drop)
+    .map_err(|_| Failure {
+      message: "The file isn't there anymore".into(),
+      needs_admin: false,
+    })
+}
 
 /// Something of Windows' own, or a search for what something is.
 #[derive(Clone, Debug, PartialEq, Eq)]

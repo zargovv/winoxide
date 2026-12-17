@@ -26,6 +26,8 @@ use crate::Theme;
 
 const WIDTH: f32 = 284.0;
 const ITEM: f32 = 32.0;
+/// A command on the strip gets no wider.
+const WIDEST: f32 = 88.0;
 const STRIP: f32 = 58.0;
 const RULE: f32 = 9.0;
 const PAD: f32 = 4.0;
@@ -58,6 +60,10 @@ pub enum Mark {
 const UNDER: f32 = 18.0;
 
 #[derive(Clone)]
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "each is about something else"
+)]
 pub struct MenuItem<A> {
   pub mark: Mark,
   pub label: SharedString,
@@ -65,6 +71,8 @@ pub struct MenuItem<A> {
   pub hint: SharedString,
   pub danger: bool,
   pub enabled: bool,
+  /// On the strip: what it does is on.
+  pub on: bool,
   /// Starts a new group.
   pub apart: bool,
   /// How far it is set in, as it belongs to the row above.
@@ -95,6 +103,7 @@ impl<A> MenuItem<A> {
       hint: SharedString::default(),
       danger: false,
       enabled: true,
+      on: false,
       apart: false,
       inset: 0.0,
       act: None,
@@ -1121,6 +1130,8 @@ fn column<V: MenuHost>(
       div()
         .flex_1()
         .min_w_0()
+        // One or two don't get as wide as the menu.
+        .max_w(px(WIDEST))
         .h_full()
         .child(Cascade::SURFACE.carry(host.motion(), key.join(":strip"), n, el)),
     );
@@ -1315,6 +1326,11 @@ fn command<V: MenuHost>(
   } else {
     t.faint
   };
+  let on = host.motion().spring(
+    Key::new("on:").join(&key),
+    f32::from(u8::from(item.on)),
+    SpringCfg::SNAPPY,
+  );
   let el = div()
     .id(SharedString::from(key.clone()))
     .size_full()
@@ -1324,7 +1340,11 @@ fn command<V: MenuHost>(
     .justify_center()
     .gap(px(6.))
     .rounded(px(4.))
-    .bg(t.row.opacity(hover.max(held)))
+    .bg(mix(
+      t.row.opacity(hover.max(held)),
+      t.selected,
+      on.clamp(0.0, 1.0),
+    ))
     .text_size(px(11.))
     .text_color(ink)
     .child(

@@ -129,7 +129,8 @@ impl Helpers {
           | Word::Offer(_)
           | Word::Offered
           | Word::Fact(_)
-          | Word::Picture(..)),
+          | Word::Picture(..)
+          | Word::Folder(_)),
         ) => {
           let _ = tx.send_blocking(w);
         }

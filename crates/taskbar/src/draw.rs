@@ -22,10 +22,11 @@ use crate::mica::GRAIN;
 use crate::model::{Shown, maximized};
 use crate::notice::{Notice, Press};
 use crate::plan::{
-  BUTTON, EDGES, HEIGHT, MARGIN, PAD, Plan, REACH, STEP, Shape, Wide, plan, reveal, view, whole,
+  BUTTON, EDGES, HEIGHT, MARGIN, PAD, Plan, REACH, REACH_BELOW, STEP, Shape, Wide, goes_on, plan,
+  reveal, view, whole,
 };
 use crate::state::{ICON, When};
-use crate::sys::{self, Net, Panel, Volume};
+use crate::sys::{self, Layout, Net, Panel, Volume};
 use crate::widgets::PLAYS;
 
 /// How the bar settles on the edge. It is the widest thing on the screen, so
@@ -36,6 +37,12 @@ const SETTLE: SpringCfg = SpringCfg::new(0.55, 1.0);
 const SWING: SpringCfg = SpringCfg::new(0.36, 0.48);
 const SWINGS: &str = ".swing";
 const PUSH: f32 = 175.0;
+/// How an icon steps forward as its window gets the focus, and the one before
+/// steps back: some 8 % larger, and half of that smaller.
+const NOD: SpringCfg = SpringCfg::new(0.42, 0.6);
+const NODS: &str = ".nod";
+const FORWARD: f32 = 2.4;
+const BACK: f32 = -1.2;
 /// How long the pointer rests on something before that is named, and how
 /// long the name stays after it: long enough to get to the next one.
 const REST: f32 = 0.35;
@@ -168,19 +175,25 @@ pub(crate) fn on(b: bool) -> f32 {
 }
 
 /// The parts of the tray's side, and how wide each is.
-const PARTS: [&str; 6] = ["tray", "icons", "net", "sound", "battery", "clock"];
+const PARTS: [&str; 7] = [
+  "tray", "icons", "typing", "net", "sound", "battery", "clock",
+];
+/// How wide a part with nothing but a sign is.
+const SIGN: f32 = 32.0;
 
 impl View {
-  fn parts(&self, window: &Window, cx: &Context<Self>) -> [f32; 6] {
+  fn parts(&self, window: &Window, cx: &Context<Self>) -> [f32; PARTS.len()] {
     let s = self.state.read(cx);
     let (bar, _) = s.icons();
     let battery = s.now.battery.map(|(left, plugged)| battery(left, plugged));
+    let typing = s.layouts.now();
     let clock = wide(&s.now.time, SMALL, window).max(wide(&s.now.date, SMALL, window));
     let all = [
       28.0,
       bar.len() as f32 * ICON_STEP,
-      on(cfg!(target_os = "windows")) * 32.0,
-      on(s.volume.is_some()) * 32.0,
+      typing.map_or(0.0, |l| wide(&l.short, SMALL, window) + 16.0),
+      on(cfg!(target_os = "windows")) * SIGN,
+      on(s.volume.is_some()) * SIGN,
       battery.map_or(0.0, |b| wide(&b, SMALL, window) + 35.0),
       clock + 16.0,
     ];
@@ -226,7 +239,7 @@ impl View {
     let (hover, _) = hp(self, key);
     // Lit, too, while what came from it is open.
     let menu = key == START && self.asked.as_deref() == Some(key) && self.state.read(cx).seen.ours;
-    let open = key == "tray" && self.pop || menu;
+    let open = key == "tray" && self.pop || key == "sound" && self.loud || menu;
     let held = Key::new(key).join(".held");
     let held = self.m.spring(held, on(open), SpringCfg::SNAPPY);
     t.row.opacity(hover.max(held).clamp(0.0, 1.0) * 0.8)
@@ -277,7 +290,10 @@ impl View {
       || icon("program", ICON, t.dim).into_any_element(),
       |i| img(i).size(px(ICON)).into_any_element(),
     ));
-    let picture = layer(picture).offset(0.0, swing).scale(1.0 - swing * 0.008);
+    let nod = self.m.spring(name.join(NODS), 0.0, NOD);
+    let picture = layer(picture)
+      .offset(0.0, swing)
+      .scale(1.0 - swing * 0.008 + nod);
     let raised = self.lift(&key);
     let light = t.row.opacity((hover * 0.8 + front * 0.6).clamp(0.0, 1.0));
     let light = mix(light, t.selected, wants);
@@ -466,7 +482,7 @@ impl View {
   fn status(
     &mut self,
     (mut x, y): (f32, f32),
-    wide: &[f32; 6],
+    wide: &[f32; PARTS.len()],
     t: &Theme,
     cx: &mut Context<Self>,
     over: &mut Vec<AnyElement>,
@@ -474,17 +490,21 @@ impl View {
     let scale = self.monitor.scale;
     let s = self.state.read(cx);
     let (now, volume, net) = (s.now.clone(), s.volume, s.net);
+    let typing = s.layouts.now().cloned();
     let (icons, _) = s.icons();
     let mut all = Vec::new();
     let glyph = |name: &str, side: f32, color: Hsla| icon(name, side, color).into_any_element();
     for (key, wide) in PARTS.into_iter().zip(*wide) {
       let from = x;
       x += wide;
+      if key == "icons" {
+        // Also where the first one would be.
+        (self.spots.icons, self.spots.many) = (from, icons.len());
+      }
       if wide < 1.0 {
         continue;
       }
       if key == "icons" {
-        self.spots.icons = from;
         for (i, n) in icons.iter().enumerate() {
           let base = point(from + i as f32 * ICON_STEP, y);
           if let Some((el, away)) = self.notice(n, (i, true), base, t, cx) {
@@ -516,7 +536,8 @@ impl View {
             t.dim
           },
         ),
-        "sound" => self.speaker(volume, t),
+        "typing" => self.typing(typing.as_ref(), wide),
+        "sound" => self.speaker("sound", volume, t),
         "battery" => {
           let (left, plugged) = now.battery.unwrap_or_default();
           let low = left <= 10 && !plugged;
@@ -541,7 +562,9 @@ impl View {
       let button = self.button(key, (wide, wide), glow, content, cx);
       let button = button.on_click(cx.listener(move |v, _, window, cx| match key {
         "tray" => v.toggle_pop(window, cx),
-        "net" | "sound" => Self::aside(cx, || sys::open_panel(Panel::QuickSettings)),
+        "typing" => v.layout_menu(window, cx),
+        "net" => Self::aside(cx, || sys::open_panel(Panel::QuickSettings)),
+        "sound" => v.toggle_loud(window, cx),
         "clock" => Self::aside(cx, || sys::open_panel(Panel::Notifications)),
         _ => {}
       }));
@@ -553,6 +576,74 @@ impl View {
       all.push(placed(from, y, scale, button));
     }
     all
+  }
+
+  /// Start, with a mark on it for what another plugin has going on: what ends
+  /// that is in its menu.
+  fn start_icon(&mut self, t: &Theme, cx: &Context<Self>) -> AnyElement {
+    const MARK: f32 = 14.0;
+    let sign = self.state.read(cx).signs.first().cloned();
+    let there = self
+      .m
+      .spring("signed", on(sign.is_some()), SpringCfg::PLAYFUL);
+    if let Some(sign) = sign {
+      self.signed = sign.glyph;
+    }
+    let mark = div()
+      .absolute()
+      .right(px(-5.))
+      .bottom(px(-5.))
+      .size(px(MARK))
+      .rounded_full()
+      .bg(t.raised)
+      .flex()
+      .items_center()
+      .justify_center()
+      .child(icon(self.signed, MARK - 4.0, t.text));
+    let mark = (there > 0.01).then(|| {
+      let mark = layer(mark).scale(0.5 + 0.5 * there);
+      mark.opacity(there.clamp(0.0, 1.0))
+    });
+    div()
+      .relative()
+      .size(px(20.))
+      .child(icon("start", 20.0, t.accent))
+      .children(mark)
+      .into_any_element()
+  }
+
+  /// The layout that is typed with. One gives way to the next.
+  fn typing(&mut self, now: Option<&Layout>, wide: f32) -> AnyElement {
+    let Some(now) = now else {
+      return div().into_any_element();
+    };
+    if self.typed.last() != Some(&now.short) {
+      self.typed.retain(|s| *s != now.short);
+      self.typed.push(now.short.clone());
+    }
+    let layers = self.m.swap("typing", Key::new(&now.short).hash());
+    let reduced = self.m.reduced();
+    let each = layers.into_iter().filter_map(|l| {
+      let of = |s: &&String| Key::new(s).hash() == l.id;
+      let said = self.typed.iter().find(of)?.clone();
+      let style = swap_style(l, reduced);
+      let word = div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(said);
+      let word = layer(word).opacity(style.opacity).blur(style.blur * 0.4);
+      Some(word.into_any_element())
+    });
+    let each: Vec<AnyElement> = each.collect();
+    div()
+      .relative()
+      .w(px(wide))
+      .h(px(20.))
+      .children(each)
+      .into_any_element()
   }
 
   /// The wheel over the apps scrolls them.
@@ -576,7 +667,7 @@ impl View {
   /// The volume as a sign: the speaker stays, and what comes out of it changes.
   /// Waves go out one after the other, and back the other way around; the
   /// cross opens where they were.
-  fn speaker(&mut self, volume: Option<Volume>, t: &Theme) -> AnyElement {
+  pub(crate) fn speaker(&mut self, place: &str, volume: Option<Volume>, t: &Theme) -> AnyElement {
     const SIDE: f32 = 18.0;
     /// Where the waves come from, and the middle of the cross, from the
     /// sign's own middle.
@@ -593,7 +684,7 @@ impl View {
       ("cross", none, on(none) * 0.1, CROSS, 0.3),
     ];
     let parts = parts.map(|(name, is, wait, from, least)| {
-      let key = Key::new("sound.").join(name);
+      let key = Key::new(place).join(".").join(name);
       let there = self.m.delayed(key, on(is), SpringCfg::DEFAULT, wait);
       let size = least + (1.0 - least) * there;
       layer(div().absolute().inset_0().child(icon(name, SIDE, t.text)))
@@ -611,7 +702,7 @@ impl View {
   }
 
   /// The wheel over the volume changes it, the middle button mutes.
-  fn heeds_wheel(button: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+  pub(crate) fn heeds_wheel(button: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
     button
       .on_scroll(cx.listener(|v, e: &ScrollEvent, _, cx| {
         let by = f32::from(e.delta.pixel_delta(px(20.)).y);
@@ -688,17 +779,6 @@ impl View {
     let arrow = self.anchors.get("tray")?;
     let (_, icons) = self.state.read(cx).icons();
     let (full, columns) = self.panel(p, arrow, icons.len());
-    let now = Emerge::of(full, arrow).now(there);
-    let seen = Emerge::seen(there);
-    let piece = Piece {
-      at: now,
-      radius: 12.0,
-      plain: t.raised,
-      mica: self.mica(t, cx),
-      cover: gpui::transparent_black(),
-      edge: t.edge,
-      shadow: look::shadow(t.shadow, 0.6),
-    };
     let mut inside = Vec::new();
     if icons.is_empty() {
       let words = div()
@@ -733,6 +813,31 @@ impl View {
         }
       }
     }
+    let from = (full, arrow);
+    Some(self.surface(from, (there, self.pop), inside, t, cx))
+  }
+
+  /// A surface that came out from beside what opened it, as far as it is
+  /// `there`, with what is on it. Gives where it is now, too.
+  pub(crate) fn surface(
+    &self,
+    (full, beside): (Bounds<Pixels>, Bounds<Pixels>),
+    (there, open): (f32, bool),
+    inside: Vec<AnyElement>,
+    t: &Theme,
+    cx: &Context<Self>,
+  ) -> (AnyElement, Bounds<Pixels>) {
+    let now = Emerge::of(full, beside).now(there);
+    let seen = Emerge::seen(there);
+    let piece = Piece {
+      at: now,
+      radius: 12.0,
+      plain: t.raised,
+      mica: self.mica(t, cx),
+      cover: gpui::transparent_black(),
+      edge: t.edge,
+      shadow: look::shadow(t.shadow, 0.6),
+    };
     let (zoom, about) = zoom(full, now);
     let content = layer(div().absolute().inset_0().children(inside))
       .scale(zoom)
@@ -745,14 +850,14 @@ impl View {
       .top(full.top())
       .w(full.size.width)
       .h(full.size.height);
-    let cover = if self.pop { cover.occlude() } else { cover };
+    let cover = if open { cover.occlude() } else { cover };
     let el = div()
       .absolute()
       .inset_0()
       .child(body)
       .child(cover)
       .child(content);
-    Some((el.into_any_element(), now))
+    (el.into_any_element(), now)
   }
 
   /// The material of this screen, and where all of it would be.
@@ -795,7 +900,11 @@ impl View {
       return Some(short);
     }
     let words = match key {
-      START => "Start".into(),
+      START => match s.signs.first() {
+        Some(sign) => sign.says.clone(),
+        None => "Start".into(),
+      },
+      "typing" => s.layouts.now()?.name.clone(),
       "tray" if s.has_tray() => "Hidden icons".into(),
       "tray" => "Windows' own taskbar".into(),
       "net" => match s.net {
@@ -876,7 +985,7 @@ impl View {
         return None;
       }
       // The popup is where the names of the bar would be.
-      if self.pop && inside.is_none() {
+      if self.pop && inside.is_none() || self.loud {
         return None;
       }
       let words = self.words(&key, cx).filter(|w| !w.is_empty())?;
@@ -963,6 +1072,14 @@ impl View {
     self.m.kick(key, if down { PUSH } else { -PUSH });
   }
 
+  /// An app's window got the focus, or lost it to another.
+  pub(crate) fn nod(&mut self, app: &str, forward: bool) {
+    if !self.m.reduced() {
+      let key = Key::new(&Held::App(app.into()).key()).join(NODS);
+      self.m.kick(key, if forward { FORWARD } else { BACK });
+    }
+  }
+
   fn shape(&mut self, (tuck, stretch): (bool, bool), apart: bool) -> Shape {
     Shape {
       apart: self.m.spring("apart", on(apart), SpringCfg::MORPH),
@@ -1014,7 +1131,7 @@ impl Render for View {
 
     // How wide it is: what is on it, each on its way in or out.
     let ends = self.parts(window, cx);
-    let mut parts_wide = [0.0; 6];
+    let mut parts_wide = [0.0; PARTS.len()];
     for ((now, key), end) in parts_wide.iter_mut().zip(PARTS).zip(ends) {
       let key = Key::new(key).join(".wide");
       *now = self.m.px(key, end, SpringCfg::DEFAULT).max(0.0);
@@ -1062,7 +1179,8 @@ impl Render for View {
 
     let state = self.state.read(cx);
     let apart = state.apart;
-    let stretch = state.when == When::Stretch && maximized(&state.seen, self.monitor.index);
+    let stretch =
+      state.when_on(&self.monitor) == When::Stretch && maximized(&state.seen, self.monitor.index);
     // Where it is when it is out and at rest.
     let out = Shape {
       apart: on(apart),
@@ -1140,7 +1258,7 @@ impl Render for View {
     if p.there > 0.01 {
       let top = p.top;
       let glow = self.lit(START, &t, cx);
-      let start = icon("start", 20.0, t.accent);
+      let start = self.start_icon(&t, cx);
       let start = self.button(START, (STEP, BUTTON), glow, start, cx);
       let start = start
         .on_click(cx.listener(|_, _, _, cx| Self::aside(cx, || sys::open_panel(Panel::Start))))
@@ -1213,10 +1331,15 @@ impl Render for View {
     let mut visible = Vec::new();
     if gone < 0.5 {
       let grown = |b: Bounds<Pixels>| b.dilate(px(ROOM * p.there));
+      let state = self.state.read(cx);
+      let screens: Vec<Bounds<f32>> = state.bars.iter().map(|(m, ..)| m.rect).collect();
       // A handle is called from a little above it.
       let called = |b: Bounds<Pixels>| {
         let mut b = grown(b);
-        let reach = px(REACH).max(b.size.height);
+        let at = self.physical(b);
+        let across = (at.left(), at.right());
+        let below = goes_on(self.monitor.rect, across, screens.iter().copied());
+        let reach = px(if below { REACH_BELOW } else { REACH }).max(b.size.height);
         b.origin.y = b.bottom() - reach;
         b.size.height = reach;
         b
@@ -1229,11 +1352,15 @@ impl Render for View {
       }
     }
     self.now.clone_from(&visible);
-    self.elsewhere = (self.pop)
+    self.elsewhere = (self.pop || self.loud)
       .then(|| self.elsewhere.take())
       .map(|e| e.unwrap_or_else(|| Elsewhere::listen(window, cx, Self::turned_away)));
     if let Some((popup, at)) = self.popup(&p, &t, cx, &mut over) {
       parts.push(popup);
+      visible.push(at.dilate(px(16.)));
+    }
+    if let Some((panel, at)) = self.loud(&p, &t, cx) {
+      parts.push(panel);
       visible.push(at.dilate(px(16.)));
     }
     if p.there > 0.5 {
@@ -1295,7 +1422,10 @@ impl Render for View {
 impl View {
   /// A press anywhere closes what it isn't on.
   fn pressed(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    self.again = false;
     if !self.menus.contains(at) && self.menus.shut() {
+      let on = self.ptr.hovered.as_ref().map(AsRef::<str>::as_ref);
+      self.again = on.is_some() && on == self.asked.as_deref();
       cx.notify();
     }
     let on_panel = self.spots.panel.is_some_and(|p| p.contains(&at));
@@ -1305,6 +1435,10 @@ impl View {
     if self.pop && !on_panel && !on_tray {
       self.pop = false;
       cx.notify();
+    }
+    let on_panel = self.loud_at.is_some_and(|p| p.contains(&at));
+    if !on_panel && hovered.is_none_or(|k| k != "sound") {
+      self.set_loud(false, cx);
     }
   }
 }

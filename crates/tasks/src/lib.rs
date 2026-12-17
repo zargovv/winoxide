@@ -9,12 +9,11 @@ mod performance;
 mod processes;
 mod split;
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
 use gpui::AppContext as _;
-use plugin::{About, More, Opening, Plugin, Windows};
+use plugin::{About, At, More, Opening, Plugin, Windows};
 use tasks_core::action::Action;
 use tasks_core::sys;
 
@@ -50,16 +49,17 @@ impl Plugin for TaskManager {
       smallest: (820., 480.),
       another: None,
     };
-    About::app("tasks", "Task Manager", 3, windows)
+    About::app("tasks", "Task Manager", 3, windows).tool("performance")
   }
 
-  fn window(&self, _: Option<PathBuf>, _: &More, cx: &mut gpui::App) -> Opening {
+  fn window(&self, _: Option<At>, more: &More, cx: &mut gpui::App) -> Opening {
     let began = Instant::now();
+    let home = more.home();
     // The first snapshot is taken while the window is still being made.
     let (tx, updates) = async_channel::bounded(256);
     sys::start(tx);
-    plugin::open(&self.about(), cx, move |window, cx| {
-      let view = cx.new(|cx| app::Tasks::new(updates, began, window, cx));
+    plugin::open(&self.about(), None, cx, move |window, cx| {
+      let view = cx.new(|cx| app::Tasks::new(updates, home, began, window, cx));
       if let Ok(script) = std::env::var("TASKS_DEMO") {
         lithe::script::run(view.downgrade(), &script, cx, app::Tasks::demo);
       }

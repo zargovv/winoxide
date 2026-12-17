@@ -16,6 +16,7 @@ use gpui::{
 };
 use lithe::{Host, Key, Motion, Pointer, Scrollbars, TextField, TextFieldEvent, layer};
 use look::{FONT, Menus, Pressed, Theme, Wave, picture};
+use plugin::Home;
 use tasks_core::action::{Action, Failure};
 use tasks_core::history::History;
 use tasks_core::startup::StartupItem;
@@ -147,6 +148,7 @@ const FOLD: lithe::SpringCfg = lithe::SpringCfg::new(0.4, 1.0);
 const CONFIRM: Duration = Duration::from_secs(4);
 
 pub struct Tasks {
+  pub home: Arc<dyn Home>,
   pub m: Motion,
   pub ptr: Pointer,
   pub bars: Scrollbars,
@@ -246,6 +248,7 @@ impl Host for Tasks {
 impl Tasks {
   pub fn new(
     updates: Receiver<Update>,
+    home: Arc<dyn Home>,
     began: Instant,
     window: &mut Window,
     cx: &mut Context<Self>,
@@ -286,6 +289,7 @@ impl Tasks {
       }
     });
     Self {
+      home,
       m,
       ptr: Pointer::default(),
       bars: Scrollbars::default(),
@@ -899,6 +903,14 @@ impl Tasks {
         // Nothing that is chosen is done.
         self.menus.key(arg);
         cx.notify();
+      }
+      // Shows the program's file. Not for the rest: those may end something.
+      "location" => {
+        let rows = self.menus.contents().map(|m| m.rows.iter().chain(&m.strip));
+        let act = rows.and_then(|mut r| r.find(|i| i.label == "Location")?.act.clone());
+        if let Some(Do::Reveal(path)) = act {
+          self.reveal(path, cx);
+        }
       }
       "shut" => {
         self.menus.shut();

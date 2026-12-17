@@ -116,6 +116,8 @@ leads somewhere by itself.
 - Delete means the Recycle Bin. With Shift it is for good, and asks first.
 - A click on the tab that is shown goes back to the top of its folder.
 - What we don't do yet is one click away in Windows Explorer.
+- All our apps show a file in this Explorer, selected: Task Manager's "Location",
+  Shutter's pictures. A shortcut to a folder goes there in the same tab.
 
 ## Properties
 
@@ -143,7 +145,8 @@ Only for what can't be taken back; all else is simply done, and can be undone.
 
 ## Menus
 
-A right click opens one, and the next right click closes it, wherever it is.
+A right click opens one, and the next on the same thing closes it. On another
+thing it opens that one's instead.
 
 Shared by all three.
 
@@ -195,7 +198,11 @@ the space.
   them is smaller.
 - A menu or the tray's popup comes out from beside its icon. The icon stays
   where it is, lit for as long as it is open.
-- An icon dips when its window is minimized and hops when it comes back.
+- An icon dips when its window is minimized and hops when it comes back. It steps toward
+  the viewer when its window gets the focus, and the one before steps back: less than the
+  other two.
+- What is carried is never far from where it can be put: beyond that it resists.
+- What not everybody uses has no place on the bar. It is a button in Start's menu.
 - The bar changes its shape in steps that have a reason: down to the edge, then
   along it. What the user aims at stays where it is, as far as it can.
 - What can be moved is dragged: apps among their kind, tray icons between the bar

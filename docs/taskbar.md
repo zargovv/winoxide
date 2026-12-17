@@ -88,6 +88,8 @@ like a drop and flows back, on springs.
 | Live previews | DWM thumbnails | documented |
 | An app wants attention | shell hook messages | documented |
 | Volume, network, battery, clock | their own interfaces | documented |
+| Programs' own volume | Windows' audio sessions | documented |
+| Choosing what plays the sound | Windows' own page, by its shortcut | no official way to do it ourselves |
 | Start, quick settings, notifications | Windows' own, opened by their shortcuts | where they appear: to try |
 | Pins | our own list | Windows' can't be read officially |
 | Progress and badges on buttons | - | **lost**: only Explorer is told |
@@ -272,6 +274,18 @@ It is held by its middle now: measured, it doesn't move against the pointer.
 **Tucked, each piece has a handle**: the apps, the tray when it is apart, and the
 widgets. Any of them calls all of the bar.
 
+**On a screen with another one below it**, the pointer isn't stopped at the edge: it
+passed the 6 px of a handle between two looks and was on the lower screen. There a
+handle is called from 24 px above the edge, only over the handle itself and only where
+a screen goes on below. A bar that was called waits 0.9 s instead of 0.45 s for a
+pointer that slipped through. Who wants it there all the time: a right click on the
+bar, "Keep its space free on this screen". It is remembered by where the screen is
+among the others. The pointer is never held or moved for this.
+
+**Shutter's pictures show the bar**, with its previews: it is part of the screen.
+Shutter had hidden it with all of Winoxide's own menus and overlays. Its menus are in the
+picture as well, Winoxide's on Start too, unless the picture is taken from that menu.
+
 **Winoxide's menu hung** with the pointer on it, since lithe's gpui is told when the
 pointer leaves. Where Windows didn't count the pointer as being on the new window, it
 said "left" at once, and again each time it was asked to watch; such messages go
@@ -279,7 +293,8 @@ before painting, so nothing was drawn any more (seen: the thread at 80% of a cor
 window's region empty). It is asked again after 0.1 s now.
 
 **Winoxide has no button of its own.** A right click on Start opens its menu, which
-has "Windows' taskbar for a moment" under Taskbar.
+has "Windows' taskbar for a moment" under Taskbar. Start has a small mark while something is
+going on that could be forgotten, such as a cursor kept on its screen.
 
 ## Previews
 
@@ -343,12 +358,58 @@ need it. Beyond that they scroll with the wheel, half an icon showing that there
 more. Start stays. The app that comes forward scrolls into view, and a drag scrolls
 at the ends.
 
+## The keyboard's layout
+
+Shown only if there is more than one: the first letters of the language's own name
+for itself, as Windows does it. Its name and that of the layout are in the tooltip, as
+two layouts of one language look the same on the bar.
+
+- Each window may have a layout of its own, so it is the front window's that counts. It
+  is read on the watcher's thread and asks no window anything (`sys/win/typing.rs`).
+- Windows tells of a change through the shell hook, but not of each. So with more
+  than one layout, it is looked at twice a second.
+- A click lists them. The one chosen is asked of the window that is typed in
+  (`WM_INPUTLANGCHANGEREQUEST`), as Windows' own switch does. A program that runs as
+  administrator can't be asked; Win+Space works there, and the notification says so.
+
+## The sound
+
+A click on the volume opens our own panel above it (`mixer.rs`); the wheel and the
+middle click on the sign do what they did.
+
+- **The volume of all**, with the same wheel and middle click, and what plays it.
+- **What plays**, with its buttons, also if the widget is switched off.
+- **Each program** that plays sound or could at once: the same ones Windows' mixer has.
+  They are in a fixed order, so nothing moves under the pointer, with Windows' own sounds
+  last. A click on a picture silences that program. What plays with several sessions is
+  one line. More than four scroll.
+- **Sound settings** opens Windows' page.
+
+How it is built (`sys/win/sound.rs`): one thread has the device and tells when its volume
+changes. The programs are asked about (`IAudioSessionManager2`) 2.5 times a second, and only
+while the panel is open.
+
+**Another device is chosen in Windows' own list**, one click away (`Win+Ctrl+V`, or the
+settings on older versions). Windows has no official way for programs to set it. Those
+that do, such as EarTrumpet and SoundSwitch, use an interface that isn't documented
+(`IPolicyConfig`) and has changed between versions.
+
+## What moves
+
+- **An icon steps forward when its window gets the focus**, and the one that had it steps
+  back, half as far (`model::focused`). Less than minimizing, which swings. A window that comes
+  up from the bar only swings; two windows of one app are one icon and don't nod.
+- **What is dragged stays near where it can be put**: an app over the apps, a tray icon
+  over the bar's icons and the popup. Pulled further it resists, and is at most 22 px away.
+  Before, it could be carried to the edge of the bar's window, which then showed.
+
 ## Planned
 
 Wanted, in no fixed order. Nothing of it is built.
 
-- **Our own panels** for Start, the volume and notifications, in place of asking
-  Windows for its. Winoxide itself then lives in Start.
+- **Our own panels** for the clock, the network and the battery, notifications, and Start,
+  in place of asking Windows for its. Winoxide itself then lives in Start. With the second
+  panel comes the choice whether they open one by one or as one.
 - **More widgets**, such as the weather.
 - **Our own windows in place of Windows' popups.** Explorer's Properties is the
   first (`sheet.rs`), and `look::question` asks. Next could be "Open with", the

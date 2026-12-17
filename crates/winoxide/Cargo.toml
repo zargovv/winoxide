@@ -8,9 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+cursor.workspace = true
 files.workspace = true
 files-core.workspace = true
 icons.workspace = true
+keys.workspace = true
 look.workspace = true
 plugin.workspace = true
 settings.workspace = true

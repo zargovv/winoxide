@@ -151,7 +151,8 @@ pub fn description(path: &str) -> Option<String> {
     ))?;
     let units = std::slice::from_raw_parts(at.cast::<u16>(), len as usize);
     let text = String::from_utf16_lossy(units);
-    let text = text.trim_end_matches('\0').trim().to_string();
+    // Some programs claim a length that reaches into what comes after it.
+    let text = text.split('\0').next()?.trim().to_string();
     (!text.is_empty()).then_some(text)
   }
 }

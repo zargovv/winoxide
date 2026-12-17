@@ -9,13 +9,16 @@ use std::time::Duration;
 use files_core::Entry;
 use files_core::order::Sort;
 use files_core::selection::Selection;
+use files_core::session::{Page, Place, Session};
 use gpui::{
-  AnyElement, Context, DragMoveEvent, ExternalPaths, InteractiveElement as _, IntoElement,
-  MouseButton, ParentElement as _, Pixels, Point, ScrollEvent, SharedString,
-  StatefulInteractiveElement as _, Styled as _, Task, Window, WindowControlArea, div, px,
+  AnyElement, App, AppContext as _, Bounds, Context, DragMoveEvent, ExternalPaths,
+  InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
+  ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+  WindowBounds, WindowControlArea, div, point, px, size,
 };
 use lithe::widgets::{CaptionStyle, caption_buttons, caption_width, icon};
 use lithe::{Key, SpringCfg, hp, interactive, interactive_in, layer, mix, press_scale};
+use plugin::At;
 
 use crate::app::{Explorer, SORT, on_press};
 use crate::drag::{Dragged, title};
@@ -35,6 +38,8 @@ const FREE: f32 = 40.0;
 const PEEK: f32 = 28.0;
 /// How long files are held over a tab before it opens under them.
 const HOLD: Duration = Duration::from_millis(600);
+/// How long after a change what there is is remembered.
+const LATER: Duration = Duration::from_millis(800);
 /// Closed tabs that can be brought back.
 const REMEMBERED: usize = 20;
 
@@ -52,6 +57,16 @@ pub struct Tab {
 }
 
 impl Tab {
+  fn of(id: u64, page: Page) -> Self {
+    Self {
+      back: page.back,
+      forward: page.forward,
+      sort: page.sort,
+      scrolled: point(px(0.), px(-page.scrolled)),
+      ..Self::at(id, page.folder)
+    }
+  }
+
   fn at(id: u64, path: PathBuf) -> Self {
     Self {
       id,
@@ -111,6 +126,8 @@ pub struct Tabs {
   /// The one shown.
   pub at: usize,
   next: u64,
+  /// So many were there with the window.
+  first: u64,
   closed: Vec<Tab>,
   gone: Vec<Gone>,
   /// The tab files are held over, until it opens.
@@ -127,6 +144,7 @@ impl Default for Tabs {
       all: vec![Tab::at(0, PathBuf::new())],
       at: 0,
       next: 1,
+      first: 1,
       closed: Vec::new(),
       gone: Vec::new(),
       held: None,
@@ -139,6 +157,17 @@ impl Default for Tabs {
 impl Tabs {
   pub fn len(&self) -> usize {
     self.all.len()
+  }
+}
+
+/// Where a window was, for gpui.
+pub fn placed(was: Place) -> WindowBounds {
+  let [x, y, w, h] = was.at.map(px);
+  let at = Bounds::new(point(x, y), size(w, h));
+  if was.maximized {
+    WindowBounds::Maximized(at)
+  } else {
+    WindowBounds::Windowed(at)
   }
 }
 
@@ -173,7 +202,9 @@ impl Explorer {
     self.enter(tab.path, cx);
     self.back = tab.back;
     self.forward = tab.forward;
-    if !tab.entries.is_empty() {
+    if tab.entries.is_empty() {
+      self.resume = Some((self.visit, -tab.scrolled.y));
+    } else {
       self.entries = tab.entries;
       self.picked = tab.picked;
       self.refilter();
@@ -181,6 +212,97 @@ impl Explorer {
       self.arrived();
     }
     cx.notify();
+  }
+
+  /// What a new window shows: the tabs of the last one, and what was asked
+  /// for, in a tab of its own unless it is there already.
+  pub fn begin(
+    &mut self,
+    start: Option<At>,
+    last: Session,
+    first: PathBuf,
+    cx: &mut Context<Self>,
+  ) {
+    let mut at = last.at;
+    let mut all: Vec<Tab> = (0..)
+      .zip(last.pages)
+      .map(|(id, page)| Tab::of(id, page))
+      .collect();
+    if all.is_empty() || start.is_some() {
+      let folder = start.as_ref().map_or(first, |s| s.folder.clone());
+      at = all
+        .iter()
+        .position(|t| t.path == folder)
+        .unwrap_or(all.len());
+      if at == all.len() {
+        all.push(Tab::at(at as u64, folder));
+      }
+    }
+    (self.tabs.next, self.tabs.first) = (all.len() as u64, all.len() as u64);
+    self.tabs.all = all;
+    self.unpark(at, cx);
+    self.expected = start.and_then(|s| s.pick).map(|name| (name, false));
+  }
+
+  fn session(&self) -> Session {
+    let page = |t: &Tab| Page {
+      folder: t.path.clone(),
+      sort: t.sort,
+      scrolled: f32::from(-t.scrolled.y).max(0.0).round(),
+      back: t.back.clone(),
+      forward: t.forward.clone(),
+    };
+    let mut pages: Vec<Page> = self.tabs.all.iter().map(page).collect();
+    // The one shown isn't parked.
+    let waits = self.resume.filter(|(visit, _)| *visit == self.visit);
+    let down = waits.map_or(-self.list.offset().y, |(_, down)| down);
+    pages[self.tabs.at] = Page {
+      folder: self.path.clone(),
+      sort: self.sort,
+      scrolled: f32::from(down).max(0.0).round(),
+      back: self.back.clone(),
+      forward: self.forward.clone(),
+    };
+    Session {
+      pages,
+      at: self.tabs.at,
+      place: self.place,
+    }
+  }
+
+  /// Remembers what there is for the next start, if it changed. On a thread
+  /// that may wait for the disk.
+  pub fn keep_session(&mut self, cx: &mut App) {
+    let now = self.session();
+    if now != self.kept {
+      self.kept = now.clone();
+      cx.background_spawn(async move {
+        if let Err(e) = now.keep() {
+          eprintln!("explorer: the tabs aren't remembered: {e}");
+        }
+      })
+      .detach();
+    }
+  }
+
+  /// Something may have changed. Remembered a moment later, as more tends to
+  /// follow: Winoxide may be ended without a word.
+  pub fn note_session(&mut self, window: &Window, cx: &mut Context<Self>) {
+    let was = window.window_bounds();
+    let b = was.get_bounds();
+    self.place = Some(Place {
+      at: [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from),
+      maximized: matches!(was, WindowBounds::Maximized(_)),
+    });
+    if self.saving.is_none() {
+      self.saving = Some(cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(LATER).await;
+        let _ = this.update(cx, |this, cx| {
+          this.saving = None;
+          this.keep_session(cx);
+        });
+      }));
+    }
   }
 
   pub fn show_tab(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -518,8 +640,8 @@ impl Explorer {
     let k = key(id);
     let x = self.m.px(k, at as f32 * (width + GAP), SpringCfg::DEFAULT) - scroll;
     let wide = self.m.px(k.join(":w"), width, SpringCfg::DEFAULT);
-    // The first one is there with the window.
-    let from = f32::from(u8::from(id == 0));
+    // The first ones are there with the window.
+    let from = f32::from(u8::from(id < self.tabs.first));
     let p = self
       .m
       .spring_from(k.join(":in"), from, 1.0, SpringCfg::DEFAULT);

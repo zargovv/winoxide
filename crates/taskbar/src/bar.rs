@@ -4,19 +4,20 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
-  AppContext as _, Bounds, Context, Entity, FocusHandle, Pixels, Point, SharedString, Subscription,
-  Task, Window, point, px,
+  AppContext as _, Bounds, Context, Entity, FocusHandle, Pixels, Point, ScrollHandle, SharedString,
+  Subscription, Task, Window, point, px,
 };
 use lithe::platform::InputRegion;
 use lithe::platform::desktop::{self, Monitor};
 use lithe::platform::elsewhere::Elsewhere;
-use lithe::{Anchors, Host, Line, Motion, Pointer};
-use look::{Contents, MenuHost, MenuItem, Menus, Pressed};
+use lithe::{Anchors, Host, Line, Motion, Pointer, Scrollbars, Sliders};
+use look::{Contents, Mark, MenuHost, MenuItem, Menus, Pressed};
+use plugin::PartOfScreen;
 
 use crate::LEND;
 use crate::drag::{Grab, Held, Spots, Track};
 use crate::draw::{Ghost, Tip};
-use crate::model::{Click, Entry, Seen, Shown, click, covered, follow, swung};
+use crate::model::{Click, Entry, Seen, Shown, click, covered, focused, follow, swung};
 use crate::notice::Press;
 use crate::peek::Peeks;
 use crate::plan::PAD;
@@ -29,6 +30,8 @@ use crate::sys;
 pub const ROOM: f32 = 8.0;
 /// How long a bar that was called stays once the pointer has left.
 const LINGER: Duration = Duration::from_millis(450);
+/// And once it has slipped through to the screen below: it comes back.
+const SLIPPED: Duration = Duration::from_millis(900);
 /// Between the bar and what opens above it.
 pub const GAP: f32 = 4.0;
 /// What Start's button goes by.
@@ -46,6 +49,10 @@ pub enum Do {
   Menu,
   /// Windows' own bar, for a while.
   Lend,
+  /// Type with this layout.
+  Type(isize),
+  /// The bar's space on its screen is kept free, though others are tucked.
+  Keep(bool),
 }
 
 #[expect(
@@ -72,6 +79,8 @@ pub struct View {
   /// A window was put over the bar. The pointer that did it may still be
   /// there, and doesn't call it back while it goes.
   yields: bool,
+  /// Its window is no menu: it belongs in pictures of the screen.
+  pub(crate) part: Option<PartOfScreen>,
   /// It is out, not tucked away.
   pub(crate) out: bool,
   /// The button whose menu was opened last.
@@ -85,7 +94,19 @@ pub struct View {
   pub(crate) tip: Tip,
   /// The popup with the tray's icons is open.
   pub(crate) pop: bool,
+  /// So is the one about the sound, and where that is.
+  pub(crate) loud: bool,
+  pub(crate) loud_at: Option<Bounds<Pixels>>,
+  pub(crate) sliders: Sliders,
+  pub(crate) voices: ScrollHandle,
+  pub(crate) rails: Scrollbars,
   pub(crate) shutting: Task<()>,
+  /// The press closed the menu of what it is on: its click doesn't open it.
+  pub(crate) again: bool,
+  /// The glyph on Start: it stays while it fades.
+  pub(crate) signed: &'static str,
+  /// The layouts' names, the latest last: one stays while it fades.
+  pub(crate) typed: Vec<String>,
   /// What is dragged, and whether a drag has just ended: the click that
   /// comes with that is none.
   pub(crate) grab: Option<Grab>,
@@ -127,6 +148,7 @@ impl MenuHost for View {
 
   fn turned_away(&mut self, cx: &mut Context<Self>) {
     self.pop = self.pop && self.grab.is_some();
+    self.set_loud(false, cx);
     self.menus.shut();
     cx.notify();
   }
@@ -154,6 +176,23 @@ impl MenuHost for View {
       Do::Tasks => state.read(cx).home.open("tasks", false),
       Do::Menu => self.open_winoxide(cx),
       Do::Lend => state.read(cx).lend(),
+      Do::Type(layout) => {
+        let s = state.read(cx);
+        if let Some(front) = s.seen.front {
+          let home = s.home.clone();
+          Self::aside(cx, move || {
+            sys::forward(front);
+            if let Err(why) = sys::type_with(front, layout) {
+              home.say("The keyboard's layout was not changed", &why);
+            }
+          });
+        }
+      }
+      Do::Keep(on) => {
+        self.give_back(cx);
+        let monitor = self.monitor.clone();
+        state.update(cx, |s, cx| s.keep_free(&monitor, on, cx));
+      }
     }
     false
   }
@@ -199,7 +238,15 @@ impl View {
       now: Vec::new(),
       tip: Tip::default(),
       pop: false,
+      loud: false,
+      loud_at: None,
+      sliders: Sliders::default(),
+      voices: ScrollHandle::new(),
+      rails: Scrollbars::default(),
       shutting: Task::ready(()),
+      again: false,
+      signed: "lock",
+      typed: Vec::new(),
       grab: None,
       landed: false,
       tracks: Track::default(),
@@ -207,6 +254,7 @@ impl View {
       ghosts: Vec::new(),
       scroll: 0.0,
       reveal: None,
+      part: None,
       rolls: false,
       rolling: Task::ready(()),
       said: Said::default(),
@@ -224,6 +272,7 @@ impl View {
     let state = self.state.read(cx);
     let (now, seen) = (state.entries(self.monitor.index), state.seen.clone());
     let turned = swung(&self.seen, &seen);
+    let (came, left) = focused(&self.seen, &seen);
     if seen.moving || self.seen.moving {
       // The pointer is busy with that window, also where the bar is.
       self.near = false;
@@ -250,6 +299,12 @@ impl View {
         self.push(&app, down);
       }
     }
+    for (of, forward) in [(came, true), (left, false)] {
+      let here = |id: &isize| self.shown.iter().any(|s| s.entry.here.contains(id));
+      if let Some((_, app)) = of.filter(|(id, _)| here(id)) {
+        self.nod(&app, forward);
+      }
+    }
     cx.notify();
   }
 
@@ -260,7 +315,7 @@ impl View {
 
   /// A menu takes the focus. Closed without anything else getting it, it goes
   /// back to where it was.
-  fn give_back(&self, cx: &Context<Self>) {
+  pub(crate) fn give_back(&self, cx: &Context<Self>) {
     if let Some(front) = self.state.read(cx).seen.front {
       Self::aside(cx, move || sys::forward(front));
     }
@@ -297,11 +352,13 @@ impl View {
       cx.notify();
     }
     self.peeks.shut(Some(&entry.app));
+    let again = std::mem::take(&mut self.again);
     let does = click(entry, &self.state.read(cx).seen);
     match does {
       Click::Start => self.state.update(cx, |s, cx| s.launch(&entry.app, cx)),
       Click::Forward(id) => Self::aside(cx, move || sys::forward(id)),
       Click::Minimize(id) => sys::minimize(id),
+      Click::Ask if again => {}
       Click::Ask => {
         let rows = self.windows(entry, cx);
         self.open_menu(&key_of(entry), rows, window, cx);
@@ -346,6 +403,20 @@ impl View {
       rows.push(MenuItem::new("close", label, Do::Close(entry.here.clone())).apart());
     }
     self.open_menu(&key_of(entry), rows, window, cx);
+  }
+
+  /// The keyboard's layouts, over the one in use. A second click closes it.
+  pub(crate) fn layout_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if std::mem::take(&mut self.again) {
+      return;
+    }
+    let layouts = &self.state.read(cx).layouts;
+    let rows = layouts.all.iter().enumerate().map(|(i, l)| MenuItem {
+      mark: Mark::Tick(i == layouts.at),
+      ..MenuItem::new("", l.name.clone(), Do::Type(l.id)).hint(l.short.clone())
+    });
+    let rows = rows.collect();
+    self.open_menu("typing", rows, window, cx);
   }
 
   /// Over the button that goes by `key`.
@@ -395,8 +466,9 @@ impl View {
   }
 
   pub(crate) fn key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-    if key == "escape" && !self.menus.is_open() && self.pop {
+    if key == "escape" && !self.menus.is_open() && (self.pop || self.loud) {
       self.pop = false;
+      self.set_loud(false, cx);
       self.give_back(cx);
     }
     let was = self.menus.is_open();
@@ -415,7 +487,7 @@ impl View {
 
   /// Something of the bar is open or held.
   fn busy(&self) -> bool {
-    let open = self.menus.is_open() || self.pop || self.peeks.open().is_some();
+    let open = self.menus.is_open() || self.pop || self.loud || self.peeks.open().is_some();
     open || self.grab.is_some()
   }
 
@@ -429,7 +501,10 @@ impl View {
       let mut parts = self.rest.iter();
       parts.any(|b| covered(&s.seen, self.physical(*b)))
     };
-    (s.when == When::Tuck && !wanted && over(), away)
+    (
+      s.when_on(&self.monitor) == When::Tuck && !wanted && over(),
+      away,
+    )
   }
 
   /// Opens the popup with the tray's icons, or closes it.
@@ -441,6 +516,7 @@ impl View {
     self.pop = !self.pop;
     if self.pop {
       self.menus.shut();
+      self.set_loud(false, cx);
       self.listen(window, cx);
     } else {
       self.give_back(cx);
@@ -448,11 +524,44 @@ impl View {
     cx.notify();
   }
 
+  pub(crate) fn set_loud(&mut self, on: bool, cx: &mut Context<Self>) {
+    if self.loud != on {
+      self.loud = on;
+      let screen = self.monitor.index;
+      self.state.update(cx, |s, _| s.show_mixer(screen, on));
+      cx.notify();
+    }
+  }
+
+  /// Opens the panel about the sound, or closes it.
+  pub(crate) fn toggle_loud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    self.set_loud(!self.loud, cx);
+    if self.loud {
+      self.pop = false;
+      self.menus.shut();
+      self.listen(window, cx);
+    } else {
+      self.give_back(cx);
+    }
+  }
+
   /// Whether a place on the screen is on the bar, out or tucked, or close by.
   fn around(&self, at: Point<f32>) -> bool {
     let room = ROOM * self.monitor.scale;
     let on = |b: &Bounds<Pixels>| self.physical(*b).dilate(room).contains(&at);
     self.rest.iter().chain(&self.now).any(on)
+  }
+
+  /// Whether a place is right under the bar, on the screen below.
+  fn slipped(&self, at: Point<f32>) -> bool {
+    let screen = self.monitor.rect;
+    let on = |b: &Bounds<Pixels>| {
+      let b = self.physical(*b);
+      b.left() <= at.x && at.x <= b.right()
+    };
+    at.y >= screen.bottom()
+      && at.y < screen.bottom() + screen.size.height
+      && self.rest.iter().any(on)
   }
 
   /// The pointer is on the bar. It is asked where it went, as leaving a
@@ -481,7 +590,8 @@ impl View {
           if at.is_some_and(|at| v.around(at)) || v.busy() {
             last = Instant::now();
           }
-          let left = last.elapsed() > LINGER;
+          let slipped = at.is_some_and(|at| v.slipped(at));
+          let left = last.elapsed() > if slipped { SLIPPED } else { LINGER };
           if left {
             v.near = false;
             cx.notify();
@@ -495,6 +605,14 @@ impl View {
     }));
   }
 
+  /// The bar's own menu, over the first piece of it.
+  fn demo_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if let Some(b) = self.rest.first() {
+      let at = point(b.left() + px(3.0), b.center().y);
+      self.bar_menu(at, window, cx);
+    }
+  }
+
   pub fn demo(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
     let (name, which) = step.split_once(' ').unwrap_or((step, "0"));
     let entry = which
@@ -502,9 +620,12 @@ impl View {
       .ok()
       .and_then(|i| self.shown.get(i))
       .map(|s| s.entry.clone());
+    cx.notify();
     match (name, entry.clone()) {
       ("click", Some(entry)) => self.clicked(&entry, window, cx),
       ("menu", _) if which == START => self.open_winoxide(cx),
+      ("menu", _) if which == "bar" => self.demo_menu(window, cx),
+      ("free", _) => look::choose(self, Do::Keep(which == "on"), window, cx),
       ("menu", Some(entry)) => self.app_menu(&entry, window, cx),
       ("over", _) => {
         self.near = true;
@@ -524,11 +645,14 @@ impl View {
         self.peeks.fix(Some(entry.app.clone()));
         cx.notify();
       }
-      ("unpeek", _) => {
-        self.peeks.shut(None);
+      ("unpeek", _) => self.peeks.shut(None),
+      ("pop", _) => self.toggle_pop(window, cx),
+      ("loud", _) => self.toggle_loud(window, cx),
+      // As if its window got the focus, or lost it.
+      ("focus" | "unfocus", Some(entry)) => {
+        self.nod(&entry.app, name == "focus");
         cx.notify();
       }
-      ("pop", _) => self.toggle_pop(window, cx),
       ("grab", _) => {
         let (kind, which) = which.split_once(' ').unwrap_or((which, "0"));
         let which = which.parse().unwrap_or(0);
@@ -582,6 +706,7 @@ impl View {
           cx.notify();
         });
       }
+      ("types", _) => self.layout_menu(window, cx),
       ("key", _) => self.key(which, window, cx),
       ("shut", _) => {
         self.menus.shut();
@@ -624,13 +749,23 @@ impl View {
     if on_app || self.menus.contains(at) {
       return;
     }
+    let mut rows = vec![
+      MenuItem::new("performance", "Task Manager", Do::Tasks),
+      MenuItem::new("program", "Winoxide", Do::Menu),
+      MenuItem::new("tray", LEND, Do::Lend).apart(),
+    ];
+    // Only where the screens may differ.
+    let s = self.state.read(cx);
+    if s.when == When::Tuck && s.bars.len() > 1 {
+      let on = s.when_on(&self.monitor) == When::Keep;
+      rows.push(MenuItem {
+        mark: Mark::Tick(on),
+        ..MenuItem::new("tray", "Keep its space free on this screen", Do::Keep(!on)).apart()
+      });
+    }
     let contents = Contents {
       strip: Vec::new(),
-      rows: vec![
-        MenuItem::new("performance", "Task Manager", Do::Tasks),
-        MenuItem::new("program", "Winoxide", Do::Menu),
-        MenuItem::new("tray", LEND, Do::Lend).apart(),
-      ],
+      rows,
     };
     self.asked = None;
     self.menus.open(at, contents, 0);

@@ -45,13 +45,22 @@ use windows::core::{BOOL, PWSTR, w};
 
 use super::aside::Tell;
 use super::tray::Nudge;
+use super::typing::Typing;
 use crate::model::{Seen, Win, screen_of};
 use crate::sys::Event;
 
 /// How long news are gathered before the windows are looked at again.
 const GATHER: u32 = 50;
-/// What the shell hook says of a window that asks for attention.
+/// What the shell hook says of a window that asks for attention, and when the
+/// keyboard's layout was changed.
 const FLASH: usize = 0x8006;
+const LANGUAGE: usize = 8;
+/// The timer that gathers, and the one that looks at the layout.
+const SOON: usize = 1;
+const TYPING: usize = 2;
+/// Windows doesn't tell everybody of every change of layout: where there is more
+/// than one, it is looked at this often.
+const TYPES: u32 = 500;
 
 /// The tray, while there is one.
 static TRAY: Mutex<Option<Nudge>> = Mutex::new(None);
@@ -128,6 +137,7 @@ struct Watcher {
   wants: Vec<isize>,
   /// The window the user is moving or resizing.
   moving: Option<isize>,
+  typing: Typing,
 }
 
 fn serve(events: Events<Event>, bars: Tell) {
@@ -146,6 +156,7 @@ fn serve(events: Events<Event>, bars: Tell) {
       known: HashMap::new(),
       wants: Vec::new(),
       moving: None,
+      typing: Typing::default(),
     };
     WATCHER.set(Some(watcher));
     let _ = RegisterShellHookWindow(window);
@@ -218,9 +229,13 @@ unsafe fn window() -> Option<HWND> {
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
   match msg {
+    WM_TIMER if wp.0 == TYPING => {
+      with(Watcher::look_at_typing);
+      return LRESULT(0);
+    }
     WM_TIMER => {
       // SAFETY: our own timer.
-      let _ = unsafe { KillTimer(Some(h), 1) };
+      let _ = unsafe { KillTimer(Some(h), SOON) };
       with(Watcher::look);
       return LRESULT(0);
     }
@@ -237,6 +252,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
       if msg == w.shell_hook && wp.0 & 0xFFFF == FLASH {
         w.wants.push(lp.0);
         w.soon();
+      } else if msg == w.shell_hook && wp.0 == LANGUAGE {
+        w.look_at_typing();
       } else if msg == w.explorer_is_new {
         w.bars.shown();
       }
@@ -289,13 +306,30 @@ impl Watcher {
     if !std::mem::replace(&mut self.due, true) {
       // SAFETY: a timer of our own window.
       unsafe {
-        SetTimer(Some(self.window), 1, GATHER, None);
+        SetTimer(Some(self.window), SOON, GATHER, None);
+      }
+    }
+  }
+
+  fn look_at_typing(&mut self) {
+    let was = self.typing.is_a_choice();
+    if self.typing.look() {
+      self.say(Event::Layouts(self.typing.now.clone()));
+    }
+    let is = self.typing.is_a_choice();
+    // SAFETY: a timer of our own window.
+    unsafe {
+      if is && !was {
+        SetTimer(Some(self.window), TYPING, TYPES, None);
+      } else if was && !is {
+        let _ = KillTimer(Some(self.window), TYPING);
       }
     }
   }
 
   fn look(&mut self) {
     self.due = false;
+    self.look_at_typing();
     // A new Explorer is in front of it, and what has ended may have had an
     // icon.
     if let Some(tray) = *TRAY.lock().unwrap_or_else(PoisonError::into_inner) {

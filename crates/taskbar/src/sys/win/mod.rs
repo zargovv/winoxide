@@ -6,18 +6,25 @@ mod live;
 mod media;
 mod net;
 mod paper;
+mod sound;
 mod status;
 mod tray;
+mod typing;
 mod watch;
 
-pub use act::{close, forward, keep_out_of_focus, launch, minimize, open_panel, under_ours};
+pub use act::{
+  close, forward, keep_out_of_focus, launch, minimize, open_panel, pick_output, sound_settings,
+  under_ours,
+};
 pub use aside::{Aside, put_back, put_back_by};
 pub use live::Live;
 pub use media::Player;
 pub use net::Network;
 pub use paper::{around, paper, papered};
-pub use status::{Sound, now};
+pub use sound::Sound;
+pub use status::now;
 pub use tray::Tray;
+pub use typing::type_with;
 pub use watch::{Watch, watch_tray};
 
 use windows::Win32::Foundation::HWND;

@@ -7,15 +7,18 @@ mod control;
 mod door;
 mod host;
 mod pulse;
-
-use std::path::PathBuf;
+mod scene;
+mod sign;
 
 use gpui::{AnyWindowHandle, Task};
+use lithe::Shortcut;
 
-pub use control::{Control, Value, What};
-pub use door::{Ask, Door, Home, Link};
+pub use control::{Control, Keys, Value, What};
+pub use door::{Ask, At, Door, Home, Link};
 pub use host::{More, Sheet, open, open_sheet};
 pub use pulse::PATIENCE;
+pub use scene::PartOfScreen;
+pub use sign::{Shown, Sign};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -34,6 +37,10 @@ pub struct About {
   pub kind: Kind,
   /// The number of its icon in our program.
   pub icon: u16,
+  /// It is a tool, with a button at the top of Winoxide's menu and this glyph
+  /// on it. An app is opened there. In the background, it is what its first
+  /// control does; it has no switch of its own, and always runs.
+  pub tool: Option<&'static str>,
   pub windows: Windows,
 }
 
@@ -57,6 +64,7 @@ impl About {
       name,
       kind: Kind::App,
       icon,
+      tool: None,
       windows,
     }
   }
@@ -68,7 +76,16 @@ impl About {
       name,
       kind: Kind::Background,
       icon,
+      tool: None,
       windows: Windows::default(),
+    }
+  }
+
+  #[must_use]
+  pub fn tool(self, glyph: &'static str) -> Self {
+    Self {
+      tool: Some(glyph),
+      ..self
     }
   }
 }
@@ -96,8 +113,24 @@ pub trait Plugin: Sync {
     Ok(())
   }
 
+  /// Its shortcuts that work from anywhere, as they are now. Called as
+  /// [`controls`](Self::controls) is.
+  fn keys(&self) -> Vec<Keys> {
+    Vec::new()
+  }
+
+  /// Remembers a shortcut the user chose. Called as [`set`](Self::set) is; if
+  /// the plugin runs, its thread hears the shortcut's id next, with
+  /// [`Value::Done`].
+  ///
+  /// # Errors
+  /// In words for the user.
+  fn assign(&self, _keys: &'static str, _to: &Shortcut) -> Result<(), String> {
+    Ok(())
+  }
+
   /// An app: opens a window, on the app's own thread.
-  fn window(&self, _at: Option<PathBuf>, _more: &More, _cx: &mut gpui::App) -> Opening {
+  fn window(&self, _at: Option<At>, _more: &More, _cx: &mut gpui::App) -> Opening {
     Task::ready(Err(
       std::io::Error::from(std::io::ErrorKind::Unsupported).into(),
     ))
