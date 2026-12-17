@@ -248,3 +248,11 @@ still hold us.
     keeps it (`notes.rs`, `Listed`), gives its room back and takes no clicks on it.
 76. **Scrollbars in panels lie in the panel's margin** (`draw::beside`), not over the buttons at the end
     of a row.
+77. **Ctrl+Shift+Esc opens our Task Manager**, and is a shortcut like the others: changed or left empty
+    under Shortcuts. Windows holds it itself and refuses it to `RegisterHotKey`, so for this one there
+    is a keyboard hook (`summon.rs`), on a thread of its own, that keeps nothing but this press. Any other
+    shortcut chosen for it needs no hook. `taskmgr.exe` isn't redirected in the registry: that would
+    outlive us, and take Windows' own away everywhere.
+78. **A Task Manager that hangs gives the key back.** It is the key for when something is stuck, and
+    that may be us. A press is owed an answer; 2.6 s without one, and the next press is Windows' until ours
+    answers again. The hook's thread decides that alone, so it holds when all the rest hangs.

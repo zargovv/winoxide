@@ -131,6 +131,8 @@ fn verdict(app: App, i: usize, keys: &Keys, chosen: &Chosen, to: &Shortcut) -> V
     Judged::Never => Verdict::Refuse("Windows never lets go of this one".into()),
     Judged::Taken(what) => Verdict::Refuse(format!("Already used for: {what}").into()),
     _ if !(keys.is_free)(to) => Verdict::Refuse("Windows or another program has it".into()),
+    // What it had from the start is no news.
+    Judged::Windows if *to == keys.usual => Verdict::Take,
     Judged::Windows => Verdict::Confirm("This is Windows' own: it stops working".into()),
     Judged::Alone => Verdict::Confirm("Every other app loses this key".into()),
     Judged::Fine => Verdict::Take,

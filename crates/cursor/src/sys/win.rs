@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
-use gpui::Modifiers;
 use lithe::Shortcut;
 use plugin::{Home, Shown, Sign};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -19,10 +18,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-  HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-  UnregisterHotKey,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::WindowsAndMessaging::{
   ClipCursor, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
   EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, GetClipCursor, GetCursorPos, GetMessageW,
@@ -37,8 +33,6 @@ use crate::pen::Pen;
 /// How often it is looked at while the cursor is kept.
 const LOOK: u32 = 250;
 const HOTKEY: i32 = 1;
-/// A trial, whether a shortcut can be had.
-const TRIAL: i32 = 2;
 
 /// To the window: keep it or let it go, take the shortcut anew, end.
 const KEEP: u32 = WM_APP + 1;
@@ -98,42 +92,9 @@ fn assigned() -> Shortcut {
   shortcut.clone().unwrap_or_default()
 }
 
-/// Windows' names for a shortcut.
-fn chord(shortcut: &Shortcut) -> Option<(HOT_KEY_MODIFIERS, u32)> {
-  let chord = shortcut.chords.first()?;
-  let Modifiers {
-    control,
-    alt,
-    shift,
-    platform,
-    ..
-  } = chord.mods;
-  let held = [
-    (control, MOD_CONTROL),
-    (alt, MOD_ALT),
-    (shift, MOD_SHIFT),
-    (platform, MOD_WIN),
-  ];
-  let mut mods = MOD_NOREPEAT;
-  for (_, m) in held.into_iter().filter(|(on, _)| *on) {
-    mods |= m;
-  }
-  Some((mods, u32::from(keys::code(&chord.key)?)))
-}
-
 /// Whether no other program has a shortcut. Returns at once.
 pub fn is_free(shortcut: &Shortcut) -> bool {
-  let Some((mods, key)) = chord(shortcut).filter(|_| !is_dry()) else {
-    return true;
-  };
-  // SAFETY: asked for by this thread, and given back at once.
-  unsafe {
-    let free = RegisterHotKey(None, TRIAL, mods, key).is_ok();
-    if free {
-      let _ = UnregisterHotKey(None, TRIAL);
-    }
-    free
-  }
+  is_dry() || keys::is_free(shortcut)
 }
 
 /// Hears the shortcut for as long as it is there, and then lets go.
@@ -303,7 +264,7 @@ impl State {
       return;
     }
     let shortcut = assigned();
-    let Some((mods, key)) = chord(&shortcut) else {
+    let Some((mods, key)) = keys::chord(&shortcut) else {
       return;
     };
     // SAFETY: as above.

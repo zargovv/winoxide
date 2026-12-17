@@ -1,3 +1,5 @@
+mod summon;
+
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::PathBuf;
@@ -25,6 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
   WINDOW_STYLE, WM_COPYDATA, WM_NCCREATE, WNDCLASSW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
+
+pub use summon::Summon;
 
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 /// Where Windows' own switch for the entry is (Settings, Task Manager).

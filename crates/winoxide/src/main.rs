@@ -12,6 +12,7 @@ mod guard;
 mod popup;
 mod shell;
 mod shortcuts;
+mod summon;
 mod sys;
 mod wish;
 

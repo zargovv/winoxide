@@ -87,6 +87,10 @@ small lock on it.
 
 **Shortcuts** in the menu has all of them in one window, each to be changed there.
 
+`Ctrl+Shift+Esc` opens our Task Manager. Under Shortcuts it can be another, or none (click it,
+then `Backspace`): then it opens Windows' again, as it does when Winoxide isn't running, over an
+administrator's program, and when ours doesn't answer. Windows' is always under `Ctrl+Alt+Del` too.
+
 **Command line:** `winoxide.exe` opens the menu at the pointer if it runs
 already; `--open explorer [folder]` and `--open tasks` open an app, and a folder
 alone opens the Explorer there.

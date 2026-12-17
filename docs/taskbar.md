@@ -510,7 +510,7 @@ then opens without them rather than have rows move under the pointer.
 
 Wanted, in no fixed order. Nothing of it is built.
 
-- **Ctrl+Shift+Esc for our Task Manager, then an Alt+Tab of our own**, both as options.
+- **An Alt+Tab of our own**, as an option.
 - **Progress and badges on the icons.** They arrive in `band.rs` already, and are only passed on.
 - **More widgets**, such as the weather.
 - **Our own windows in place of Windows' popups.** Explorer's Properties is the

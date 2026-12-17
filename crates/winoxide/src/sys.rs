@@ -6,12 +6,12 @@ mod win;
 
 #[cfg(target_os = "windows")]
 pub use win::{
-  carry_startup_over, claim_single_run, set_startup, start_ourselves, startup, wait_for,
+  Summon, carry_startup_over, claim_single_run, set_startup, start_ourselves, startup, wait_for,
 };
 
 #[cfg(not(target_os = "windows"))]
 pub use other::{
-  carry_startup_over, claim_single_run, set_startup, start_ourselves, startup, wait_for,
+  Summon, carry_startup_over, claim_single_run, set_startup, start_ourselves, startup, wait_for,
 };
 
 /// Whether a command in the registry's `Run` key starts this program.
@@ -45,6 +45,20 @@ fn starts_the_old_launcher(command: &str, ours: &str) -> bool {
 #[cfg(not(target_os = "windows"))]
 mod other {
   use std::ffi::OsString;
+  use std::sync::Arc;
+
+  use lithe::Shortcut;
+  use plugin::Home;
+
+  /// Nobody is heard.
+  pub struct Summon;
+
+  impl Summon {
+    #[expect(clippy::unnecessary_wraps, reason = "the same as on Windows")]
+    pub fn start(_: &'static str, _: &Shortcut, _: Arc<dyn Home>) -> std::io::Result<Self> {
+      Ok(Self)
+    }
+  }
 
   pub fn claim_single_run(
     _wish: Option<&[OsString]>,

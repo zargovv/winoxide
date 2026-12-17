@@ -1,10 +1,12 @@
 //! The plugins Winoxide has, and the way to each.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use lithe::Shortcut;
 use plugin::{Ask, At, Control, Door, Home, Keys, Kind, Plugin, Value};
 use settings::Settings;
+
+use crate::sys::Summon;
 
 /// Which background plugins are switched on.
 static SETTINGS: Settings = Settings::new("winoxide.txt");
@@ -60,15 +62,24 @@ impl App {
 }
 
 /// The ways to the plugins, in the order of [`App::ALL`].
-pub struct Doors([Door; App::ALL.len()]);
+pub struct Doors {
+  all: [Door; App::ALL.len()],
+  home: Arc<dyn Home>,
+  /// Hears the Task Manager's shortcut, if it has one.
+  summon: Mutex<Option<Summon>>,
+}
 
 impl Doors {
   pub fn new(home: &Arc<dyn Home>) -> Self {
-    Self(App::ALL.map(|a| Door::new(a.plugin(), home.clone())))
+    Self {
+      all: App::ALL.map(|a| Door::new(a.plugin(), home.clone())),
+      home: home.clone(),
+      summon: Mutex::default(),
+    }
   }
 
   fn of(&self, app: App) -> &Door {
-    &self.0[app as usize]
+    &self.all[app as usize]
   }
 
   pub fn is_at_work(&self, app: App) -> bool {
@@ -84,7 +95,7 @@ impl Doors {
   /// Asks all of them for a sign of life; [`stuck`](Self::stuck) tells who
   /// gave none, once they had the time.
   pub fn ping(&self) {
-    self.0.iter().for_each(Door::ping);
+    self.all.iter().for_each(Door::ping);
   }
 
   pub fn stuck(&self) -> Vec<App> {
@@ -110,7 +121,8 @@ impl Doors {
   pub fn keys(&self) -> Vec<(App, bool, Keys)> {
     let all = App::ALL.into_iter().flat_map(|app| {
       let door = self.of(app);
-      let on = door.is_at_work();
+      // An app is started by its shortcut.
+      let on = app.kind() == Kind::App || door.is_at_work();
       door.keys().into_iter().map(move |k| (app, on, k))
     });
     all.collect()
@@ -118,11 +130,39 @@ impl Doors {
 
   /// Gives one another shortcut, and remembers it. Waits for the disk.
   pub fn assign(&self, app: App, keys: &'static str, to: &Shortcut) -> Result<(), String> {
-    self.of(app).assign(keys, to)
+    self.of(app).assign(keys, to)?;
+    if app == App::Tasks {
+      self.summon(to);
+    }
+    Ok(())
   }
 
-  /// Starts what was left switched on, and the tools. Waits for the disk.
+  /// Has the Task Manager open with a shortcut from now on, or with none. It
+  /// can't listen itself: it only runs while it is open.
+  fn summon(&self, with: &Shortcut) {
+    let id = App::Tasks.id();
+    keys::claim(id, [(with.clone(), "opening Task Manager".into())]);
+    let mut summon = self.summon.lock().unwrap_or_else(PoisonError::into_inner);
+    // The last one lets go of its own first.
+    *summon = None;
+    if with.is_empty() {
+      return;
+    }
+    match Summon::start(id, with, self.home.clone()) {
+      Ok(heard) => *summon = Some(heard),
+      Err(_) => self.home.say(
+        &format!("{} doesn't open Task Manager", keys::text(with)),
+        "Another program has it. Choose another in Winoxide's menu, under Shortcuts.",
+      ),
+    }
+  }
+
+  /// Starts what was left switched on, the tools, and listening for the Task
+  /// Manager's shortcut. Waits for the disk.
   pub fn wake(&self) -> Vec<(App, String)> {
+    if let Some(keys) = self.of(App::Tasks).keys().first() {
+      self.summon(&keys.now);
+    }
     let all = App::ALL.into_iter().filter(|a| {
       let about = a.plugin().about();
       about.kind == Kind::Background && (about.tool.is_some() || SETTINGS.is_on(about.id))

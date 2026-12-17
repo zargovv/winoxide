@@ -9,8 +9,10 @@ publish.workspace = true
 
 [dependencies]
 tasks-core.workspace = true
+keys.workspace = true
 look.workspace = true
 plugin.workspace = true
+settings.workspace = true
 gpui.workspace = true
 lithe.workspace = true
 async-channel.workspace = true

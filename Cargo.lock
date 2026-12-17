@@ -2389,6 +2389,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "lithe",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -4618,9 +4619,11 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "gpui",
+ "keys",
  "lithe",
  "look",
  "plugin",
+ "settings",
  "tasks-core",
 ]
 

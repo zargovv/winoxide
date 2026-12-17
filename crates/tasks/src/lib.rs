@@ -13,7 +13,9 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use gpui::AppContext as _;
-use plugin::{About, At, More, Opening, Plugin, Windows};
+use lithe::Shortcut;
+use plugin::{About, At, Keys, More, Opening, Plugin, Windows};
+use settings::Settings;
 use tasks_core::action::Action;
 use tasks_core::sys;
 
@@ -38,6 +40,11 @@ const ICONS: lithe::assets::Files = lithe::embed!(
   "stop.svg",
 );
 
+static SETTINGS: Settings = Settings::new("tasks.txt");
+const SHORTCUT: &str = "shortcut";
+/// Windows' own for its Task Manager.
+pub const USUAL: &str = "ctrl-shift-escape";
+
 pub struct TaskManager;
 
 impl Plugin for TaskManager {
@@ -50,6 +57,24 @@ impl Plugin for TaskManager {
       another: None,
     };
     About::app("tasks", "Task Manager", 3, windows).tool("performance")
+  }
+
+  /// Winoxide itself listens for it: the app only runs while it is open.
+  fn keys(&self) -> Vec<Keys> {
+    let kept = SETTINGS.get(SHORTCUT);
+    vec![Keys {
+      id: SHORTCUT,
+      label: "Open Task Manager".into(),
+      now: Shortcut::parse(kept.as_deref().unwrap_or(USUAL)),
+      usual: Shortcut::parse(USUAL),
+      // Windows has the usual one itself, and that is heard before it.
+      is_free: |s| *s == Shortcut::parse(USUAL) || keys::is_free(s),
+    }]
+  }
+
+  fn assign(&self, _: &'static str, to: &Shortcut) -> Result<(), String> {
+    let kept = SETTINGS.put(SHORTCUT, &to.to_string());
+    kept.map_err(|e| e.to_string())
   }
 
   fn window(&self, _: Option<At>, more: &More, cx: &mut gpui::App) -> Opening {

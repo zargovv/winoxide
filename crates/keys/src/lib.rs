@@ -2,11 +2,23 @@
 //! what they are called, which ones can be had at what price, and who has
 //! which, so that no two plugins want the same.
 
+#[cfg(target_os = "windows")]
+mod win;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use gpui::Keystroke;
 use lithe::Shortcut;
+#[cfg(target_os = "windows")]
+pub use win::{chord, is_free};
+
+/// Not Windows: nobody has any.
+#[cfg(not(target_os = "windows"))]
+#[must_use]
+pub fn is_free(_: &Shortcut) -> bool {
+  true
+}
 
 /// Windows keeps these whatever.
 const NEVER: [&str; 2] = ["ctrl-alt-delete", "super-l"];

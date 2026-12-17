@@ -16,6 +16,7 @@ use plugin::{At, Home, PartOfScreen, Value};
 use crate::apps::{App, Change, Doors};
 use crate::popup::{Popup, SHADOW};
 use crate::shortcuts;
+use crate::summon::OWED;
 use crate::sys;
 use crate::wish::Wish;
 
@@ -304,14 +305,22 @@ impl Shell {
     }
     cx.spawn(async move |this, cx| {
       cx.background_executor().timer(VERDICT).await;
-      this
-        .update(cx, |this, _| {
-          if this.doors.stuck().contains(&app) {
+      let stuck = |this: &mut Self, _: &mut Context<Self>| this.doors.stuck().contains(&app);
+      if this.update(cx, stuck).unwrap_or(false) {
+        this
+          .update(cx, |this, _| {
             let title = format!("{} isn't responding", app.label());
             this.say(&title, "Restart Winoxide from its menu to get it back.");
-          }
-        })
-        .ok();
+          })
+          .ok();
+        // Until it does, its shortcut opens Windows' own.
+        while this.update(cx, stuck).unwrap_or(false) {
+          cx.background_executor().timer(VERDICT).await;
+        }
+      }
+      if app == App::Tasks {
+        OWED.paid();
+      }
     })
     .detach();
   }

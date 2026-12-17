@@ -92,6 +92,8 @@ pub enum What { Act(glyph), Switch(bool), Choice(names, which) }
   that no other takes them, and all are still while any field listens for a new one.
   `Plugin::keys` says which there are, for the window under Shortcuts in the menu, and
   `Plugin::assign` remembers another. The plugin's thread then hears the shortcut's id.
+  An app only runs while it is open, so Winoxide listens for the Task Manager's itself
+  (`sys/win/summon.rs`).
 - **`PartOfScreen`** marks a window that belongs to the screen, such as the
   taskbar's and its menus: Shutter hides our other surfaces from its pictures, but not it.
 - **A plugin that stops answering** for 2 s after it was asked (the menu
