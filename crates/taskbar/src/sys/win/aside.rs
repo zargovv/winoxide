@@ -36,11 +36,43 @@ const FILE: &str = "taskbar-was.txt";
 const SETTLING: Duration = Duration::from_millis(1800);
 /// The bar is lent for at least so long: it has to come out first.
 const LENT: Duration = Duration::from_secs(2);
-/// More often than this within [`FIGHT`], and Windows wants its bar back.
+/// How long Explorer is given to let go of its bar at the start, one wait
+/// after the other: at logon it is still busy starting.
+const PATIENCE: [Duration; 7] = [
+  SETTLING,
+  Duration::from_millis(900),
+  Duration::from_millis(900),
+  Duration::from_secs(2),
+  Duration::from_secs(3),
+  Duration::from_secs(5),
+  Duration::from_secs(8),
+];
+/// Shown more often than this within [`FIGHT`], Windows' bar is left out for
+/// [`TRUCE`] before it is put aside again.
 const ROUNDS: usize = 12;
 const FIGHT: Duration = Duration::from_secs(10);
-const REFUSED: &str = "Windows did not let go of its own taskbar, so that is back.";
+const TRUCE: Duration = Duration::from_secs(4);
+/// So many truces within [`WAR`], and Windows wants its bar back for good.
+const TRUCES: usize = 5;
+const WAR: Duration = Duration::from_secs(180);
 const ASKED_BACK: &str = "Windows' own taskbar was asked back.";
+
+fn refused_at_start() -> String {
+  let waited: Duration = PATIENCE.iter().sum();
+  format!(
+    "Windows kept its own taskbar out for {} s after being asked to hide it, so that is back.",
+    waited.as_secs()
+  )
+}
+
+fn refused_later() -> String {
+  format!(
+    "Windows kept bringing its own taskbar back ({TRUCES} times in {} minutes, each time more than \
+     {ROUNDS} times in {} s), so that is back.",
+    WAR.as_secs() / 60,
+    FIGHT.as_secs()
+  )
+}
 
 enum Order {
   /// One of its windows was shown.
@@ -253,8 +285,10 @@ fn put_aside(todo: &Receiver<Order>, later: &mut Vec<Order>) -> Option<bool> {
     eprintln!("taskbar: left as it is, the setting can't be kept: {e}");
     return Some(false);
   }
-  set_state(found | ABS_AUTOHIDE);
-  for wait in [SETTLING, SETTLING / 2, SETTLING / 2] {
+  for wait in PATIENCE {
+    // A new Explorer, as at logon, starts with the bar out and the setting as
+    // it was: asked again, it is only changed where it differs.
+    set_state(found | ABS_AUTOHIDE);
     if stopped(todo, wait, later) {
       return None;
     }
@@ -291,7 +325,7 @@ fn serve(todo: &Receiver<Order>, events: &Events<Event>) {
     match put_aside(todo, &mut later) {
       Some(true) => {}
       Some(false) => {
-        let _ = events.send_blocking(Event::GaveUp(REFUSED));
+        let _ = events.send_blocking(Event::GaveUp(refused_at_start()));
         return;
       }
       None => return put_back(),
@@ -303,6 +337,7 @@ fn serve(todo: &Receiver<Order>, events: &Events<Event>) {
   }
   let mut reserved: Vec<isize> = Vec::new();
   let mut again: Vec<Instant> = Vec::new();
+  let mut truces: Vec<Instant> = Vec::new();
   loop {
     let order = if later.is_empty() {
       todo.recv().unwrap_or(Order::Stop)
@@ -314,11 +349,29 @@ fn serve(todo: &Receiver<Order>, events: &Events<Event>) {
         again.retain(|t| t.elapsed() < FIGHT);
         again.push(Instant::now());
         if again.len() > ROUNDS {
-          let _ = events.send_blocking(Event::GaveUp(REFUSED));
-          break;
+          // It wants it now, for something: it may have it for a moment.
+          truces.retain(|t| t.elapsed() < WAR);
+          truces.push(Instant::now());
+          if truces.len() >= TRUCES {
+            let _ = events.send_blocking(Event::GaveUp(refused_later()));
+            break;
+          }
+          eprintln!("taskbar: Windows' own bar is left out for a moment");
+          if stopped(todo, TRUCE, &mut later) {
+            break;
+          }
+          // What was heard meanwhile was the same; anything else waits.
+          loop {
+            match todo.try_recv() {
+              Ok(Order::Shown) => {}
+              Ok(other) => break later.push(other),
+              Err(_) => break,
+            }
+          }
+          again.clear();
         }
         if !hide_again() {
-          let _ = events.send_blocking(Event::GaveUp(ASKED_BACK));
+          let _ = events.send_blocking(Event::GaveUp(ASKED_BACK.into()));
           break;
         }
       }

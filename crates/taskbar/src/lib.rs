@@ -365,7 +365,7 @@ fn live(link: Link, cx: &mut gpui::App) {
     }
   };
   let state = cx.new(|cx| State::new(link.home(), aside, events, choices(), cx));
-  let (over, gave_up) = async_channel::bounded::<&'static str>(1);
+  let (over, gave_up) = async_channel::bounded::<String>(1);
   let told = state.downgrade();
   let hearing = cx.spawn(async move |cx| {
     while let Ok(event) = heard.recv().await {
@@ -404,7 +404,7 @@ fn live(link: Link, cx: &mut gpui::App) {
     };
     let refused = async { gave_up.recv().await.ok() };
     if let Some(why) = first(orders, refused).await {
-      link.give_up(why);
+      link.give_up(&why);
     }
     drop(hearing);
     drop(watch);

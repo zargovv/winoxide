@@ -53,7 +53,7 @@ pub enum Event {
   /// Windows' own bar is out for as long as it is used, or away again.
   Lent(bool),
   /// Windows' own bar is back, and why. In words for the user.
-  GaveUp(&'static str),
+  GaveUp(String),
 }
 
 /// What an app told the user, as Windows keeps it.

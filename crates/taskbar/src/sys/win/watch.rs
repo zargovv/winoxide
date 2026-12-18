@@ -278,7 +278,9 @@ unsafe extern "system" fn heard(
   with(|w| {
     if event == EVENT_OBJECT_SHOW {
       let name = super::class(h);
-      if name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd" {
+      // Explorer's: one of ours has the class too.
+      let bar = name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd";
+      if bar && process_of(h) != std::process::id() {
         w.bars.shown();
         return;
       }

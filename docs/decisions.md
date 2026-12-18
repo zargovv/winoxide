@@ -347,3 +347,7 @@ still hold us.
 116. **The Windows key opens our Start over a full-screen window too**, a game's as well: the bar comes out
     with it there, over the window, and goes again with it, as Windows' own Start would. The key was left to
     Windows then, which opened its own. Alt+Tab is still Windows' in a game.
+117. **Windows' bar is fought patiently.** At the start Explorer is given about 20 s to let go of it, asked again
+    each time, as at logon it is still starting. Later, when it keeps bringing its bar back, it may have it for
+    a few seconds before it is put aside again; only if that goes on for minutes does the taskbar stop, and it
+    says which of the two it was. Only Explorer's bars count: one of our windows has their class.
