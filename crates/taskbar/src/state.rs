@@ -16,7 +16,7 @@ use lithe::platform::desktop::{self, Monitor};
 use plugin::{At, Home, PartOfScreen, Sign};
 
 use crate::Choices;
-use crate::apps::{App, is_file};
+use crate::apps::{App, goes_by_id, is_file};
 use crate::bar::View;
 use crate::board::{Board, Folder, Tile, Which};
 use crate::brought::{Stock, missing};
@@ -1850,13 +1850,18 @@ fn look_up(app: &str, program: &str, sides: &[u32]) -> (Vec<icons::Icon>, String
     let icons = sides.iter().filter_map(|side| icons::ours_at(*icon, *side));
     return (icons.collect(), (*name).into());
   }
-  // Apps from the Store have such an id; their programs say nothing. Of those
-  // that only notify, the program isn't known.
-  if app.contains('!') || program.is_empty() {
+  // What Windows' list has goes first: programs of apps from the Store say
+  // nothing, and one program may be several apps, as a browser and its private
+  // windows are. Of those that only notify, the program isn't known.
+  if goes_by_id(app, program) {
     let found = sides.iter().filter_map(|side| icons::of_app(app, *side));
     let (icons, names): (Vec<_>, Vec<_>) = found.unzip();
-    if let Some(name) = names.into_iter().next() {
-      return (icons.into_iter().flatten().collect(), name);
+    let icons: Vec<_> = icons.into_iter().flatten().collect();
+    // Without one there, the program may still have an icon.
+    if let Some(name) = names.into_iter().next()
+      && (program.is_empty() || app.contains('!') || !icons.is_empty())
+    {
+      return (icons, name);
     }
   }
   if program.is_empty() && is_file(app) {

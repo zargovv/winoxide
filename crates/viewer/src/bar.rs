@@ -4,8 +4,8 @@
 use std::time::Instant;
 
 use gpui::{
-  AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-  StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div,
+  AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, ScrollEvent,
+  SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, div,
   prelude::FluentBuilder as _, px,
 };
 use lithe::slider::{Sliders, slider};
@@ -14,7 +14,8 @@ use lithe::{SpringCfg, hp, interactive, layer, mix, press_scale};
 use look::{FONT, Theme};
 use viewer_core::Kind;
 
-use crate::app::{Viewer, file_name};
+use crate::app::{LOUDER, Viewer, file_name};
+use crate::stage::turn_of;
 use crate::zoom::STEP;
 
 pub const HEAD: f32 = 44.0;
@@ -41,10 +42,27 @@ const fn knob(glyph: &'static str) -> Knob {
   }
 }
 
+/// How long one of the two ways to lay out the controls is seen on the way to
+/// full screen.
+const HANDS_OVER: f32 = 0.4;
+
 impl Viewer {
+  /// Whether the controls are those of full screen. On the way there those of
+  /// the window go first, and back they come last.
+  fn is_large(&self) -> bool {
+    self.flight.share > 0.5
+  }
+
+  /// How much of either is there.
+  fn there(&self) -> f32 {
+    let share = self.flight.share;
+    let far: f32 = if self.is_large() { 1.0 - share } else { share };
+    (1.0 - far / HANDS_OVER).clamp(0.0, 1.0)
+  }
+
   /// What is over a picture in full screen is always on black.
-  fn ink(&self, window: &Window) -> Theme {
-    if window.is_fullscreen() {
+  pub fn ink(&self) -> Theme {
+    if self.is_large() {
       Theme::of(gpui::WindowAppearance::Dark)
     } else {
       self.theme
@@ -93,9 +111,10 @@ impl Viewer {
 
   /// The name, and which one of the folder it is.
   pub fn head(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
-    let t = self.ink(window);
-    let full = window.is_fullscreen();
-    let seen = self.seen(full);
+    let t = self.ink();
+    let full = self.is_large();
+    let frame = self.flight.frame;
+    let seen = self.seen(full) * self.there();
     let captions = (cfg!(target_os = "windows") && !full).then(|| {
       let style = CaptionStyle {
         fg: t.dim,
@@ -109,7 +128,8 @@ impl Viewer {
     let told = self
       .notice
       .as_ref()
-      .filter(|(_, until)| *until > Instant::now());
+      // In full screen it is said on the picture.
+      .filter(|(_, until)| !full && *until > Instant::now());
     let beside: Option<SharedString> = if let Some((text, _)) = told {
       Some(text.clone())
     } else {
@@ -120,9 +140,9 @@ impl Viewer {
     };
     let el = div()
       .absolute()
-      .top_0()
-      .left_0()
-      .right_0()
+      .top(frame.top())
+      .left(frame.left())
+      .w(frame.size.width)
       .h(px(HEAD))
       .when(!full, |el| {
         el.child(
@@ -160,7 +180,7 @@ impl Viewer {
       ));
       return layer(el).opacity(seen).into_any_element();
     }
-    el.into_any_element()
+    layer(el).opacity(seen).into_any_element()
   }
 
   /// How much of what is over the picture is seen.
@@ -170,12 +190,13 @@ impl Viewer {
     seen.clamp(0.0, 1.0)
   }
 
-  pub fn bar(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
-    let t = self.ink(window);
-    let full = window.is_fullscreen();
-    let seen = self.seen(full);
+  pub fn bar(&mut self, cx: &Context<Self>) -> AnyElement {
+    let t = self.ink();
+    let full = self.is_large();
+    let frame = self.flight.frame;
+    let seen = self.seen(full) * self.there();
     let video = self.is_video();
-    let wide = f32::from(window.viewport_size().width);
+    let wide = f32::from(frame.size.width);
     let row = div()
       .id("bar")
       .occlude()
@@ -217,16 +238,17 @@ impl Viewer {
     row = row
       .child(self.knob(&t, "reveal", there, cx, |this, _, _| this.reveal()))
       .child(self.knob(&t, "recycle", gone, cx, |this, _, cx| this.recycle(cx)))
-      .child(self.knob(&t, "screen", screen, cx, |this, window, cx| {
-        this.toggle_full(window, cx);
+      .child(self.knob(&t, "screen", screen, cx, |this, _, cx| {
+        this.toggle_full(cx);
       }));
     if !full {
+      let top = frame.bottom() - px(BAR - (BAR - 48.0) / 2.0);
       return div()
         .absolute()
-        .left(px(4.))
-        .right(px(4.))
-        .bottom(px((BAR - 48.0) / 2.0))
-        .child(row)
+        .left(frame.left() + px(4.))
+        .top(top)
+        .w(frame.size.width - px(8.))
+        .when(seen > 0.02, |el| el.child(layer(row).opacity(seen)))
         .into_any_element();
     }
     let held = (wide - 48.0).min(WIDEST);
@@ -238,8 +260,8 @@ impl Viewer {
     let body = layer(body).opacity(seen).offset(0.0, (1.0 - seen) * 10.0);
     div()
       .absolute()
-      .left(px(((wide - held) / 2.0).round()))
-      .bottom(px(24.))
+      .left(frame.left() + px(((wide - held) / 2.0).round()))
+      .top(frame.bottom() - px(24. + 48.))
       // Gone, it is not in the way of the picture.
       .when(seen > 0.02, |el| el.child(body))
       .into_any_element()
@@ -283,7 +305,7 @@ impl Viewer {
       },
     );
     let quiet = self.sound.muted || self.sound.volume <= 0.0;
-    let sound = self.speaker(t, quiet, cx);
+    let sound = self.speaker(t, cx);
     let shown = if quiet { 0.0 } else { self.sound.volume };
     let volume = slider(
       self,
@@ -294,6 +316,21 @@ impl Viewer {
       cx,
       Self::set_volume,
     );
+    // The wheel over either makes it louder.
+    let sound = div()
+      .id("sound")
+      .flex()
+      .flex_none()
+      .items_center()
+      .child(sound)
+      .child(div().flex_none().w(px(VOLUME)).mr(px(8.)).child(volume))
+      .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+        this.set_volume(this.sound.volume + turn_of(e) * LOUDER, cx);
+        cx.stop_propagation();
+      }));
+    // That there is more of it than is seen is said, with the way back.
+    let close = self.scale().filter(|_| !self.zoom.is_fit());
+    let close = close.map(|scale| self.closeness(t, scale, cx));
     let again = Knob {
       on: self.repeat,
       ..knob("repeat")
@@ -310,26 +347,60 @@ impl Viewer {
           .text_color(t.dim)
           .child(clock(length, long)),
       )
+      .children(close)
       .child(sound)
-      .child(div().flex_none().w(px(VOLUME)).mr(px(8.)).child(volume))
       .child(again)
   }
 
+  /// How close it is looked at, which a click changes.
+  fn closeness(&mut self, t: &Theme, scale: f32, cx: &Context<Self>) -> AnyElement {
+    let share = format!("{}%", (scale * 100.0).round());
+    let share = rolling_text(self, "share", &share, 12.0, t.text, FONT, SpringCfg::SNAPPY);
+    let (hover, _) = hp(self, "fit");
+    let fit = div()
+      .id("fit")
+      .flex_none()
+      .w(px(56.))
+      .h(px(30.))
+      .rounded(px(7.))
+      .flex()
+      .items_center()
+      .justify_center()
+      .bg(t.row.opacity(hover))
+      .child(share);
+    let heard = cx.listener(|this, _, _, cx| this.zoom_toggle(cx));
+    interactive("fit", fit, cx)
+      .on_click(heard)
+      .into_any_element()
+  }
+
   /// A speaker with as many waves as it is loud, or crossed out.
-  fn speaker(&mut self, t: &Theme, quiet: bool, cx: &Context<Self>) -> AnyElement {
+  pub fn sounding(&mut self, ink: Hsla) -> AnyElement {
     let volume = self.sound.volume;
+    let quiet = self.sound.muted || volume <= 0.0;
     let parts = [
       ("wave", !quiet),
       ("wave-far", !quiet && volume > 0.5),
       ("cross", quiet),
     ];
-    let (hover, press) = hp(self, "mute");
-    let ink = mix(t.dim, t.text, hover);
     let waves = parts.map(|(glyph, on)| {
       let on = f32::from(u8::from(on));
       let seen = self.m.spring(glyph, on, SpringCfg::SNAPPY).clamp(0.0, 1.0);
-      div().absolute().child(icon(glyph, 18.0, ink.opacity(seen)))
+      let part = icon(glyph, 18.0, ink.opacity(seen));
+      div().absolute().inset_0().child(part)
     });
+    div()
+      .relative()
+      .flex_none()
+      .size(px(18.))
+      .child(icon("speaker", 18.0, ink))
+      .children(waves)
+      .into_any_element()
+  }
+
+  fn speaker(&mut self, t: &Theme, cx: &Context<Self>) -> AnyElement {
+    let (hover, press) = hp(self, "mute");
+    let sounding = self.sounding(mix(t.dim, t.text, hover));
     let el = div()
       .id("mute")
       .flex_none()
@@ -339,8 +410,7 @@ impl Viewer {
       .items_center()
       .justify_center()
       .bg(t.row.opacity(hover))
-      .child(icon("speaker", 18.0, ink))
-      .children(waves);
+      .child(sounding);
     let heard = cx.listener(|this, _, _, cx| this.toggle_mute(cx));
     layer(interactive("mute", el, cx).on_click(heard))
       .scale(press_scale(press, 0.08))
@@ -381,22 +451,7 @@ impl Viewer {
     let closer = self.knob(t, "closer", knob("closer"), cx, |this, _, cx| {
       this.zoom_by(STEP, (0.0, 0.0), cx);
     });
-    let share = format!("{}%", (scale * 100.0).round());
-    let share = rolling_text(self, "share", &share, 12.0, t.text, FONT, SpringCfg::SNAPPY);
-    let (hover, _) = hp(self, "fit");
-    let fit = div()
-      .id("fit")
-      .flex_none()
-      .w(px(56.))
-      .h(px(30.))
-      .rounded(px(7.))
-      .flex()
-      .items_center()
-      .justify_center()
-      .bg(t.row.opacity(hover))
-      .child(share);
-    let fit =
-      interactive("fit", fit, cx).on_click(cx.listener(|this, _, _, cx| this.zoom_toggle(cx)));
+    let fit = self.closeness(t, scale, cx);
     let still = facts.is_some_and(|f| f.kind == Kind::Photo);
     let rotate = still.then(|| {
       self.knob(t, "rotate", knob("rotate"), cx, |this, _, cx| {
@@ -417,7 +472,7 @@ fn sliders(this: &mut Viewer) -> &mut Sliders {
 }
 
 /// A time as it is read, with hours if the whole has any.
-fn clock(seconds: f64, long: bool) -> String {
+pub fn clock(seconds: f64, long: bool) -> String {
   let all = seconds.max(0.0) as u64;
   let (hours, minutes, seconds) = (all / 3600, all / 60 % 60, all % 60);
   if long {

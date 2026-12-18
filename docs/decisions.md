@@ -315,3 +315,18 @@ still hold us.
     are named only by grays, or a page's background would be called after a flower.
 103. **What is remembered is written in order.** Two quick clicks wrote the same file at once, and the first could
     win.
+104. **An app looks and starts as Windows' list of apps says**, if its windows have an id of their own. One
+    program may be several apps: a browser's private windows had the browser's icon, and "New window" on them
+    opened a normal one. Only what isn't in the list goes by its program.
+105. **In the Viewer, an input does the same for photos and videos.** The wheel goes through the folder, with
+    `Ctrl` it zooms. The arrow keys are the exception, kept on purpose: in a video they skip and change the
+    volume, as everywhere; `Page Up`/`Page Down` go on in both.
+106. **A click on a video does nothing.** It paused, and then also when the window was only meant to be
+    focused, dragged or filled by a double click. There is a button, and `Space`.
+107. **A video that is looked at closely is read at its full size**, and for the window's size again after.
+    Otherwise zooming would only enlarge what was already made smaller.
+108. **The Viewer's helper process copies and saves pictures**, as large as they are: it has the codecs, and a
+    large photo takes a while. If the window is closed meanwhile, it isn't ended but finishes first (20 s at most).
+    The window that owns the clipboard goes at once, as others would wait for its answer when they copy something.
+109. **A saved frame goes beside its video**, named for its time, as with Windows' Photos, and never over another
+    file. Into Pictures only where nothing can be written there. A photo has no "Save": it is a file already.

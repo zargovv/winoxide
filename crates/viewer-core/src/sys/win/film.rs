@@ -397,6 +397,31 @@ impl Film {
     Ok(())
   }
 
+  /// The picture that is shown, as large as the video is, and its time.
+  pub fn grab(&self, stage: &Stage) -> Result<(Vec<u8>, (u32, u32), f64)> {
+    let size = self.full.filter(|_| self.drew).ok_or_else(Error::empty)?;
+    let texture = stage.own(size)?;
+    let to = RECT {
+      left: 0,
+      top: 0,
+      right: size.0 as i32,
+      bottom: size.1 as i32,
+    };
+    // SAFETY: the texture is as large as is said, and the player our own.
+    let at = unsafe {
+      self
+        .engine
+        .TransferVideoFrame(&texture, None, &raw const to, None)?;
+      self.engine.GetCurrentTime()
+    };
+    let mut all = stage.read(&texture, size)?;
+    // Some say nothing about it.
+    for p in all.as_chunks_mut::<4>().0 {
+      p[3] = 255;
+    }
+    Ok((all, size, at))
+  }
+
   /// It plays, but nothing is ever seen: of some formats Windows reads the file
   /// and not the pictures, and doesn't say so.
   pub fn is_blind(&self) -> bool {

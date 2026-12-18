@@ -2,6 +2,7 @@
 //! textures that both processes have.
 
 mod film;
+mod keep;
 mod moving;
 mod photo;
 mod serve;

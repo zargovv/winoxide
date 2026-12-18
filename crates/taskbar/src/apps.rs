@@ -21,6 +21,14 @@ pub fn is_file(id: &str) -> bool {
   }) || id.starts_with(r"\\")
 }
 
+/// Whether an app is known by an id of its own, and not just as a program.
+/// What Windows' list says of that id is then what the user means: the same
+/// program may be several apps, such as a browser and its private windows.
+#[must_use]
+pub fn goes_by_id(app: &str, program: &str) -> bool {
+  program.is_empty() || !is_file(app) && !app.eq_ignore_ascii_case(program)
+}
+
 impl App {
   /// A file that is in Start: a program, a shortcut, a folder.
   #[must_use]
@@ -169,6 +177,18 @@ mod tests {
     assert_eq!(tool.window(), r"c:\tools\tool.exe");
     assert!(is_file(r"\\disk\share\a.exe") && is_file(r"d:\a"));
     assert!(!is_file("Mozilla.Firefox") && !is_file(r"{6D80}\a.exe") && !is_file(""));
+  }
+
+  #[test]
+  fn one_program_may_be_several_apps() {
+    let fox = r"C:\Program Files\Fox\fox.exe";
+    assert!(goes_by_id("CA94;PrivateBrowsingAUMID", fox));
+    assert!(goes_by_id("Store.App_1!App", "") && goes_by_id("Some.App", fox));
+    assert!(
+      !goes_by_id(&fox.to_lowercase(), fox),
+      "known as a program only"
+    );
+    assert!(!goes_by_id(r"c:\other.exe", fox));
   }
 
   #[test]

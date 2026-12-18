@@ -41,6 +41,10 @@ pub enum Tell {
   Repeat(bool),
   /// What is probably wanted next.
   Soon(Vec<PathBuf>),
+  /// The picture of the file `n`, as large as it is, onto the clipboard.
+  Copy(u32),
+  /// The same as a file beside it.
+  Save(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +86,11 @@ pub enum Said {
     playing: bool,
   },
   Failed(u32, String),
+  Copied(u32),
+  /// Where the picture is now.
+  Saved(u32, PathBuf),
+  /// It was neither copied nor saved.
+  Lost(u32, String),
 }
 
 #[derive(Default)]
@@ -219,6 +228,8 @@ impl Tell {
         let out = Out::of(8).int(all.len() as u32);
         all.iter().fold(out, |out, path| out.path(path))
       }
+      Self::Copy(n) => Out::of(9).int(*n),
+      Self::Save(n) => Out::of(10).int(*n),
     };
     out.send(to)
   }
@@ -245,6 +256,8 @@ impl Tell {
         let all: io::Result<_> = (0..count).map(|_| got.path()).collect();
         Self::Soon(all?)
       }
+      9 => Self::Copy(got.int()?),
+      10 => Self::Save(got.int()?),
       _ => return Err(io::ErrorKind::InvalidData.into()),
     })
   }
@@ -271,6 +284,9 @@ impl Said {
       Self::Frame(n, slot) => Out::of(2).int(*n).byte(*slot),
       Self::Time { n, at, playing } => Out::of(3).int(*n).real(*at).flag(*playing),
       Self::Failed(n, why) => Out::of(4).int(*n).bytes(why.as_bytes()),
+      Self::Copied(n) => Out::of(5).int(*n),
+      Self::Saved(n, path) => Out::of(6).int(*n).path(path),
+      Self::Lost(n, why) => Out::of(7).int(*n).bytes(why.as_bytes()),
     };
     out.send(to)
   }
@@ -307,6 +323,9 @@ impl Said {
         playing: got.flag()?,
       },
       4 => Self::Failed(n, String::from_utf8_lossy(&got.bytes()?).into_owned()),
+      5 => Self::Copied(n),
+      6 => Self::Saved(n, got.path()?),
+      7 => Self::Lost(n, String::from_utf8_lossy(&got.bytes()?).into_owned()),
       _ => return Err(io::ErrorKind::InvalidData.into()),
     })
   }
@@ -338,6 +357,8 @@ mod tests {
       Tell::Sound(sound),
       Tell::Repeat(true),
       Tell::Soon(vec!["/x".into(), "/y".into()]),
+      Tell::Copy(7),
+      Tell::Save(8),
     ];
     let mut pipe = Vec::new();
     for tell in &all {
@@ -375,6 +396,9 @@ mod tests {
         playing: true,
       },
       Said::Failed(9, "It – no".into()),
+      Said::Copied(1),
+      Said::Saved(2, "/a b/ü 0-01.png".into()),
+      Said::Lost(3, "Full".into()),
     ];
     let mut pipe = Vec::new();
     for said in &all {

@@ -6,10 +6,12 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::{
-  D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-  D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX,
+  D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
+  D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ,
+  D3D11_MAPPED_SUBRESOURCE, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX,
   D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-  D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+  D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
+  ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
@@ -57,31 +59,13 @@ impl Stage {
     Err(Error::empty())
   }
 
+  /// One the window has too.
   pub fn texture(&self, size: (u32, u32)) -> Result<Shared> {
-    let desc = D3D11_TEXTURE2D_DESC {
-      Width: size.0,
-      Height: size.1,
-      MipLevels: 1,
-      ArraySize: 1,
-      Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-      SampleDesc: DXGI_SAMPLE_DESC {
-        Count: 1,
-        Quality: 0,
-      },
-      Usage: D3D11_USAGE_DEFAULT,
-      BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-      CPUAccessFlags: 0,
-      MiscFlags: (D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0 | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0)
-        as u32,
-    };
-    let mut texture = None;
-    // SAFETY: the description and where the texture goes are our own.
-    unsafe {
-      self
-        .device
-        .CreateTexture2D(&raw const desc, None, Some(&raw mut texture))?;
-    }
-    let texture = texture.ok_or_else(Error::empty)?;
+    let shared = D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0 | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0;
+    let texture = self.make(&D3D11_TEXTURE2D_DESC {
+      MiscFlags: shared as u32,
+      ..drawable(size)
+    })?;
     let resource: IDXGIResource1 = texture.cast()?;
     // SAFETY: a handle for whoever may open this process; without a name
     // nobody finds it.
@@ -92,6 +76,54 @@ impl Stage {
       handle: Some(handle),
       size,
     })
+  }
+
+  /// One to draw into that nobody else has.
+  pub fn own(&self, size: (u32, u32)) -> Result<ID3D11Texture2D> {
+    self.make(&drawable(size))
+  }
+
+  fn make(&self, desc: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11Texture2D> {
+    let mut texture = None;
+    // SAFETY: the description and where the texture goes are our own.
+    unsafe {
+      self
+        .device
+        .CreateTexture2D(desc, None, Some(&raw mut texture))?;
+    }
+    texture.ok_or_else(Error::empty)
+  }
+
+  /// The pixels of a texture of that size, four bytes each.
+  pub fn read(&self, texture: &ID3D11Texture2D, size: (u32, u32)) -> Result<Vec<u8>> {
+    let copy = self.make(&D3D11_TEXTURE2D_DESC {
+      Usage: D3D11_USAGE_STAGING,
+      BindFlags: 0,
+      CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+      ..drawable(size)
+    })?;
+    let row = size.0 as usize * 4;
+    let mut all = Vec::with_capacity(row * size.1 as usize);
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: both textures are as large as is said, and what is mapped has as
+    // many rows, each `RowPitch` after the one before. It is read before it is
+    // given back.
+    unsafe {
+      self.context.CopyResource(&copy, texture);
+      self
+        .context
+        .Map(&copy, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped))?;
+      for y in 0..size.1 as usize {
+        let from = mapped
+          .pData
+          .cast::<u8>()
+          .add(y * mapped.RowPitch as usize)
+          .cast_const();
+        all.extend_from_slice(std::slice::from_raw_parts(from, row));
+      }
+      self.context.Unmap(&copy, 0);
+    }
+    Ok(all)
   }
 
   /// Puts pixels into a texture of that size: premultiplied, four bytes each.
@@ -107,6 +139,24 @@ impl Stage {
       }
       Ok(())
     })
+  }
+}
+
+fn drawable(size: (u32, u32)) -> D3D11_TEXTURE2D_DESC {
+  D3D11_TEXTURE2D_DESC {
+    Width: size.0,
+    Height: size.1,
+    MipLevels: 1,
+    ArraySize: 1,
+    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+    SampleDesc: DXGI_SAMPLE_DESC {
+      Count: 1,
+      Quality: 0,
+    },
+    Usage: D3D11_USAGE_DEFAULT,
+    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+    CPUAccessFlags: 0,
+    MiscFlags: 0,
   }
 }
 

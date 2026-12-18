@@ -55,9 +55,14 @@ Winoxide itself, it has the same tabs, as far down, in the same place.
 **Viewer** shows photos and videos. Explorer opens them in it, which can be switched off under
 Explorer in the menu; Windows' default apps stay as they are. It reads what Windows has codecs for, the graphics
 card does the work where it can, and deleting puts a file into the Recycle Bin.
+The wheel goes through the folder, `Ctrl`+wheel zooms, and over the sound it changes the volume. While a
+picture is zoomed in and larger than the window, the wheel moves it instead (`Shift`+wheel sideways). A double
+click fills the screen. A right click opens a menu: copy the picture or the file, save a video's frame beside
+it, open with another program, show in Explorer.
 Keys: `←`/`→` go through the folder (in a video they skip, `Page Up`/`Page Down` always go through), `Space`
-plays and pauses, `↑`/`↓` change the volume, `M` mutes, `L` repeats, wheel or `+`/`-` zoom, `0` sees
-all of it or its own size, `R` rotates (the file stays as it is), `F` or `Enter` fills the
+plays and pauses, `↑`/`↓` change the volume, `M` mutes, `L` repeats, `+`/`-` zoom, `0` sees
+all of it or its own size, `R` rotates (the file stays as it is), `Ctrl+C` copies the picture or the video's frame, `Ctrl+S` saves the
+frame, `Ctrl+Shift+C` copies the path, `O` opens with another program, `E` shows it in Explorer, `F` or `Enter` fills the
 screen, `F5` reads it again, `Delete` deletes, `Esc` leaves.
 
 **Tray:** either click on the icon opens the menu. An app that is open comes

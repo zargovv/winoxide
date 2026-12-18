@@ -7,7 +7,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
   INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
   VIRTUAL_KEY, VK_A, VK_K, VK_L, VK_LCONTROL, VK_LWIN, VK_N, VK_P, VK_V,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
   EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
   LWA_ALPHA, PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
 use super::hwnd;
+use crate::apps::goes_by_id;
 use crate::sys::Panel;
 
 /// A click on the bar leaves the focus where it is. On its own thread.
@@ -95,21 +96,29 @@ pub fn close(id: isize) -> Result<(), String> {
   asked.map_err(|_| "It runs as administrator, so only it can close itself.".into())
 }
 
-/// Starts an app: one from the Store by its id, others by their program.
+/// Whether Windows' list of apps has one by this id. The thread must be
+/// prepared for the shell.
+fn is_listed(app: &str) -> bool {
+  let place = HSTRING::from(format!(r"shell:AppsFolder\{app}"));
+  // SAFETY: the text lives through the call.
+  unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&place, None) }.is_ok()
+}
+
+/// Starts an app: by its id where Windows' list has it, which knows how it is
+/// meant to be started, others by their program.
 ///
 /// # Errors
 /// In words for the user.
 pub fn launch(app: &str, program: &str) -> Result<(), String> {
-  // Others are found by their id too, if their program isn't known.
-  let from_store = app.contains('!') || program.is_empty();
-  let what = if from_store {
+  icons::prepare();
+  let by_id = program.is_empty() || app.contains('!') || goes_by_id(app, program) && is_listed(app);
+  let what = if by_id {
     HSTRING::from(format!(r"shell:AppsFolder\{app}"))
   } else {
     HSTRING::from(program)
   };
   let folder = program.rsplit_once('\\').map_or("", |(folder, _)| folder);
-  let folder = HSTRING::from(if from_store { "" } else { folder });
-  icons::prepare();
+  let folder = HSTRING::from(if by_id { "" } else { folder });
   // SAFETY: the texts live through the call.
   let done = unsafe {
     ShellExecuteW(

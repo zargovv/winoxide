@@ -129,6 +129,12 @@ leads somewhere by itself.
 - Photos are never drawn larger than they are until zoomed; videos take the room there is.
 - Going on, the next comes from the side it lies on and the one before fades: no black between them.
 - Zoom holds what is under the pointer. While it moves it is a spring; in the hand it follows at once.
+- It grows into full screen out of its window and goes back into it, and can be turned around on the way.
+- The wheel goes on, `Ctrl` with it zooms, and over the sound it makes it louder. The same for photos and videos.
+  What is larger than its room is moved by it first; at its edge it stops there, and doesn't go to the next file.
+- In full screen, what a key changes is said on the picture for a moment, above, where no controls are: the sound
+  with its level, the time with how far was skipped (skips add up), how close it is, and notices.
+- A click on the picture does nothing; two fill the screen.
 - In full screen all else is black, the controls float and leave with the pointer once it rests.
 - What can't be shown is said in words, with what can be done: again, with another app, in Explorer.
 

@@ -42,13 +42,28 @@ pub fn largest(full: (u32, u32)) -> (u32, u32) {
   )
 }
 
-pub struct Reader(IWICImagingFactory);
+pub struct Reader {
+  factory: IWICImagingFactory,
+  /// How large a photo of that size is read at most.
+  most: fn((u32, u32)) -> (u32, u32),
+}
 
 impl Reader {
+  /// Reads photos to be shown.
   pub fn new() -> Result<Self> {
+    Self::with(largest)
+  }
+
+  /// Reads them to be kept, however large they are.
+  pub fn in_full() -> Result<Self> {
+    Self::with(|full| full)
+  }
+
+  fn with(most: fn((u32, u32)) -> (u32, u32)) -> Result<Self> {
     // SAFETY: COM is started on this thread.
-    let made = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
-    Ok(Self(made))
+    let factory =
+      unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+    Ok(Self { factory, most })
   }
 
   /// Reads a photo to fit into `room`, or, without one, as large as it is.
@@ -58,7 +73,7 @@ impl Reader {
     // large as is said.
     unsafe {
       let name = HSTRING::from(path.as_os_str());
-      let decoder = self.0.CreateDecoderFromFilename(
+      let decoder = self.factory.CreateDecoderFromFilename(
         &name,
         None,
         GENERIC_READ,
@@ -76,7 +91,7 @@ impl Reader {
       let (mut wide, mut tall) = (0, 0);
       frame.GetSize(&raw mut wide, &raw mut tall)?;
       let full = turn.size((wide, tall));
-      let most = largest(full);
+      let most = (self.most)(full);
       let size = room.map_or(most, |room| {
         fitted(full, (room.0.min(most.0), room.1.min(most.1)))
       });
@@ -114,7 +129,7 @@ impl Reader {
       if (wide, tall) == to {
         return Ok(source);
       }
-      let scaler = self.0.CreateBitmapScaler()?;
+      let scaler = self.factory.CreateBitmapScaler()?;
       scaler.Initialize(&source, to.0, to.1, WICBitmapInterpolationModeFant)?;
       scaler.cast()
     }
@@ -130,14 +145,14 @@ impl Reader {
     let with = || -> Result<IWICBitmapSource> {
       // SAFETY: as in `read`.
       unsafe {
-        let mut own = [Some(self.0.CreateColorContext()?)];
+        let mut own = [Some(self.factory.CreateColorContext()?)];
         let mut count = 0;
         frame.GetColorContexts(&mut own, &raw mut count)?;
         let own = own[0].as_ref().filter(|c| count > 0 && is_rgb(c));
         let own = own.ok_or_else(Error::empty)?;
-        let screen = self.0.CreateColorContext()?;
+        let screen = self.factory.CreateColorContext()?;
         screen.InitializeFromExifColorSpace(SRGB)?;
-        let transform = self.0.CreateColorTransformer()?;
+        let transform = self.factory.CreateColorTransformer()?;
         transform.Initialize(&source, own, &screen, &GUID_WICPixelFormat32bppBGRA)?;
         transform.cast()
       }

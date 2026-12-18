@@ -1,12 +1,12 @@
 //! The picture, and what is said where there is none.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
   AnyElement, Bounds, Context, Corners, CursorStyle, InteractiveElement as _, IntoElement,
-  MouseButton, MouseDownEvent, ParentElement as _, ScrollEvent, StatefulInteractiveElement as _,
-  Styled as _, VideoFrame, Window, canvas, div, point, prelude::FluentBuilder as _, px, size,
+  MouseButton, MouseDownEvent, ParentElement as _, ScrollDelta, ScrollEvent, Styled as _,
+  VideoFrame, Window, canvas, div, point, prelude::FluentBuilder as _, px, size,
 };
 use lithe::{Key, SpringCfg, layer};
 use look::{Face, Tone, button};
@@ -14,6 +14,7 @@ use viewer_core::Kind;
 
 use crate::app::{State, Viewer};
 use crate::bar::{BAR, HEAD};
+use crate::readout::What;
 use crate::zoom::{Pair, Rect, filling, fit, place};
 
 /// How far a file comes from its side.
@@ -26,36 +27,45 @@ const QUICK: Duration = Duration::from_millis(500);
 const RADIUS: f32 = 6.0;
 /// What a notch of the wheel does.
 const NOTCH: f32 = 1.2;
+/// How far a line of the wheel moves a picture that is looked at closely.
+const LINE: f32 = 40.0;
 
 impl Viewer {
   /// The room for the picture, from the window's left top corner.
-  fn room_in(window: &Window) -> Rect {
-    let view = window.viewport_size();
-    let (wide, tall) = (f32::from(view.width), f32::from(view.height));
-    if window.is_fullscreen() {
-      return Rect {
-        at: (0.0, 0.0),
-        size: (wide, tall),
-      };
-    }
+  fn room_in(&self) -> Rect {
+    let frame = self.flight.frame;
+    let (wide, tall) = (f32::from(frame.size.width), f32::from(frame.size.height));
+    // In full screen there is nothing around it.
+    let around = 1.0 - self.flight.share;
+    let (margin, head, bar) = (MARGIN * around, HEAD * around, BAR * around);
     Rect {
-      at: (MARGIN, HEAD),
-      size: ((wide - 2.0 * MARGIN).max(1.0), (tall - HEAD - BAR).max(1.0)),
+      at: (
+        f32::from(frame.origin.x) + margin,
+        f32::from(frame.origin.y) + head,
+      ),
+      size: ((wide - 2.0 * margin).max(1.0), (tall - head - bar).max(1.0)),
     }
   }
 
   pub fn stage(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
     let scale = window.scale_factor();
-    let room = Self::room_in(window);
+    let room = self.room_in();
+    // Elements are on whole pixels; the picture is drawn at what is left.
+    let whole = |v: f32| (v * scale).round() / scale;
+    let corner = (whole(room.at.0), whole(room.at.1));
+    let aside = (
+      (room.at.0 - corner.0) * scale,
+      (room.at.1 - corner.1) * scale,
+    );
     let pixels = (room.size.0 * scale, room.size.1 * scale);
     self.note_room(pixels, cx);
-    let full = window.is_fullscreen();
+    let full = self.screen.is_on();
     let awake = self.is_awake(full);
     let middle = point(
       px(room.at.0 + room.size.0 / 2.0),
       px(room.at.1 + room.size.1 / 2.0),
     );
-    let sheets = self.drawn(scale, full);
+    let sheets = self.drawn(scale, aside);
     let words = self.words(cx);
     let held = self.grabbed.is_some();
     let close = !self.zoom.is_fit();
@@ -63,9 +73,8 @@ impl Viewer {
       cx,
       held,
       move |this, e, cx| {
-        let Some(from) = this.grabbed.replace(e.position) else {
-          return;
-        };
+        let Some(from) = this.grabbed else { return };
+        this.grabbed = Some(e.position);
         let by = e.position - from;
         this.drag_by((f32::from(by.x) * scale, f32::from(by.y) * scale), cx);
       },
@@ -77,8 +86,8 @@ impl Viewer {
     div()
       .id("stage")
       .absolute()
-      .left(px(room.at.0))
-      .top(px(room.at.1))
+      .left(px(corner.0))
+      .top(px(corner.1))
       .w(px(room.size.0))
       .h(px(room.size.1))
       .overflow_hidden()
@@ -91,32 +100,38 @@ impl Viewer {
       })
       .on_mouse_down(
         MouseButton::Left,
-        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
           if e.click_count == 2 {
             this.grabbed = None;
-            this.toggle_full(window, cx);
+            this.toggle_full(cx);
           } else if !this.zoom.is_fit() {
             this.grabbed = Some(e.position);
             cx.notify();
           }
         }),
       )
-      .on_click(cx.listener(|this, e: &gpui::ClickEvent, _, cx| {
-        // The second click of two gives back what the first one did.
-        if this.is_video() && e.click_count() <= 2 {
-          this.toggle_play(cx);
-        }
-      }))
+      .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(|this, e: &MouseDownEvent, _, cx| this.ask(e.position, cx)),
+      )
       .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
-        let lines = f32::from(e.delta.pixel_delta(px(40.)).y) / 40.0;
-        // A notch is some lines, and as many as the user set.
-        let turn = (lines / 3.0).clamp(-2.0, 2.0);
-        if this.is_video() {
-          this.set_volume(this.sound.volume + turn * 0.05, cx);
-        } else {
+        if e.modifiers.control {
           let from = e.position - middle;
           let about = (f32::from(from.x) * scale, f32::from(from.y) * scale);
-          this.zoom_by(NOTCH.powf(turn), about, cx);
+          this.zoom_by(NOTCH.powf(turn_of(e)), about, cx);
+          this.read_out(What::Zoom, cx);
+          return;
+        }
+        let by = lines_of(e);
+        let far = LINE * scale;
+        if this.wheel_by((by.x * far, by.y * far), cx) {
+          return;
+        }
+        let lines = if by.x.abs() > by.y.abs() { by.x } else { by.y };
+        let smooth = matches!(e.delta, ScrollDelta::Pixels(_));
+        let on = this.wheel.turn(lines, smooth, Instant::now());
+        if on != 0 {
+          this.go(on, cx);
         }
       }))
       .child(drag)
@@ -126,7 +141,7 @@ impl Viewer {
   }
 
   /// The file that is shown, and the one that goes while it comes.
-  fn drawn(&mut self, scale: f32, full: bool) -> Vec<AnyElement> {
+  fn drawn(&mut self, scale: f32, aside: Pair) -> Vec<AnyElement> {
     let there = self.shown().is_some_and(|s| s.frame.is_some());
     // The last one stays until there is another to show, or nothing to wait for.
     let waiting = matches!(self.state, State::Opening(_)) && !there;
@@ -157,12 +172,12 @@ impl Viewer {
         continue;
       }
       let full_size = (facts.size.0 as f32, facts.size.1 as f32);
-      let rect = if facts.kind == Kind::Video {
+      let rect = if current {
+        self.looked_at(n, full_size)
+      } else if facts.kind == Kind::Video {
         // As large as there is room, also if it is small.
         let scale = filling(full_size, self.room);
         place(scale, (0.0, 0.0), full_size, self.room).snapped()
-      } else if current {
-        self.looked_at(n, full_size)
       } else {
         place(fit(full_size, self.room), (0.0, 0.0), full_size, self.room).snapped()
       };
@@ -170,10 +185,14 @@ impl Viewer {
         .whole
         .clone()
         .filter(|_| !self.zoom.is_fit() && current);
-      let radius = if full || (current && !self.zoom.is_fit()) {
+      let radius = if current && !self.zoom.is_fit() {
         0.0
       } else {
-        RADIUS
+        RADIUS * (1.0 - self.flight.share)
+      };
+      let rect = Rect {
+        at: (rect.at.0 + aside.0, rect.at.1 + aside.1),
+        ..rect
       };
       let picture = picture(large.unwrap_or(frame), rect, scale, radius);
       // It comes from its side, and the one before goes to the other.
@@ -224,7 +243,11 @@ impl Viewer {
     let rests = [key, across, down]
       .into_iter()
       .all(|k| self.m.is_settled(k));
-    if rests { rect.snapped() } else { rect }
+    if rests && !self.flight.flying {
+      rect.snapped()
+    } else {
+      rect
+    }
   }
 
   /// What is said instead of a picture.
@@ -304,10 +327,21 @@ impl Viewer {
   /// How close the picture is looked at: 1 when each of its pixels is one of
   /// the screen's.
   pub fn scale(&self) -> Option<f32> {
-    let sheet = self.shown().filter(|s| s.facts.kind != Kind::Video)?;
+    let sheet = self.shown()?;
     sheet.frame.as_ref()?;
     Some(self.zoom.scale(self.full()?, self.room))
   }
+}
+
+/// How far the wheel was turned, in lines.
+fn lines_of(e: &ScrollEvent) -> gpui::Point<f32> {
+  let far = e.delta.pixel_delta(px(LINE));
+  far.map(|v| f32::from(v) / LINE)
+}
+
+/// The same in notches, as far as a notch is the usual three lines.
+pub fn turn_of(e: &ScrollEvent) -> f32 {
+  (lines_of(e).y / 3.0).clamp(-2.0, 2.0)
 }
 
 /// A frame exactly there, in the screen's pixels: an element's place would be

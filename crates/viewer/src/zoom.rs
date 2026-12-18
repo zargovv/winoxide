@@ -12,6 +12,8 @@ pub type Pair = (f32, f32);
 pub struct Zoom {
   /// Screen pixels for one of the picture's. None while it just fits.
   scale: Option<f32>,
+  /// All of it takes the room there is, also if it is smaller: a video.
+  fills: bool,
   /// How far the picture's middle is from the room's.
   off: Pair,
 }
@@ -35,13 +37,29 @@ pub fn filling(full: Pair, room: Pair) -> f32 {
 }
 
 impl Zoom {
+  /// All of it is seen: a photo, or a video.
+  pub fn whole(video: bool) -> Self {
+    Self {
+      fills: video,
+      ..Self::default()
+    }
+  }
+
+  fn least(&self, full: Pair, room: Pair) -> f32 {
+    if self.fills {
+      filling(full, room)
+    } else {
+      fit(full, room)
+    }
+  }
+
   pub fn is_fit(&self) -> bool {
     self.scale.is_none()
   }
 
   /// `full` and `room` are in the screen's pixels, as all here.
   pub fn scale(&self, full: Pair, room: Pair) -> f32 {
-    self.scale.unwrap_or_else(|| fit(full, room))
+    self.scale.unwrap_or_else(|| self.least(full, room))
   }
 
   pub fn off(&self) -> Pair {
@@ -55,13 +73,13 @@ impl Zoom {
   }
 
   pub fn to(self, scale: f32, about: Pair, full: Pair, room: Pair) -> Self {
-    let least = fit(full, room);
+    let least = self.least(full, room);
     // Back at the whole picture, it stays whole when the window changes.
     if scale <= least * 1.001 {
-      return Self::default();
+      return Self::whole(self.fills);
     }
     let before = self.scale(full, room).max(f32::EPSILON);
-    let scale = scale.min(CLOSEST);
+    let scale = scale.min(CLOSEST.max(least));
     let by = scale / before;
     let off = (
       about.0 - (about.0 - self.off.0) * by,
@@ -70,13 +88,39 @@ impl Zoom {
     Self {
       scale: Some(scale),
       off,
+      ..self
     }
     .within(full, room)
+  }
+
+  /// Between all of it, and each of its pixels on one of the screen's, or
+  /// twice as close where that is no closer.
+  pub fn toggled(self, full: Pair, room: Pair) -> Self {
+    if !self.is_fit() {
+      return Self::whole(self.fills);
+    }
+    let least = self.least(full, room);
+    let close = if least < 0.95 { 1.0 } else { least * 2.0 };
+    self.to(close, (0.0, 0.0), full, room)
   }
 
   pub fn moved(self, by: Pair, full: Pair, room: Pair) -> Self {
     let off = (self.off.0 + by.0, self.off.1 + by.1);
     Self { off, ..self }.within(full, room)
+  }
+
+  /// Where the wheel takes it, if there is more of it than is seen. Where that
+  /// is only so across, an ordinary wheel goes across too.
+  pub fn wheeled(self, by: Pair, full: Pair, room: Pair) -> Option<Self> {
+    let scale = self.scale(full, room);
+    let hides = |full: f32, room: f32| full * scale > room + 1.0;
+    let by = match (hides(full.0, room.0), hides(full.1, room.1)) {
+      _ if self.is_fit() => return None,
+      (false, false) => return None,
+      (true, false) if by.0.abs() < by.1.abs() => (by.1, 0.0),
+      _ => by,
+    };
+    Some(self.moved(by, full, room))
   }
 
   /// No farther than to its edges, and in the middle where all of it is seen.
@@ -148,12 +192,40 @@ mod tests {
   }
 
   #[test]
+  fn the_wheel_moves_what_is_larger_than_the_room() {
+    let close = Zoom::default().by(2.0, (0.0, 0.0), FULL, ROOM);
+    let down = close.wheeled((0.0, -50.0), FULL, ROOM);
+    assert_eq!(down.map(|z| z.off()), Some((0.0, -50.0)));
+    assert!(Zoom::default().wheeled((0.0, -50.0), FULL, ROOM).is_none());
+    // Wide, and still less high than the room.
+    let wide = (8000.0, 400.0);
+    let close = Zoom::default().by(2.0, (0.0, 0.0), wide, ROOM);
+    let across = close.wheeled((0.0, -50.0), wide, ROOM);
+    assert_eq!(across.map(|z| z.off()), Some((-50.0, 0.0)));
+    // A small one that is looked at closely is still seen whole.
+    let small = (100.0, 50.0);
+    let close = Zoom::default().by(2.0, (0.0, 0.0), small, ROOM);
+    assert!(!close.is_fit() && close.wheeled((0.0, 9.0), small, ROOM).is_none());
+  }
+
+  #[test]
   fn it_goes_back_to_whole_and_not_past_its_edges() {
     let close = Zoom::default().by(2.0, (0.0, 0.0), FULL, ROOM);
     assert!(!close.is_fit());
     let far = close.moved((9999.0, -9999.0), FULL, ROOM);
     assert_eq!(far.off(), (400.0, -200.0));
     assert_eq!(far.by(0.1, (0.0, 0.0), FULL, ROOM), Zoom::default());
+    let small = (100.0, 50.0);
+    let video = Zoom::whole(true);
+    assert!(
+      (video.scale(small, ROOM) - 8.0).abs() < 1e-6,
+      "as large as can be"
+    );
+    let twice = video.toggled(small, ROOM);
+    assert!((twice.scale(small, ROOM) - 16.0).abs() < 1e-6);
+    assert_eq!(twice.toggled(small, ROOM), video);
+    let own = Zoom::default().toggled(FULL, ROOM);
+    assert!((own.scale(FULL, ROOM) - 1.0).abs() < 1e-6);
     let most = close.by(1e6, (0.0, 0.0), FULL, ROOM);
     assert!((most.scale(FULL, ROOM) - CLOSEST).abs() < 1e-6);
   }

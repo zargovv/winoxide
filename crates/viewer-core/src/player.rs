@@ -2,8 +2,9 @@
 //! Nothing here waits; a process that doesn't answer is given up.
 
 use std::io::{self, BufReader};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -26,12 +27,25 @@ pub enum News {
     playing: bool,
   },
   Failed(u32, String),
+  /// The picture is on the clipboard.
+  Copied,
+  /// It is in this file.
+  Saved(PathBuf),
+  /// It is neither, and why.
+  Lost(String),
 }
 
 /// The slot of a photo that is as large as the file has it.
 pub(crate) const WHOLE: u8 = 9;
 
-type Process = Arc<Mutex<Option<Child>>>;
+#[derive(Default)]
+struct Helper {
+  child: Mutex<Option<Child>>,
+  /// How many pictures it still copies or saves.
+  keeping: AtomicUsize,
+}
+
+type Process = Arc<Helper>;
 
 /// The way to the process. There is none until something is to be shown.
 pub struct Player {
@@ -58,6 +72,9 @@ impl Player {
 
   /// Returns at once.
   pub fn tell(&self, tell: Tell) {
+    if matches!(tell, Tell::Copy(_) | Tell::Save(_)) {
+      self.process.keeping.fetch_add(1, Ordering::SeqCst);
+    }
     // Nobody is there only if there was no thread, which was said.
     let _ = self.tell.send(tell);
   }
@@ -70,12 +87,21 @@ impl Player {
 
 impl Drop for Player {
   fn drop(&mut self) {
-    self.give_up();
+    leave(&self.process);
+  }
+}
+
+/// The window is closed. A picture that is still copied or saved is waited for
+/// by the process itself, which ends then: it hears that nobody is there.
+fn leave(process: &Process) {
+  if process.keeping.load(Ordering::SeqCst) == 0 {
+    end(process);
   }
 }
 
 fn end(process: &Process) {
   let child = process
+    .child
     .lock()
     .unwrap_or_else(PoisonError::into_inner)
     .take();
@@ -121,7 +147,7 @@ fn pass_on(told: &mpsc::Receiver<Tell>, news: &Sender<News>, process: &Process) 
       }
     }
   }
-  end(process);
+  leave(process);
 }
 
 fn start(
@@ -141,24 +167,32 @@ fn start(
     return Err(io::ErrorKind::BrokenPipe.into());
   };
   let from = sys::Source::of(&child)?;
-  let (news, shown) = (news.clone(), shown.clone());
+  let (news, shown, helper) = (news.clone(), shown.clone(), process.clone());
   std::thread::Builder::new()
     .name("viewer-hear".into())
     .spawn(move || {
-      hear(output, &from, &news);
+      hear(output, &from, &news, &helper.keeping);
+      if helper.keeping.swap(0, Ordering::SeqCst) > 0 {
+        let _ = news.try_send(News::Lost("What reads this file stopped working".into()));
+      }
       // Given up, or crashed. Whoever waits for that file hears of it.
       let n = shown.load(Ordering::SeqCst);
       let why = "What reads this file stopped working".into();
       let _ = news.try_send(News::Failed(n, why));
     })?;
-  *process.lock().unwrap_or_else(PoisonError::into_inner) = Some(child);
+  *process.child.lock().unwrap_or_else(PoisonError::into_inner) = Some(child);
   Ok(input)
 }
 
-fn hear(output: ChildStdout, from: &sys::Source, news: &Sender<News>) {
+fn hear(output: ChildStdout, from: &sys::Source, news: &Sender<News>, keeping: &AtomicUsize) {
   let mut output = BufReader::new(output);
   let mut slots: Vec<(u8, Texture)> = Vec::new();
   while let Ok(said) = Said::receive(&mut output) {
+    let kept = matches!(said, Said::Copied(_) | Said::Saved(..) | Said::Lost(..));
+    // Nobody else takes from it.
+    if kept && keeping.load(Ordering::SeqCst) > 0 {
+      keeping.fetch_sub(1, Ordering::SeqCst);
+    }
     let news_of = match said {
       Said::Is(n, facts) => News::Is(n, facts),
       Said::Texture {
@@ -185,6 +219,9 @@ fn hear(output: ChildStdout, from: &sys::Source, news: &Sender<News>) {
       }
       Said::Time { n, at, playing } => News::Time { n, at, playing },
       Said::Failed(n, why) => News::Failed(n, why),
+      Said::Copied(_) => News::Copied,
+      Said::Saved(_, path) => News::Saved(path),
+      Said::Lost(_, why) => News::Lost(why),
     };
     if news.try_send(news_of).is_err() {
       return;

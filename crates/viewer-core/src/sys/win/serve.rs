@@ -12,6 +12,7 @@ use windows::Win32::System::Power::{
 use windows::core::Error;
 
 use super::film::{Film, Films, NO_CODEC, Went};
+use super::keep::{self, Goal, Shot};
 use super::moving::Moving;
 use super::photo::{Photo, Reader, largest};
 use super::stage::{Shared, Stage};
@@ -29,7 +30,6 @@ const PACE: Duration = Duration::from_millis(8);
 enum Now {
   Nothing,
   Photo {
-    path: PathBuf,
     full: (u32, u32),
     quarters: u8,
     /// Kept for as long as the window may look at them.
@@ -53,6 +53,7 @@ struct Ahead {
 
 struct Show<'a> {
   n: u32,
+  path: PathBuf,
   now: Now,
   room: (u32, u32),
   stage: Stage,
@@ -84,6 +85,7 @@ pub fn show(words: &Sender<Word>, heard: &Receiver<Word>, mut voice: Voice) {
   };
   let mut show = Show {
     n: 0,
+    path: PathBuf::new(),
     now: Now::Nothing,
     room: (1, 1),
     stage,
@@ -101,6 +103,9 @@ pub fn show(words: &Sender<Word>, heard: &Receiver<Word>, mut voice: Voice) {
       match word {
         Word::Told(tell) => show.told(tell),
         Word::Happened(n, event) => show.happened(n, event),
+        Word::Kept(said) => show.voice.say(&said),
+        // What plays ends with it.
+        Word::Over => return,
       }
     }
     show.due();
@@ -158,7 +163,7 @@ impl Show<'_> {
         room,
         sound,
         repeat,
-      } => self.open(n, path, room, sound, repeat),
+      } => self.open(n, &path, room, sound, repeat),
       Tell::Room(wide, high) => self.set_room((wide, high)),
       Tell::Whole => {
         let shown = self.again(None);
@@ -180,7 +185,36 @@ impl Show<'_> {
         self.soon = all;
         self.soon.truncate(AHEAD);
       }
+      Tell::Copy(n) => self.keep(n, Goal::Clipboard),
+      Tell::Save(n) => self.keep(n, Goal::File),
     }
+  }
+
+  /// Copies or saves the picture that is shown. Only what has to be done here
+  /// is: the rest takes a while.
+  fn keep(&mut self, n: u32, goal: Goal) {
+    let shot = match &self.now {
+      _ if n != self.n => Err("Another file is shown already".into()),
+      Now::Nothing => Err("There is no picture".into()),
+      Now::Photo { quarters, .. } => Ok(Shot::Photo(*quarters)),
+      Now::Moving { slots, at, .. } => {
+        let slot = &slots[*at];
+        let mut read = Err(Error::empty());
+        let held = slot.draw(|texture| {
+          read = self.stage.read(texture, slot.size);
+          Ok(())
+        });
+        let pixels = held.and(read);
+        let moving = pixels.map(|bgra| Shot::Pixels(bgra, slot.size, None));
+        moving.map_err(|e| explain(&e))
+      }
+      Now::Film(film) => {
+        let grabbed = film.grab(&self.stage);
+        let shot = grabbed.map(|(bgra, size, at)| Shot::Pixels(bgra, size, Some(at)));
+        shot.map_err(|e| explain(&e))
+      }
+    };
+    keep::start(n, shot, goal, self.path.clone(), self.words);
   }
 
   fn film(&mut self, with: impl FnOnce(&mut Film)) {
@@ -195,14 +229,15 @@ impl Show<'_> {
     }
   }
 
-  fn open(&mut self, n: u32, path: PathBuf, room: (u32, u32), sound: Sound, repeat: bool) {
+  fn open(&mut self, n: u32, path: &Path, room: (u32, u32), sound: Sound, repeat: bool) {
     self.n = n;
+    self.path = path.into();
     self.room = room;
     self.soon.clear();
     // The last one ends first, with its sound.
     self.now = Now::Nothing;
-    let shown = if is_video(&path) {
-      self.open_film(&path, sound, repeat)
+    let shown = if is_video(path) {
+      self.open_film(path, sound, repeat)
     } else {
       self.open_photo(path)
     };
@@ -220,8 +255,8 @@ impl Show<'_> {
     Ok(())
   }
 
-  fn open_photo(&mut self, path: PathBuf) -> windows::core::Result<()> {
-    if let Some((moving, first)) = Moving::open(&path) {
+  fn open_photo(&mut self, path: &Path) -> windows::core::Result<()> {
+    if let Some((moving, first)) = Moving::open(path) {
       let size = moving.size;
       self.say_photo(Kind::Moving, size);
       let mut slots = [self.stage.texture(size)?, self.stage.texture(size)?];
@@ -238,15 +273,14 @@ impl Show<'_> {
       return Ok(());
     }
     let ready = self.ahead.iter().position(|a| {
-      a.path == path && a.room == self.room && a.changed.is_some() && a.changed == changed(&path)
+      a.path == path && a.room == self.room && a.changed.is_some() && a.changed == changed(path)
     });
     let photo = match ready {
       Some(i) => self.ahead.swap_remove(i).photo,
-      None => self.reader.read(&path, Some(self.room), 0)?,
+      None => self.reader.read(path, Some(self.room), 0)?,
     };
     self.say_photo(Kind::Photo, photo.full);
     self.now = Now::Photo {
-      path,
       full: photo.full,
       quarters: 0,
       kept: Vec::new(),
@@ -291,16 +325,10 @@ impl Show<'_> {
 
   /// Reads the photo again, for a room or as large as it is.
   fn again(&mut self, room: Option<(u32, u32)>) -> windows::core::Result<()> {
-    let Now::Photo {
-      path,
-      full,
-      quarters,
-      ..
-    } = &mut self.now
-    else {
+    let Now::Photo { full, quarters, .. } = &mut self.now else {
       return Ok(());
     };
-    let photo = self.reader.read(path, room, *quarters)?;
+    let photo = self.reader.read(&self.path, room, *quarters)?;
     let turned = std::mem::replace(full, photo.full) != photo.full;
     if turned {
       self.say_photo(Kind::Photo, photo.full);
@@ -414,7 +442,7 @@ fn changed(path: &Path) -> Option<SystemTime> {
   std::fs::metadata(path).ok()?.modified().ok()
 }
 
-fn explain(e: &Error) -> String {
+pub fn explain(e: &Error) -> String {
   /// "No imaging component", for a file no codec knows, or of which one is
   /// missing.
   const NO_CODEC: [i32; 2] = [0x8898_2F50_u32.cast_signed(), 0x8898_2F07_u32.cast_signed()];

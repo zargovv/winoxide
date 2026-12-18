@@ -4,6 +4,9 @@
 //! What it draws stays on the graphics card; the window is told where.
 
 pub mod helper;
+// Only Windows keeps pictures.
+#[cfg(any(target_os = "windows", test))]
+mod kept;
 pub mod player;
 mod sys;
 // Only Windows reads photos.

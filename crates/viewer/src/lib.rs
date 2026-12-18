@@ -4,7 +4,10 @@
 mod app;
 mod bar;
 mod folder;
+mod menu;
+mod readout;
 mod stage;
+mod wheel;
 mod zoom;
 
 use gpui::{AnyWindowHandle, AppContext as _};
@@ -26,7 +29,11 @@ const GLYPHS: lithe::assets::Files = glyphs!(
   "window-again" in "viewer",
   "repeat" in "viewer",
   "rotate" in "viewer",
+  "copy" in "icons",
+  "file" in "icons",
   "folder" in "icons",
+  "link" in "icons",
+  "pictures" in "icons",
   "open" in "icons",
   "restart" in "icons",
   "trash" in "icons",

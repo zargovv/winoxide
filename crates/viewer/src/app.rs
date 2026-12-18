@@ -8,17 +8,21 @@ use std::time::{Duration, Instant};
 use files_core::helper::Helpers;
 use files_core::job::{Job, Word};
 use gpui::{
-  Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-  Render, SharedString, Styled as _, Subscription, Task, VideoFrame, Window, div, px,
+  Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+  ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, VideoFrame, Window,
+  div, px,
 };
 use lithe::slider::Sliders;
-use lithe::{Host, Motion, Pointer};
-use look::{FONT, Theme};
+use lithe::{Flight, FullScreen, Host, Motion, Pointer};
+use look::{FONT, Menus, Pressed, Theme};
 use plugin::{At, Home};
 use settings::Settings;
 use viewer_core::{Facts, Kind, News, Player, Sound, Tell};
 
 use crate::folder::Folder;
+use crate::menu::Do;
+use crate::readout::{Readout, What};
+use crate::wheel::Wheel;
 use crate::zoom::{Pair, STEP, Zoom};
 
 static SETTINGS: Settings = Settings::new("viewer.txt");
@@ -35,7 +39,7 @@ const SETTLES: Duration = Duration::from_millis(160);
 const NOTICE: Duration = Duration::from_secs(5);
 /// What an arrow key does to the time, and to the sound.
 const SKIP: f64 = 5.0;
-const LOUDER: f32 = 0.05;
+pub const LOUDER: f32 = 0.05;
 
 /// A file as far as it is there.
 pub struct Sheet {
@@ -75,7 +79,9 @@ pub struct Viewer {
   focus: FocusHandle,
   pub sliders: Sliders,
   home: Arc<dyn Home>,
-  player: Player,
+  pub player: Player,
+  pub menus: Menus<Do>,
+  pub readout: Readout,
   helpers: Helpers,
 
   pub path: Option<PathBuf>,
@@ -102,6 +108,10 @@ pub struct Viewer {
   pub room: Pair,
   told_room: (u32, u32),
 
+  pub wheel: Wheel,
+  pub screen: FullScreen,
+  /// Where the window is on its way to full screen, in this frame.
+  pub flight: Flight,
   pub moved: Instant,
   pub notice: Option<(SharedString, Instant)>,
   /// Goes once the next file is shown: then nothing reads it any more.
@@ -162,6 +172,8 @@ impl Viewer {
       sliders: Sliders::default(),
       home,
       player,
+      menus: Menus::default(),
+      readout: Readout::default(),
       helpers: Helpers::default(),
       path: None,
       folder: Folder::default(),
@@ -183,6 +195,13 @@ impl Viewer {
       whole_asked: false,
       room: (1.0, 1.0),
       told_room: (0, 0),
+      wheel: Wheel::default(),
+      screen: FullScreen::new(lithe::platform::mica()),
+      flight: Flight {
+        share: 0.0,
+        frame: Bounds::default(),
+        flying: false,
+      },
       moved: Instant::now(),
       notice: None,
       doomed: None,
@@ -251,10 +270,12 @@ impl Viewer {
     self.state = State::Opening(Instant::now());
     self.clock = Clock::default();
     self.dragged = None;
-    self.zoom = Zoom::default();
+    self.zoom = Zoom::whole(viewer_core::is_video(&path));
     self.quarters = 0;
     self.whole_asked = false;
     self.grabbed = None;
+    // It is about the file before.
+    self.menus.shut();
     self.player.tell(Tell::Show {
       n: self.n,
       path: path.clone(),
@@ -324,6 +345,9 @@ impl Viewer {
           });
         }
         self.clock.playing = facts.kind == Kind::Video;
+        if self.zoom.is_fit() {
+          self.zoom = Zoom::whole(self.clock.playing);
+        }
         self.recycle_doomed(cx);
       }
       News::Frame(n, frame, whole) if n == self.n => {
@@ -361,6 +385,16 @@ impl Viewer {
           self.fail(why.into(), cx);
         }
       }
+      News::Copied => {
+        let what = if self.is_video() { "Frame" } else { "Picture" };
+        self.tell(format!("{what} copied").into(), cx);
+      }
+      News::Saved(path) => {
+        let place = path.parent().filter(|p| *p != self.folder.path);
+        let place = place.map_or(String::new(), |p| format!(" in {}", p.display()));
+        self.tell(format!("Saved as {}{place}", file_name(&path)).into(), cx);
+      }
+      News::Lost(why) => self.tell(why.into(), cx),
       _ => {}
     }
   }
@@ -460,7 +494,7 @@ impl Viewer {
   }
 
   fn can_zoom(&self) -> bool {
-    self.state == State::Shown && self.full().is_some() && !self.is_video()
+    self.state == State::Shown && self.full().is_some()
   }
 
   /// Closer or farther; `about` is measured from the room's middle.
@@ -474,11 +508,7 @@ impl Viewer {
   /// Between the whole picture and each of its pixels on one of the screen's.
   pub fn zoom_toggle(&mut self, cx: &mut Context<Self>) {
     if let Some(full) = self.full().filter(|_| self.can_zoom()) {
-      self.zoom = if self.zoom.is_fit() {
-        self.zoom.to(1.0, (0.0, 0.0), full, self.room)
-      } else {
-        Zoom::default()
-      };
+      self.zoom = self.zoom.toggled(full, self.room);
       self.look_closely(cx);
     }
   }
@@ -490,8 +520,26 @@ impl Viewer {
     }
   }
 
-  /// Has the photo read as large as it is, the first time that shows.
+  /// Moves a picture that is larger than the room. False if there is nothing
+  /// more to see of it.
+  pub fn wheel_by(&mut self, by: Pair, cx: &mut Context<Self>) -> bool {
+    let full = self.full().filter(|_| self.can_zoom());
+    let moved = full.and_then(|full| self.zoom.wheeled(by, full, self.room));
+    if let Some(zoom) = moved {
+      self.zoom = zoom;
+      cx.notify();
+    }
+    moved.is_some()
+  }
+
+  /// Has it read as large as it is, once that shows.
   fn look_closely(&mut self, cx: &mut Context<Self>) {
+    if self.is_video() {
+      let close = !self.zoom.is_fit();
+      if std::mem::replace(&mut self.whole_asked, close) != close {
+        self.tell_room();
+      }
+    }
     let photo = self.shown().filter(|s| s.facts.kind == Kind::Photo);
     if photo.is_some() && !self.zoom.is_fit() && !self.whole_asked {
       self.whole_asked = true;
@@ -508,7 +556,7 @@ impl Viewer {
 
   pub fn open_with(&mut self, cx: &mut Context<Self>) {
     if let Some(path) = self.path.clone() {
-      self.job(Job::OpenWith(path), cx);
+      self.job(Job::OpenWith(path), None, cx);
     }
   }
 
@@ -577,19 +625,27 @@ impl Viewer {
     }
   }
 
-  fn job(&mut self, job: Job, cx: &mut Context<Self>) {
+  /// `said` once it is done.
+  pub fn job(&mut self, job: Job, said: Option<&'static str>, cx: &mut Context<Self>) {
     let (_, words) = self.helpers.start(job);
     cx.spawn(async move |this, cx| {
       while let Ok(word) = words.recv().await {
-        if let Word::Failed(why) = word {
-          let _ = this.update(cx, |this, cx| this.tell(why.into(), cx));
+        let text = match word {
+          Word::Failed(why) => Some(why.into()),
+          Word::Done => said.map(SharedString::from),
+          _ => None,
+        };
+        if let Some(text) = text {
+          let _ = this.update(cx, |this, cx| this.tell(text, cx));
         }
       }
     })
     .detach();
   }
 
-  fn tell(&mut self, text: SharedString, cx: &mut Context<Self>) {
+  pub fn tell(&mut self, text: SharedString, cx: &mut Context<Self>) {
+    self.readout.note = text.clone();
+    self.read_out(What::Note, cx);
     self.notice = Some((text, Instant::now() + NOTICE));
     cx.spawn(async move |this, cx| {
       cx.background_executor().timer(NOTICE).await;
@@ -604,17 +660,19 @@ impl Viewer {
     !full
       || self.moved.elapsed() < RESTS
       || self.sliders.is_held()
+      || self.menus.is_open()
       || !matches!(self.state, State::Shown)
       || (self.is_video() && !self.clock.playing)
   }
 
-  pub fn pointer_moved(&mut self, window: &Window, cx: &mut Context<Self>) {
-    let slept = !self.is_awake(window.is_fullscreen());
+  pub fn pointer_moved(&mut self, cx: &mut Context<Self>) {
+    let full = self.screen.is_on();
+    let slept = !self.is_awake(full);
     self.moved = Instant::now();
     if slept {
       cx.notify();
     }
-    if window.is_fullscreen() {
+    if full {
       self.settling_hand(cx);
     }
   }
@@ -626,7 +684,7 @@ impl Viewer {
         .timer(RESTS + Duration::from_millis(20))
         .await;
       let _ = this.update(cx, |this, cx| {
-        if this.moved == from && !this.is_awake(true) {
+        if this.moved == from && this.screen.is_on() && !this.is_awake(true) {
           cx.hide_cursor_until_mouse_moves();
           cx.notify();
         }
@@ -635,8 +693,8 @@ impl Viewer {
     .detach();
   }
 
-  pub fn toggle_full(&mut self, window: &Window, cx: &mut Context<Self>) {
-    window.toggle_fullscreen();
+  pub fn toggle_full(&mut self, cx: &mut Context<Self>) {
+    self.screen.toggle();
     self.moved = Instant::now();
     self.settling_hand(cx);
     cx.notify();
@@ -648,31 +706,86 @@ impl Viewer {
     if held.alt || held.platform {
       return;
     }
+    match self.menus.key(&keys.key) {
+      Pressed::Ignored => {}
+      Pressed::Taken => {
+        cx.stop_propagation();
+        return cx.notify();
+      }
+      Pressed::Chose(act) => {
+        cx.stop_propagation();
+        return look::choose(self, act, window, cx);
+      }
+    }
     let video = self.is_video();
+    if held.control && !e.is_held {
+      let act = match keys.key.as_str() {
+        "c" if held.shift => Some(Do::CopyPath),
+        "c" => Some(Do::Copy),
+        "s" => Some(Do::Save),
+        _ => None,
+      };
+      if let Some(act) = act {
+        self.act(act, cx);
+        cx.stop_propagation();
+        return;
+      }
+    }
     match keys.key.as_str() {
-      "space" if video => self.toggle_play(cx),
+      "menu" => self.ask_here(window, cx),
+      "f10" if held.shift => self.ask_here(window, cx),
+      "space" if video => self.act(Do::Play, cx),
       "f5" => self.again(cx),
       "space" if matches!(self.state, State::Failed(_)) => self.again(cx),
-      "left" if video => self.seek(self.clock.at - SKIP, true, cx),
-      "right" if video => self.seek(self.clock.at + SKIP, true, cx),
+      "left" if video => self.skip(-SKIP, cx),
+      "right" if video => self.skip(SKIP, cx),
       "left" | "pageup" => self.go(-1, cx),
       "right" | "pagedown" | "space" => self.go(1, cx),
-      "up" if video => self.set_volume(self.sound.volume + LOUDER, cx),
-      "down" if video => self.set_volume(self.sound.volume - LOUDER, cx),
-      "home" if video => self.seek(0.0, true, cx),
-      "m" if video => self.toggle_mute(cx),
-      "l" if video => self.toggle_repeat(cx),
+      "up" if video => self.louder(LOUDER, cx),
+      "down" if video => self.louder(-LOUDER, cx),
+      "home" if video => {
+        self.seek(0.0, true, cx);
+        self.read_skip(0.0, cx);
+      }
+      "m" if video => {
+        self.toggle_mute(cx);
+        self.read_out(What::Sound, cx);
+      }
+      "l" if video => self.act(Do::Repeat, cx),
       "r" => self.rotate(cx),
-      "+" | "=" => self.zoom_by(STEP, (0.0, 0.0), cx),
-      "-" => self.zoom_by(1.0 / STEP, (0.0, 0.0), cx),
-      "0" | "1" => self.zoom_toggle(cx),
-      "f" | "f11" | "enter" if !e.is_held => self.toggle_full(window, cx),
-      "escape" if window.is_fullscreen() => self.toggle_full(window, cx),
+      "+" | "=" => self.closer(STEP, cx),
+      "-" => self.closer(1.0 / STEP, cx),
+      "0" | "1" => self.act(Do::Closer, cx),
+      "o" if !e.is_held => self.act(Do::OpenWith, cx),
+      "e" if !e.is_held => self.act(Do::Reveal, cx),
+      "f" | "f11" | "enter" if !e.is_held => self.toggle_full(cx),
+      "escape" if self.screen.is_on() => self.toggle_full(cx),
       "escape" => window.remove_window(),
       "delete" if !e.is_held => self.recycle(cx),
       _ => return,
     }
     cx.stop_propagation();
+  }
+
+  /// The menu, asked for with a key.
+  fn ask_here(&mut self, window: &Window, cx: &mut Context<Self>) {
+    let room = window.viewport_size();
+    self.ask(gpui::point(room.width / 2.0, room.height / 2.0), cx);
+  }
+
+  fn skip(&mut self, by: f64, cx: &mut Context<Self>) {
+    self.seek(self.clock.at + by, true, cx);
+    self.read_skip(by, cx);
+  }
+
+  fn louder(&mut self, by: f32, cx: &mut Context<Self>) {
+    self.set_volume(self.sound.volume + by, cx);
+    self.read_out(What::Sound, cx);
+  }
+
+  fn closer(&mut self, factor: f32, cx: &mut Context<Self>) {
+    self.zoom_by(factor, (0.0, 0.0), cx);
+    self.read_out(What::Zoom, cx);
   }
 
   /// Takes note of the room there is, and has the file read for it once the
@@ -689,16 +802,22 @@ impl Viewer {
     let first = self.told_room == (0, 0);
     self.told_room = pixels;
     if first {
-      self.player.tell(Tell::Room(pixels.0, pixels.1));
+      self.tell_room();
       return;
     }
     self.settling = Some(cx.spawn(async move |this, cx| {
       cx.background_executor().timer(SETTLES).await;
-      let _ = this.update(cx, |this, _| {
-        let (wide, tall) = this.told_room;
-        this.player.tell(Tell::Room(wide, tall));
-      });
+      let _ = this.update(cx, |this, _| this.tell_room());
     }));
+  }
+
+  /// How large it is worth to be read. Of a video all of it, while it is
+  /// looked at closely.
+  fn tell_room(&self) {
+    let full = self.shown().map(|s| s.facts.size);
+    let close = self.is_video() && !self.zoom.is_fit();
+    let (wide, tall) = full.filter(|_| close).unwrap_or(self.told_room);
+    self.player.tell(Tell::Room(wide, tall));
   }
 
   /// For checks on a desktop nobody sees.
@@ -719,15 +838,16 @@ impl Viewer {
       "rotate" => self.rotate(cx),
       "light" => self.theme = Theme::of(gpui::WindowAppearance::Light),
       "recycle" => self.recycle(cx),
-      "full" => {
-        self.moved = Instant::now();
-        self.settling_hand(cx);
-        cx.defer(|cx| {
-          for window in cx.windows() {
-            let _ = window.update(cx, |_, window, _| window.toggle_fullscreen());
-          }
-        });
+      "full" => self.toggle_full(cx),
+      "menu" => self.ask(gpui::point(px(n), px(n * 0.6)), cx),
+      "wheel" => {
+        self.wheel_by((0.0, n), cx);
       }
+      "copy" => self.act(Do::Copy, cx),
+      "saveframe" => self.act(Do::Save, cx),
+      "louder" => self.louder(n, cx),
+      "skip" => self.skip(f64::from(n), cx),
+      "closer" => self.closer(n, cx),
       "say" => eprintln!(
         "viewer: {:?} at {:.2} playing {} of {:?}",
         self.state,
@@ -760,26 +880,48 @@ impl Render for Viewer {
     }
     self.m.begin_frame();
     let t = self.theme;
-    let full = window.is_fullscreen();
+    self.flight = self.screen.step(&mut self.m, window);
+    let flight = self.flight;
+    if *TRACE && flight.flying {
+      eprintln!("viewer: full screen {:.3} {:?}", flight.share, flight.frame);
+    }
     let (base, _) = t.over_mica();
+    let back = if flight.flying {
+      gpui::transparent_black()
+    } else if flight.share > 0.5 {
+      gpui::black()
+    } else {
+      base
+    };
     let stage = self.stage(window, cx);
     let head = self.head(window, cx);
-    let bar = self.bar(window, cx);
+    let bar = self.bar(cx);
+    let readouts = self.readouts();
+    let ink = self.ink();
+    let menus = look::menus(self, &ink, window, cx);
     let root = div()
       .id("root")
       .relative()
       .size_full()
-      .bg(if full { gpui::black() } else { base })
+      .bg(back)
       .text_color(t.text)
       .font_family(FONT)
       .text_size(px(13.))
       .on_key_down(cx.listener(Self::key))
-      .on_mouse_move(cx.listener(|this, _, window, cx| this.pointer_moved(window, cx)))
+      .on_mouse_move(cx.listener(|this, _, _, cx| this.pointer_moved(cx)))
+      .child(lithe::any_press(cx, |this, e, cx| {
+        if !this.menus.contains(e.position) && this.menus.shut() {
+          cx.notify();
+        }
+      }))
       .child(lithe::press_guard(cx))
+      .children(flight.body(t.base, gpui::black()))
       .child(div().size_0().track_focus(&self.focus))
       .child(stage)
       .child(head)
-      .child(bar);
+      .child(bar)
+      .children(readouts)
+      .children(menus);
     self.m.end_frame(window);
     root
   }
