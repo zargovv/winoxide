@@ -44,11 +44,13 @@ menu, `Esc` backs out.
 
 **Explorer keys:** as in Windows: `Enter`, `F2`, `Delete`, `F5`, `Ctrl+C/X/V`,
 `Shift+Delete` (deletes for good, after asking),
-`Ctrl+A`, `Alt+Enter` (properties), `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+L`, `Alt+←/→/↑`. Typing jumps to a
+`Ctrl+A`, `Alt+Enter` (properties), `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+Alt+N` (an empty file), `Ctrl+L`, `Alt+←/→/↑`. Typing jumps to a
 name; `Ctrl+H` shows hidden files. Tabs: `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`,
 `Ctrl+1`…`9`, and `Ctrl+Shift+T` brings back the last one closed.
 Views: `Ctrl+Shift+1`…`3` or `Ctrl`+wheel for details, a grid and large pictures.
-A folder keeps the one chosen for it, and those below it have it too.
+A folder keeps the one chosen for it, and those below it have it too; the same goes for
+"Group by" (date, type, size) in the folder's menu. Tabs are dragged to move them, and off the bar
+into a window of their own. A folder keeps the order it was sorted in, for itself only.
 A click on the tab that is shown scrolls to the top. Closed and opened again, also with
 Winoxide itself, it has the same tabs, as far down, in the same place.
 

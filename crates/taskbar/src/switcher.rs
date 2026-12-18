@@ -314,6 +314,14 @@ impl Render for Switcher {
       whole((screen.width - full.width) / 2.0),
       whole((screen.height - full.height) / 2.0),
     );
+    // All of it grows a little as it comes, the pictures too: they are
+    // Windows', and are placed by hand where the rest is drawn.
+    let grown = 0.96 + 0.04 * there;
+    let middle = panel.center();
+    let grow = |b: Bounds<f32>| {
+      let at = middle + (b.origin - middle).map(|v| v * grown);
+      Bounds::new(at, b.size.map(|v| v * grown))
+    };
     let mut inside = vec![self.ground(panel, &t, cx)];
     if let Some(cell) = cells.get(self.at) {
       inside.push(self.mark(from, cell.at, &t));
@@ -329,9 +337,9 @@ impl Render for Switcher {
       let el = self.card(nth, *cell, &t, cx);
       inside.push(placed(at.x, at.y, scale, el));
       let picture = Bounds::new(at + cell.picture.origin - cell.at.origin, cell.picture.size);
-      let place = self.on_screen(picture);
-      // The pictures don't grow with the panel: they come once it is there.
-      let lit = smooth(0.35, 0.9, there);
+      let place = self.on_screen(grow(picture));
+      // They come with the panel, a little behind its glass.
+      let lit = smooth(0.1, 0.9, there);
       if let Some(Some(live)) = self.lives.get_mut(&self.windows[nth].0) {
         let all = Bounds::new(point(0.0, 0.0), size(1.0, 1.0));
         live.place(place, all, lit);
@@ -339,11 +347,11 @@ impl Render for Switcher {
     }
     let visible = panel.map(px).dilate(px(ROOM));
     self.region.set(&[visible], px(0.), window, cx);
-    let middle: Point<Pixels> = panel.center().map(px);
+    let middle: Point<Pixels> = middle.map(px);
     let cover = (!self.open).then(|| div().absolute().inset_0().occlude());
     let content = layer(div().absolute().inset_0().children(inside))
       .opacity(there)
-      .scale(0.96 + 0.04 * there)
+      .scale(grown)
       .origin(middle);
     let root = div()
       .id("switcher")

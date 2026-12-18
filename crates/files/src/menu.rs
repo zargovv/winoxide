@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use files_core::Entry;
+use files_core::groups::Group;
 use files_core::job::{Job, Offer};
 use files_core::order::Column;
 use files_core::path::crumbs;
@@ -50,7 +51,9 @@ pub enum Do {
   Reveal(PathBuf),
   Terminal(PathBuf),
   NewFolder,
+  NewFile,
   Sort(Column),
+  Group(Group),
   View(View),
   Hidden,
   Refresh,
@@ -358,6 +361,14 @@ impl Explorer {
       mark: Mark::Glyph("sort"),
       ..MenuItem::leading("Sort by", sorts.into())
     };
+    let groups = Group::ALL.map(|group| MenuItem {
+      mark: Mark::Tick(group == self.group),
+      ..MenuItem::new("", group.name(), Do::Group(group))
+    });
+    let group = MenuItem {
+      mark: Mark::Glyph("group"),
+      ..MenuItem::leading("Group by", groups.into())
+    };
     let views = View::ALL.map(|view| MenuItem {
       mark: Mark::Tick(view == self.view),
       ..MenuItem::new("", view.name(), Do::View(view)).hint(crate::views::shortcut(view))
@@ -369,12 +380,14 @@ impl Explorer {
     Contents {
       strip: vec![
         MenuItem::new("paste", "Paste", Do::Paste),
-        MenuItem::new("newfolder", "New folder", Do::NewFolder),
+        MenuItem::new("newfolder", "New folder", Do::NewFolder).hint("Ctrl+Shift+N"),
+        MenuItem::new("newfile", "New file", Do::NewFile).hint("Ctrl+Alt+N"),
         MenuItem::new("restart", "Refresh", Do::Refresh),
       ],
       rows: vec![
         view,
         sort,
+        group,
         MenuItem::new("hidden", hide, Do::Hidden).hint("Ctrl+H"),
         MenuItem::new("terminal", "Open in Terminal", Do::Terminal(here.clone())).apart(),
         self.pin_item(&here),
@@ -442,7 +455,7 @@ impl Explorer {
       .and_then(|_| self.lead_at());
     let (of, (x, y)) = match row {
       Some(i) => {
-        let l = self.layout;
+        let l = self.layout.clone();
         let (x, y) = l.at(i);
         let y = y + l.tall * 0.5 + f32::from(self.list.offset().y);
         (
@@ -626,6 +639,8 @@ impl MenuHost for Explorer {
         self.start(Job::Terminal(path), cx);
       }
       Do::NewFolder => self.new_folder(cx),
+      Do::NewFile => self.new_file(cx),
+      Do::Group(group) => self.group_by(group, cx),
       Do::Sort(column) => self.sort_by(column, cx),
       Do::View(view) => self.set_view(view, cx),
       Do::Hidden => self.toggle_hidden(cx),

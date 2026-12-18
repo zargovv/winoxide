@@ -4,6 +4,7 @@ mod app;
 mod chrome;
 mod drag;
 mod erase;
+mod kept;
 mod list;
 mod menu;
 mod pictures;
@@ -47,6 +48,8 @@ const ICONS: lithe::assets::Files = lithe::embed!(
   "music.svg",
   "network.svg",
   "newfolder.svg",
+  "newfile.svg",
+  "group.svg",
   "open.svg",
   "paste.svg",
   "pictures.svg",

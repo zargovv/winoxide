@@ -28,6 +28,11 @@ pub enum Job {
     within: PathBuf,
     name: OsString,
   },
+  /// An empty file.
+  NewFile {
+    within: PathBuf,
+    name: OsString,
+  },
   Open(PathBuf),
   /// Shows it in Windows Explorer.
   Reveal(PathBuf),
@@ -97,6 +102,7 @@ impl Job {
       Job::Erase(paths) => ("erase", refs(None, paths)),
       Job::Rename { path, name } => ("rename", vec![path.as_os_str(), name]),
       Job::NewFolder { within, name } => ("folder", vec![within.as_os_str(), name]),
+      Job::NewFile { within, name } => ("file", vec![within.as_os_str(), name]),
       Job::Open(path) => ("open", vec![path.as_os_str()]),
       Job::Reveal(path) => ("reveal", vec![path.as_os_str()]),
       Job::Keep { paths, cut } => (if *cut { "cut" } else { "keep" }, refs(None, paths)),
@@ -156,6 +162,10 @@ impl Job {
         name: next()?,
       },
       "folder" => Job::NewFolder {
+        within: next()?.into(),
+        name: next()?,
+      },
+      "file" => Job::NewFile {
         within: next()?.into(),
         name: next()?,
       },
@@ -375,6 +385,10 @@ mod tests {
       Job::NewFolder {
         within: to.clone(),
         name: "x".into(),
+      },
+      Job::NewFile {
+        within: to.clone(),
+        name: "x.txt".into(),
       },
       Job::Open(to.clone()),
       Job::Reveal(to.clone()),

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{ERROR_CANCELLED, GlobalFree, HGLOBAL};
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::System::Com::{
   CLSCTX_ALL, CoCreateInstance, DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0,
   TYMED_HGLOBAL,
@@ -150,6 +150,12 @@ pub fn perform(job: &Job) -> Result<()> {
           )
         })
       }
+      Job::NewFile { within, name } => {
+        let (dest, name) = (item(within)?, wide(Path::new(name)));
+        with_engine(FOF_RENAMEONCOLLISION, |e| {
+          e.NewItem(&dest, FILE_ATTRIBUTE_NORMAL.0, &name, PCWSTR::null(), None)
+        })
+      }
       Job::Open(path) => match super::facts::folder_behind(path) {
         // Windows would show it in its own Explorer.
         Some(folder) => {
@@ -168,6 +174,8 @@ pub fn perform(job: &Job) -> Result<()> {
           .first()
           .map_or(Ok(()), |id| SHOpenFolderAndSelectItems(*id, None, 0))
       }
+      // Tried without touching the clipboard.
+      Job::Keep { .. } if std::env::var_os("FILES_DRY").is_some() => Ok(()),
       Job::Keep { paths, cut } => keep(paths, *cut),
       Job::Paste(to) => paste(to),
     }

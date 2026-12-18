@@ -1134,9 +1134,22 @@ impl View {
     Some((el.into_any_element(), at.dilate(px(10.))))
   }
 
-  /// Pushes an app's icon: down, or up.
+  /// What moved the icons while the bar was tucked away is over: it is
+  /// not played when it comes out.
+  fn calm_icons(&mut self) {
+    let apps: Vec<String> = self.shown.iter().map(|s| s.entry.app.clone()).collect();
+    for app in apps {
+      let key = Key::new(&Held::App(app).key());
+      self.m.set(key.join(SWINGS), 0.0);
+      self.m.set(key.join(NODS), 0.0);
+    }
+    self.m.set(Key::new(START).join(NODS), 0.0);
+  }
+
+  /// Pushes an app's icon: down, or up. Not while the bar is tucked away,
+  /// where nobody would see it, and it would only wait to be played.
   pub(crate) fn push(&mut self, app: &str, down: bool) {
-    if self.m.reduced() {
+    if self.m.reduced() || !self.out {
       return;
     }
     let key = Key::new(&Held::App(app.into()).key()).join(SWINGS);
@@ -1145,7 +1158,7 @@ impl View {
 
   /// An app's window got the focus, or lost it to another.
   pub(crate) fn nod(&mut self, app: &str, forward: bool) {
-    if !self.m.reduced() {
+    if !self.m.reduced() && self.out {
       let key = Key::new(&Held::App(app.into()).key()).join(NODS);
       self.m.kick(key, if forward { FORWARD } else { BACK });
     }
@@ -1273,6 +1286,9 @@ impl Render for View {
       self.rest.push(rest.widget);
     }
     let (tuck, away) = self.steps_aside(cx);
+    if !tuck && !self.out {
+      self.calm_icons();
+    }
     self.out = !tuck;
     let shape = self.shape((tuck || away, stretch), apart);
     // It comes to rest on whole pixels: the little it is off goes along.

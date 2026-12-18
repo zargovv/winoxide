@@ -1,6 +1,7 @@
 //! The folder: its heading, columns and rows.
 
 use files_core::format;
+use files_core::groups::{self, Span};
 use files_core::order::Column;
 use files_core::selection::{Reach, Selection};
 use files_core::views::{self, View};
@@ -102,6 +103,19 @@ impl Explorer {
       cx,
       Self::new_folder,
     );
+    let file = look::button(
+      self,
+      &t,
+      "new-file",
+      Face {
+        glyph: Some("newfile"),
+        label: "New file",
+        tone: Tone::Quiet,
+        enabled: ready,
+      },
+      cx,
+      Self::new_file,
+    );
     div()
       .flex_none()
       .h(px(58.))
@@ -111,12 +125,23 @@ impl Explorer {
       .justify_between()
       .gap(px(16.))
       .child(
+        // The folder itself: its menu is the one of where nothing is.
         div()
+          .id("title")
           .min_w_0()
           .truncate()
           .text_size(px(20.))
           .font_weight(gpui::FontWeight::SEMIBOLD)
-          .child(title(&self.path)),
+          .child(title(&self.path))
+          .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+              cx.stop_propagation();
+              this.picked.clear();
+              this.refresh_paths();
+              this.open_menu(MenuOf::Folder, e.position, cx);
+            }),
+          ),
       )
       .child(
         div()
@@ -125,7 +150,8 @@ impl Explorer {
           .items_center()
           .gap(px(10.))
           .child(self.view_switch(cx))
-          .child(button),
+          .child(button)
+          .child(file),
       )
   }
 
@@ -245,10 +271,21 @@ impl Explorer {
     }
     let view = f32::from(self.list.bounds().size.height).max(720.0);
     let scrolled = (-f32::from(self.list.offset().y)).max(0.0);
-    let l = self.layout;
+    let l = self.layout.clone();
     let seen = l.seen(scrolled, view, self.shown.len());
     let first = seen.start;
+    self.on_clipboard = crate::kept::within(&self.path);
     let mut content = div().relative().w_full().h(px(l.height(self.shown.len())));
+    let near = scrolled - 128.0..scrolled + view + 128.0;
+    for (at, band) in l.bands.iter().enumerate() {
+      let top = band.y - views::HEAD;
+      if top + views::HEAD < near.start || top > near.end {
+        continue;
+      }
+      if let Some(span) = self.spans.get(at).cloned() {
+        content = content.child(self.group_head(&span, top, cx));
+      }
+    }
     let entries = self.entries.clone();
     let wave = std::mem::take(&mut self.wave);
     for i in seen {
@@ -281,7 +318,7 @@ impl Explorer {
     let one = one.and_then(|n| self.shown.iter().position(|i| entries[*i].name == n));
     let glide = self.marked == (self.visit, self.sort, entries.len());
     self.marked = (self.visit, self.sort, entries.len());
-    let mark = look::marker(self, &t, one.map(|i| i as f32 * l.tall), l.tall, glide);
+    let mark = look::marker(self, &t, one.map(|i| l.at(i).1 - l.top), l.tall, glide);
     content = content.child(
       div()
         .absolute()
@@ -292,6 +329,115 @@ impl Explorer {
     content = content.children(self.swept());
     let (handle, bars, style) = (self.list.clone(), self.bars.clone(), t.bars());
     scroll_area(self, "files", &handle, &bars, &style, cx, content)
+  }
+
+  /// A group's heading: what it has in common, how many there are, and what
+  /// folds it.
+  fn group_head(&mut self, span: &Span, top: f32, cx: &Context<Self>) -> AnyElement {
+    let t = self.theme;
+    let today = sys::day(std::time::SystemTime::now());
+    let name = groups::label(span, today, sys::long_date);
+    let key = format!("group:{name}");
+    let (hover, press) = hp(self, &key);
+    let open = self.m.spring(
+      Key::from(("group-open", self.visit as usize)).join(&name),
+      f32::from(u8::from(!self.shut.contains(&span.kind))),
+      SpringCfg::SNAPPY,
+    );
+    let turn = gpui::Transformation::rotate(gpui::radians(open * std::f32::consts::FRAC_PI_2));
+    let kind = span.kind.clone();
+    let head = interactive(
+      &key,
+      div()
+        .id(SharedString::from(key.clone()))
+        .h(px(30.))
+        .pl(px(6.))
+        .pr(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(6.))
+        .occlude()
+        .bg(t.row.opacity(hover * 0.8))
+        .child(icon("chevron", 12.0, t.dim).with_transformation(turn))
+        .child(
+          div()
+            .text_size(px(13.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(t.text)
+            .child(name),
+        )
+        .child(
+          div()
+            .text_size(px(12.))
+            .text_color(t.faint)
+            .child(span.count.to_string()),
+        ),
+      cx,
+    )
+    .on_click(on_press(cx, move |this, cx| this.fold_group(&kind, cx)));
+    div()
+      .absolute()
+      .top(px(top))
+      .left(px(views::SIDE))
+      .right(px(views::SIDE))
+      .h(px(views::HEAD))
+      .flex()
+      .items_end()
+      .pb(px(4.))
+      .gap(px(10.))
+      .child(layer(head).scale(lithe::press_scale(press, 0.03)))
+      .child(div().flex_1().h(px(1.)).mb(px(14.)).bg(t.line))
+      .into_any_element()
+  }
+
+  /// On what was cut or copied: which of the two, faded in and out.
+  pub fn badge(&mut self, entry: &Entry, side: f32) -> Option<AnyElement> {
+    let t = self.theme;
+    let (names, cut) = &self.on_clipboard;
+    let (on, cut) = (names.contains(&entry.name), *cut);
+    let p = self.m.spring(
+      Key::from(("kept", self.visit as usize)).join(&entry.label),
+      f32::from(u8::from(on)),
+      SpringCfg::SNAPPY,
+    );
+    (p > 0.01).then(|| {
+      let glyph = if cut { "cut" } else { "copy" };
+      let mark = div()
+        .size(px(side + 4.0))
+        .rounded_full()
+        .bg(t.page)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+          div()
+            .size(px(side))
+            .rounded_full()
+            .bg(t.accent)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(glyph, side * 0.66, gpui::white())),
+        );
+      div()
+        .absolute()
+        .right(px(-side * 0.4))
+        .bottom(px(-side * 0.35))
+        .child(layer(mark).scale(0.5 + 0.5 * p).opacity(p.clamp(0.0, 1.0)))
+        .into_any_element()
+    })
+  }
+
+  /// How far an entry's picture fades for being cut, as in Windows.
+  pub fn cut_fade(&mut self, entry: &Entry) -> f32 {
+    let cut = self.on_clipboard.1 && self.on_clipboard.0.contains(&entry.name);
+    let p = self.m.spring(
+      Key::from(("cut", self.visit as usize)).join(&entry.label),
+      f32::from(u8::from(cut)),
+      SpringCfg::SNAPPY,
+    );
+    1.0 - 0.55 * p
   }
 
   fn row(&mut self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
@@ -327,6 +473,7 @@ impl Explorer {
         .child(text)
     };
     let modified = entry.modified.map(sys::when).unwrap_or_default();
+    let faded = self.cut_fade(entry);
     let size = if entry.folder {
       String::new()
     } else {
@@ -367,7 +514,13 @@ impl Explorer {
               MouseButton::Left,
               cx.listener(|this, _, _, _| this.press = Press::Name),
             )
-            .child(div().flex_none().child(picture))
+            .child(
+              div()
+                .flex_none()
+                .relative()
+                .child(div().opacity(faded).child(picture))
+                .children(self.badge(entry, 13.0)),
+            )
             .child(name),
         ),
     )

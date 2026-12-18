@@ -116,9 +116,17 @@ leads somewhere by itself.
 - Delete means the Recycle Bin. With Shift it is for good, and asks first.
 - A click on the tab that is shown goes back to the top of its folder.
 - Three views: details, a grid, and large pictures. The view belongs to the folder it was
-  chosen in and to all below it. What is selected, or else the top row, stays in
+  chosen in and to all below it, and so does grouping (by day, type or size: "Group by" in the
+  folder's menu). Each group has a heading with its count; a click folds it.
+- The order a folder is sorted in is its own, and remembered; others keep theirs. What is selected, or else the top row, stays in
   view when it changes, and tiles glide to their new places when they are sorted or
   the window's width changes.
+- What was cut or copied wears a small badge (scissors or copy) in every window, and a cut
+  picture is faded, as in Windows, until something else is put on the clipboard.
+- A tab is dragged like a pin. Pulled well below the bar, it fades; let go there, it opens in
+  a window of its own.
+- The folder's name above the list is the folder: a right click on it opens the folder's menu.
+- A folder opened while it is being renamed opens under its new name once that is done.
 - What we don't do yet is one click away in Windows Explorer.
 - All our apps show a file in this Explorer, selected: Task Manager's "Location",
   Shutter's pictures. A shortcut to a folder goes there in the same tab.

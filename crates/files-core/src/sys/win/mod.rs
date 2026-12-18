@@ -17,7 +17,7 @@ use std::time::SystemTime;
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_CANCELLED, FILETIME, SYSTEMTIME};
 use windows::Win32::Globalization::{
-  DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
+  DATE_LONGDATE, DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
 };
 use windows::Win32::Storage::FileSystem::{
   FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_OFFLINE,
@@ -163,25 +163,12 @@ fn is_away(path: &Path) -> bool {
 /// A date and time the way the user's region writes them.
 #[must_use]
 pub fn when(t: SystemTime) -> String {
-  /// From 1601, where Windows starts counting, to 1970.
-  const EPOCH: u64 = 11_644_473_600;
-  let Ok(since) = t.duration_since(SystemTime::UNIX_EPOCH) else {
+  let Some(local) = local(t) else {
     return String::new();
   };
-  let ticks = (since.as_secs() + EPOCH) * 10_000_000;
-  let file = FILETIME {
-    dwLowDateTime: ticks as u32,
-    dwHighDateTime: (ticks >> 32) as u32,
-  };
-  let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
   let (mut date, mut time) = ([0u16; 80], [0u16; 80]);
   // SAFETY: all buffers are ours and passed with their size.
   unsafe {
-    if FileTimeToSystemTime(&raw const file, &raw mut utc).is_err()
-      || SystemTimeToTzSpecificLocalTime(None, &raw const utc, &raw mut local).is_err()
-    {
-      return String::new();
-    }
     GetDateFormatEx(
       PCWSTR::null(),
       DATE_SHORTDATE,
@@ -199,6 +186,64 @@ pub fn when(t: SystemTime) -> String {
     );
   }
   format!("{} {}", text(&date), text(&time))
+}
+
+/// Changes whenever anything is put on the clipboard. Doesn't open it.
+#[must_use]
+pub fn clipboard_turn() -> u32 {
+  // SAFETY: no arguments.
+  unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
+/// The day it was where the user is, counted from 1970.
+#[must_use]
+pub fn day(t: SystemTime) -> Option<i64> {
+  let l = local(t)?;
+  let part = |n: u16| i64::from(n);
+  Some(crate::groups::days(
+    part(l.wYear),
+    part(l.wMonth),
+    part(l.wDay),
+  ))
+}
+
+/// That day, written out as the user is used to.
+#[must_use]
+pub fn long_date(t: SystemTime) -> String {
+  let Some(local) = local(t) else {
+    return String::new();
+  };
+  let mut date = [0u16; 120];
+  // SAFETY: the buffer is ours and passed with its size.
+  unsafe {
+    GetDateFormatEx(
+      PCWSTR::null(),
+      DATE_LONGDATE,
+      Some(&raw const local),
+      PCWSTR::null(),
+      Some(&mut date),
+      PCWSTR::null(),
+    );
+  }
+  text(&date)
+}
+
+fn local(t: SystemTime) -> Option<SYSTEMTIME> {
+  /// From 1601, where Windows starts counting, to 1970.
+  const EPOCH: u64 = 11_644_473_600;
+  let since = t.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+  let ticks = (since.as_secs() + EPOCH) * 10_000_000;
+  let file = FILETIME {
+    dwLowDateTime: ticks as u32,
+    dwHighDateTime: (ticks >> 32) as u32,
+  };
+  let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+  // SAFETY: both are ours.
+  unsafe {
+    FileTimeToSystemTime(&raw const file, &raw mut utc).ok()?;
+    SystemTimeToTzSpecificLocalTime(None, &raw const utc, &raw mut local).ok()?;
+  }
+  Some(local)
 }
 
 /// Text up to its terminating zero.

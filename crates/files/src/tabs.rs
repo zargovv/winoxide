@@ -10,14 +10,18 @@ use files_core::Entry;
 use files_core::order::Sort;
 use files_core::selection::Selection;
 use files_core::session::{Page, Place, Session};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
   AnyElement, App, AppContext as _, Bounds, Context, DragMoveEvent, ExternalPaths,
   InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
   ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
   WindowBounds, WindowControlArea, div, point, px, size,
 };
+use lithe::gesture::rubber_band;
 use lithe::widgets::{CaptionStyle, caption_buttons, caption_width, icon};
-use lithe::{Key, SpringCfg, hp, interactive, interactive_in, layer, mix, press_scale};
+use lithe::{
+  Key, SpringCfg, VelocityTracker, hp, interactive, interactive_in, layer, mix, press_scale,
+};
 use plugin::At;
 
 use crate::app::{Explorer, SORT, on_press};
@@ -42,6 +46,34 @@ const HOLD: Duration = Duration::from_millis(600);
 const LATER: Duration = Duration::from_millis(800);
 /// Closed tabs that can be brought back.
 const REMEMBERED: usize = 20;
+/// How far a press moves before it carries the tab.
+const SLACK: f32 = 4.0;
+/// How far below the bar a tab is pulled to open in a window of its own.
+const TEAR: f32 = 56.0;
+
+struct Carried {
+  lift: f32,
+  gone: f32,
+  down: f32,
+}
+
+/// A tab that is held, and perhaps carried.
+struct Grab {
+  id: u64,
+  from: Point<Pixels>,
+  at: Point<Pixels>,
+  /// Where it was in the strip.
+  x: f32,
+  moved: bool,
+  speed: VelocityTracker,
+}
+
+impl Grab {
+  /// Pulled so far down that it leaves the bar.
+  fn torn(&self) -> bool {
+    self.moved && f32::from(self.at.y - self.from.y) > TEAR
+  }
+}
 
 /// A folder that isn't shown now, as it was left.
 #[derive(Clone)]
@@ -136,6 +168,9 @@ pub struct Tabs {
   /// sure that the one shown is in view.
   scroll: f32,
   seen: Option<(u64, Share)>,
+  grab: Option<Grab>,
+  /// A drag ended on a tab: the click that comes with it is no click.
+  carried: bool,
 }
 
 impl Default for Tabs {
@@ -150,6 +185,8 @@ impl Default for Tabs {
       held: None,
       scroll: 0.0,
       seen: None,
+      grab: None,
+      carried: false,
     }
   }
 }
@@ -157,6 +194,10 @@ impl Default for Tabs {
 impl Tabs {
   pub fn len(&self) -> usize {
     self.all.len()
+  }
+
+  pub fn id_at(&self, at: usize) -> Option<u64> {
+    self.all.get(at).map(|t| t.id)
   }
 }
 
@@ -197,17 +238,20 @@ impl Explorer {
     let tab = self.tabs.all[at].clone();
     self.tabs.at = at;
     self.expected = None;
-    // Another order than the last one would undo this one's.
-    self.sort = tab.sort;
+    // The folder's own order, which another window may have changed.
     self.enter(&tab.path, cx);
     self.back = tab.back;
     self.forward = tab.forward;
     if tab.entries.is_empty() {
       self.resume = Some((self.visit, -tab.scrolled.y));
     } else {
+      let resort = tab.sort != self.sort;
       self.entries = tab.entries;
       self.picked = tab.picked;
       self.refilter();
+      if resort {
+        self.arrange(self.entries.to_vec(), cx);
+      }
       self.list.set_offset(tab.scrolled);
       self.placed = Some((-f32::from(tab.scrolled.y), 0));
       self.arrived();
@@ -352,7 +396,12 @@ impl Explorer {
       window.remove_window();
       return;
     }
-    if at >= self.tabs.all.len() {
+    self.drop_tab(at, cx);
+  }
+
+  /// Closes a tab that isn't the last.
+  fn drop_tab(&mut self, at: usize, cx: &mut Context<Self>) {
+    if at >= self.tabs.all.len() || self.tabs.all.len() == 1 {
       return;
     }
     let shown = self.tabs.at;
@@ -404,6 +453,107 @@ impl Explorer {
     self.tabs.held = Some((id, open));
   }
 
+  /// A press on a tab: perhaps the start of a drag.
+  pub fn take_tab(&mut self, id: u64, at: Point<Pixels>) {
+    self.tabs.carried = false;
+    let x = self.m.value(key(id)).unwrap_or(0.0);
+    self.tabs.grab = Some(Grab {
+      id,
+      from: at,
+      at,
+      x,
+      moved: false,
+      speed: VelocityTracker::default(),
+    });
+  }
+
+  pub fn pull_tab(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    let Some(g) = &mut self.tabs.grab else { return };
+    g.at = at;
+    g.speed.push(at);
+    let way = at - g.from;
+    if !g.moved && f32::from(way.x).hypot(f32::from(way.y)) > SLACK {
+      g.moved = true;
+      // It is carried now, not pressed.
+      self.ptr.pressed = None;
+    }
+    cx.notify();
+  }
+
+  /// Let go of: it goes on to its place from where it is, or, pulled off the
+  /// bar, into a window of its own.
+  pub fn let_tab_go(&mut self, cx: &mut Context<Self>) {
+    let Some(g) = self.tabs.grab.take() else {
+      return;
+    };
+    cx.notify();
+    if !g.moved {
+      return;
+    }
+    self.tabs.carried = true;
+    let Some(at) = self.tabs.all.iter().position(|t| t.id == g.id) else {
+      return;
+    };
+    if g.torn() && self.tabs.all.len() > 1 {
+      let path = if at == self.tabs.at {
+        self.path.clone()
+      } else {
+        self.tabs.all[at].path.clone()
+      };
+      self.new_window(&path);
+      self.drop_tab(at, cx);
+      return;
+    }
+    let (speed, _) = g.speed.velocity();
+    self.m.release(key(g.id), speed * 0.3);
+  }
+
+  /// Hears the pointer while a tab is held, wherever it goes.
+  pub fn tab_input(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    lithe::captured(
+      cx,
+      self.tabs.grab.is_some(),
+      |this, e, cx| {
+        if e.dragging() {
+          this.pull_tab(e.position, cx);
+        } else {
+          this.let_tab_go(cx);
+        }
+      },
+      |this, _, cx| this.let_tab_go(cx),
+    )
+  }
+
+  /// Where the tab that is carried is now. The others make room for it.
+  fn follow_tab(&mut self, width: f32) -> Option<(u64, f32)> {
+    let g = self.tabs.grab.as_ref().filter(|g| g.moved)?;
+    let (id, step) = (g.id, width + GAP);
+    let x = g.x + f32::from(g.at.x - g.from.x);
+    let n = self.tabs.all.len();
+    let last = n.saturating_sub(1) as f32 * step;
+    let to = ((x / step).round().max(0.0) as usize).min(n.saturating_sub(1));
+    let shown = self.tabs.all[self.tabs.at].id;
+    if let Some(from) = self.tabs.all.iter().position(|t| t.id == id)
+      && from != to
+    {
+      let tab = self.tabs.all.remove(from);
+      self.tabs.all.insert(to, tab);
+      self.tabs.at = self
+        .tabs
+        .all
+        .iter()
+        .position(|t| t.id == shown)
+        .unwrap_or(0);
+    }
+    let within = x.clamp(0.0, last);
+    let x = within + rubber_band(x - within, 24.0);
+    self.m.set(key(id), x);
+    if id == shown {
+      self.m.set("tab-pill", x);
+    }
+    Some((id, x))
+  }
+
   /// The top of the window: the tabs, and what moves and closes it.
   pub fn tab_bar(&mut self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
     let t = self.theme;
@@ -422,6 +572,7 @@ impl Explorer {
     let room = f32::from(window.viewport_size().width) - LEFT - caption_width() - PLUS - GAP - FREE;
     let share = share(self.tabs.all.len(), room);
     let width = share.width;
+    self.follow_tab(width);
     let shown = self.tabs.at;
     let seen = Some((self.tabs.all[shown].id, share));
     if self.tabs.seen != seen {
@@ -489,10 +640,12 @@ impl Explorer {
     let shown = self.tabs.at;
     let mut strip = div().absolute().inset_0();
 
-    let x = self
-      .m
-      .px("tab-pill", shown as f32 * (width + GAP), SpringCfg::DEFAULT)
-      - scroll;
+    let carried = self.tabs.grab.as_ref().filter(|g| g.moved).map(|g| g.id);
+    // Under the one shown, even while it is carried.
+    let held = carried.filter(|id| *id == self.tabs.all[shown].id);
+    let to = held.and_then(|id| self.m.value(key(id)));
+    let to = to.unwrap_or(shown as f32 * (width + GAP));
+    let x = self.m.px("tab-pill", to, SpringCfg::DEFAULT) - scroll;
     let wide = self.m.px("tab-pill:w", width, SpringCfg::DEFAULT);
     strip = strip.child(
       layer(
@@ -540,10 +693,17 @@ impl Explorer {
       );
       self.tabs.gone.push(gone);
     }
+    // The one carried goes over the others.
+    let mut over = None;
     for at in 0..self.tabs.all.len() {
-      strip = strip.child(self.tab(at, width, scroll, cx));
+      let tab = self.tab(at, width, scroll, cx);
+      if Some(self.tabs.all[at].id) == carried {
+        over = Some(tab);
+      } else {
+        strip = strip.child(tab);
+      }
     }
-    strip
+    strip.children(over)
   }
 
   /// The wheel over the tabs moves them, whichever way it turns.
@@ -627,6 +787,55 @@ impl Explorer {
     .into_any_element()
   }
 
+  /// How a tab looks for being carried: lifted, a little lower, and fading
+  /// once it is pulled off the bar.
+  fn carried(&mut self, id: u64) -> Carried {
+    let k = key(id);
+    let grab = self.tabs.grab.as_ref().filter(|g| g.moved && g.id == id);
+    let (torn, down) = grab.map_or((false, 0.0), |g| {
+      (g.torn(), rubber_band(f32::from(g.at.y - g.from.y), 8.0))
+    });
+    let held = f32::from(u8::from(grab.is_some()));
+    Carried {
+      lift: self.m.spring(k.join(":lift"), held, SpringCfg::SNAPPY),
+      gone: self.m.spring(
+        k.join(":torn"),
+        f32::from(u8::from(torn)),
+        SpringCfg::SNAPPY,
+      ),
+      down: self.m.px(k.join(":down"), down, SpringCfg::SNAPPY),
+    }
+  }
+
+  /// Files held over a tab open it; the middle button closes it.
+  fn tab_hears(
+    body: gpui::Stateful<gpui::Div>,
+    id: u64,
+    cx: &Context<Self>,
+  ) -> gpui::Stateful<gpui::Div> {
+    body
+      .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Dragged>, _, cx| {
+        if e.bounds.contains(&e.event.position) {
+          this.hold_over(id, cx);
+        }
+      }))
+      .on_drag_move(
+        cx.listener(move |this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+          if e.bounds.contains(&e.event.position) {
+            this.hold_over(id, cx);
+          }
+        }),
+      )
+      .on_mouse_down(
+        MouseButton::Middle,
+        cx.listener(move |this, _, window, cx| {
+          if let Some(at) = this.tabs.all.iter().position(|t| t.id == id) {
+            this.close_tab(at, window, cx);
+          }
+        }),
+      )
+  }
+
   fn tab(&mut self, at: usize, width: f32, scroll: f32, cx: &Context<Self>) -> AnyElement {
     let t = self.theme;
     let shown = at == self.tabs.at;
@@ -639,7 +848,15 @@ impl Explorer {
     let name = format!("tab:{id}");
     let (hover, press) = hp(self, &name);
     let k = key(id);
-    let x = self.m.px(k, at as f32 * (width + GAP), SpringCfg::DEFAULT) - scroll;
+    let carried = self
+      .tabs
+      .grab
+      .as_ref()
+      .is_some_and(|g| g.moved && g.id == id);
+    // Where the pointer has it, or its place.
+    let to = carried.then(|| self.m.value(k)).flatten();
+    let to = to.unwrap_or(at as f32 * (width + GAP));
+    let x = self.m.px(k, to, SpringCfg::DEFAULT) - scroll;
     let wide = self.m.px(k.join(":w"), width, SpringCfg::DEFAULT);
     // The first ones are there with the window.
     let from = f32::from(u8::from(id < self.tabs.first));
@@ -654,6 +871,7 @@ impl Explorer {
     let close = Some(self.close_button(id, here.max(hover), cx));
     let face = self.tab_face(&title(&path), here.max(hover * 0.6), close);
     let aimed = self.aim.as_ref().is_some_and(|a| a.to == path) && !shown;
+    let Carried { lift, gone, down } = self.carried(id);
     let body = interactive(
       &name,
       div()
@@ -664,37 +882,31 @@ impl Explorer {
         .bg(if aimed {
           t.selected
         } else {
-          t.hover.opacity(hover * (1.0 - here))
+          mix(
+            t.hover.opacity(hover * (1.0 - here)),
+            t.raised,
+            lift.clamp(0.0, 1.0),
+          )
+        })
+        .when(lift > 0.01, |d| {
+          d.shadow(vec![look::shadow(t.shadow, 0.5 * lift)])
         }),
       cx,
     );
-    let body = Self::takes(body, &path, None, cx)
-      .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Dragged>, _, cx| {
-        if e.bounds.contains(&e.event.position) {
-          this.hold_over(id, cx);
-        }
-      }))
-      .on_drag_move(
-        cx.listener(move |this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
-          if e.bounds.contains(&e.event.position) {
-            this.hold_over(id, cx);
-          }
-        }),
+    let body = Self::tab_hears(Self::takes(body, &path, None, cx), id, cx)
+      .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, e: &gpui::MouseDownEvent, _, _| this.take_tab(id, e.position)),
       )
       .on_click(on_press(cx, move |this, cx| {
+        if std::mem::take(&mut this.tabs.carried) {
+          return;
+        }
         if let Some(at) = this.tabs.all.iter().position(|t| t.id == id) {
           this.press_tab(at, cx);
         }
       }))
       .on_scroll(cx.listener(|this, e, _, cx| this.scroll_tabs(e, cx)))
-      .on_mouse_down(
-        MouseButton::Middle,
-        cx.listener(move |this, _, window, cx| {
-          if let Some(at) = this.tabs.all.iter().position(|t| t.id == id) {
-            this.close_tab(at, window, cx);
-          }
-        }),
-      )
       .child(face);
     layer(
       div()
@@ -705,9 +917,12 @@ impl Explorer {
         .h(px(TALL))
         .child(body),
     )
-    .offset(x - x.round(), 0.0)
-    .scale((0.9 + 0.1 * p) * press_scale(press, 0.03))
-    .opacity(p.clamp(0.0, 1.0))
+    .offset(
+      x - x.round(),
+      self.m.px(k.join(":down"), down, SpringCfg::SNAPPY),
+    )
+    .scale((0.9 + 0.1 * p) * press_scale(press, 0.03) * (1.0 + 0.03 * lift - 0.06 * gone))
+    .opacity((p * (1.0 - 0.5 * gone)).clamp(0.0, 1.0))
     .into_any_element()
   }
 }

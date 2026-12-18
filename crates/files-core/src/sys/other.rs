@@ -48,6 +48,22 @@ pub fn when(t: SystemTime) -> String {
 }
 
 #[must_use]
+pub fn clipboard_turn() -> u32 {
+  0
+}
+
+#[must_use]
+pub fn day(t: SystemTime) -> Option<i64> {
+  let secs = t.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+  i64::try_from(secs / 86_400).ok()
+}
+
+#[must_use]
+pub fn long_date(t: SystemTime) -> String {
+  day(t).map(|d| format!("day {d}")).unwrap_or_default()
+}
+
+#[must_use]
 pub fn places() -> Vec<Place> {
   std::env::home_dir()
     .map(|path| Place {

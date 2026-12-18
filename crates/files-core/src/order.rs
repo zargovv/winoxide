@@ -6,18 +6,44 @@ use std::str::Chars;
 
 use crate::Entry;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Column {
+  #[default]
   Name,
   Modified,
   Type,
   Size,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// By name, A to Z, unless a folder has its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sort {
   pub column: Column,
   pub descending: bool,
+}
+
+impl Sort {
+  const ALL: [(Column, &'static str, &'static str); 4] = [
+    (Column::Name, "Name", "Name-"),
+    (Column::Modified, "Modified", "Modified-"),
+    (Column::Type, "Type", "Type-"),
+    (Column::Size, "Size", "Size-"),
+  ];
+
+  /// As it is written down.
+  #[must_use]
+  pub fn word(self) -> &'static str {
+    let (_, up, down) = Self::ALL[self.column as usize];
+    if self.descending { down } else { up }
+  }
+
+  #[must_use]
+  pub fn called(word: &str) -> Option<Self> {
+    let (column, descending) = Self::ALL.iter().find_map(|(column, up, down)| {
+      (word == *up || word == *down).then_some((*column, word == *down))
+    })?;
+    Some(Self { column, descending })
+  }
 }
 
 /// Compares names with their numbers read as numbers: `2.txt` before

@@ -5,6 +5,7 @@
 pub mod about;
 pub mod folder;
 pub mod format;
+pub mod groups;
 pub mod helper;
 pub mod job;
 pub mod looks;

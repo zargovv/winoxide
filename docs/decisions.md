@@ -330,3 +330,17 @@ still hold us.
     The window that owns the clipboard goes at once, as others would wait for its answer when they copy something.
 109. **A saved frame goes beside its video**, named for its time, as with Windows' Photos, and never over another
     file. Into Pictures only where nothing can be written there. A photo has no "Save": it is a file already.
+110. **Groups are bands of the layout.** Each starts a row of its own under its heading, and the arrows go
+    through them as they are seen. Without groups the list is one band, so there is one way to place, find
+    and select rows.
+111. **What was cut or copied stays marked until the clipboard changes.** Its sequence number tells, and is
+    read without opening the clipboard, which another program may hold.
+112. **A rename shows at once.** The row has its new name before Windows has done it, and opening it waits
+    for the rename instead of going into a folder of the old name, which may be gone by then.
+113. **The Alt+Tab pictures grow with the panel.** They are Windows' and placed by hand, so they get the
+    panel's scale each frame and come with it, rather than waiting for it in their final places.
+114. **A sort belongs to its folder alone.** It went with the tab into every folder; a view goes to the folders
+    below, but sorting Downloads by date says nothing about what is in it.
+115. **The taskbar's icons don't move while it is tucked away.** A nudge is speed given to a spring, and
+    nothing spent it while the icons weren't drawn: all of them played at once when it came out. Now there
+    is none while it is away, and what was left is put at rest when it comes back.

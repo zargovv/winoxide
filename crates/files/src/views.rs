@@ -1,6 +1,7 @@
 //! How the folder is shown: the switch for it, and the views made of pictures.
 
 use files_core::Entry;
+use files_core::groups::{Group, Kind};
 use files_core::views::{self, Layout, View};
 use gpui::{
   AnyElement, AppContext as _, Context, Corners, DispatchPhase, Edges, InteractiveElement as _,
@@ -42,8 +43,8 @@ pub fn shortcut(view: View) -> &'static str {
 fn side(view: View) -> f32 {
   match view {
     View::Details => 18.0,
-    View::Grid => 64.0,
-    View::Large => 128.0,
+    View::Grid => 80.0,
+    View::Large => 144.0,
   }
 }
 
@@ -59,8 +60,42 @@ impl Explorer {
   pub fn lay_out(&mut self, window: &Window) {
     // Known before the list has been drawn, and while the window is resized.
     let width = f32::from(window.viewport_size().width) - SIDEBAR;
-    self.layout = Layout::new(self.view, width);
+    let layout = Layout::new(self.view, width);
+    self.layout = if self.spans.is_empty() {
+      layout
+    } else {
+      layout.banded(self.spans.iter().map(|s| (s.start, s.len)))
+    };
     self.scale = window.scale_factor();
+  }
+
+  /// Puts this folder's entries, and those of the folders below, in groups.
+  pub fn group_by(&mut self, group: Group, cx: &mut Context<Self>) {
+    if group == self.group {
+      return;
+    }
+    views::set_grouping(&self.path, group);
+    cx.background_spawn(async {
+      if let Err(e) = views::save_groups() {
+        eprintln!("explorer: the groups aren't remembered: {e}");
+      }
+    })
+    .detach();
+    self.group = group;
+    self.shut.clear();
+    self.refilter();
+    cx.notify();
+  }
+
+  /// Folds a group away, or opens it again.
+  pub fn fold_group(&mut self, kind: &Kind, cx: &mut Context<Self>) {
+    if let Some(at) = self.shut.iter().position(|k| k == kind) {
+      self.shut.remove(at);
+    } else {
+      self.shut.push(kind.clone());
+    }
+    self.refilter();
+    cx.notify();
   }
 
   /// Shows this folder, and those below it, another way.
@@ -75,13 +110,14 @@ impl Explorer {
       }
     })
     .detach();
-    let (was, tall) = (self.layout, self.view_height());
+    let (was, tall) = (self.layout.clone(), self.view_height());
     let down = -f32::from(self.list.offset().y);
     // What is selected stays in view if it was, or else what is at the top.
     let in_view = |i: &usize| (down - was.tall..down + tall).contains(&was.at(*i).1);
     let top = ((down / was.tall).max(0.0) as usize) * was.columns;
     let keep = self.lead_at().filter(in_view).unwrap_or(top);
     let now = Layout::new(view, was.wide * was.columns as f32 + views::SIDE * 2.0);
+    let now = now.banded(was.bands.iter().map(|b| (b.start, b.len)));
     let at = (was.at(keep).1 - down).min(tall - now.tall).max(0.0);
     let most = (now.height(self.shown.len()) - tall).max(0.0);
     let down = if down <= 0.0 && keep == 0 {
@@ -214,6 +250,8 @@ impl Explorer {
     let renaming = self.renaming.as_ref().is_some_and(|r| r.name == entry.name);
     let side = side(self.view);
     let picture = self.portrait(entry, &path, i, side);
+    let faded = self.cut_fade(entry);
+    let badge = self.badge(entry, 20.0);
     let held = cx.listener(|this: &mut Self, _: &gpui::MouseDownEvent, _, _| {
       this.press = Press::Name;
     });
@@ -264,8 +302,10 @@ impl Explorer {
         .child(
           div()
             .id("picture")
+            .relative()
             .on_mouse_down(MouseButton::Left, held)
-            .child(picture),
+            .child(div().opacity(faded).child(picture))
+            .children(badge),
         ),
     )
     .child(
