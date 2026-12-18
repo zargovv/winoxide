@@ -556,11 +556,11 @@ impl State {
     self.ask_key();
   }
 
-  /// Under something that fills a screen, and beside Windows' own bar, the key
-  /// is Windows'. So it is while Windows' own Start or search is open: it
-  /// closes them.
+  /// Beside Windows' own bar, the key is Windows'. So it is while Windows' own
+  /// Start or search is open: it closes them. Over something that fills a
+  /// screen, a game too, it opens ours, as Windows' would open there.
   fn ask_key(&self) {
-    let free = self.seen.filled.is_none() && !self.seen.start && !self.lent;
+    let free = !self.seen.start && !self.lent;
     WinKey::ask(self.listener_of_key.is_some() && free);
   }
 
@@ -1710,7 +1710,7 @@ impl State {
     );
   }
 
-  /// For `TASKBAR_DEMO`, on the main screen: `apart`, `together`, `tuck`, `keep`, `stretch`, `all`, `own`; `click 2`, `menu 2`, `menu start`: the
+  /// For `TASKBAR_DEMO`, on the main screen: `apart`, `together`, `tuck`, `keep`, `stretch`, `all`, `own`, `winkey`; `click 2`, `menu 2`, `menu start`: the
   /// third app; `front 2`: as if it was in front; `key down`; `over`: the pointer is there; `out`;
   /// `name app:…`: the pointer rests on something; `pop`: the tray's popup; `grab app 1`, `grab tray 0`,
   /// `media playing`, `media paused`, `media other`, `media none`: as if the first app did;
@@ -1720,6 +1720,8 @@ impl State {
     match step {
       "apart" | "together" => self.choose(step == "apart", self.when, cx),
       "all" | "own" => self.show_all(step == "all", cx),
+      // As the Windows key would.
+      "winkey" => self.start_pressed(cx),
       "tuck" => self.choose(self.apart, When::Tuck, cx),
       "keep" => self.choose(self.apart, When::Keep, cx),
       "stretch" => self.choose(self.apart, When::Stretch, cx),

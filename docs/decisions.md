@@ -344,3 +344,6 @@ still hold us.
 115. **The taskbar's icons don't move while it is tucked away.** A nudge is speed given to a spring, and
     nothing spent it while the icons weren't drawn: all of them played at once when it came out. Now there
     is none while it is away, and what was left is put at rest when it comes back.
+116. **The Windows key opens our Start over a full-screen window too**, a game's as well: the bar comes out
+    with it there, over the window, and goes again with it, as Windows' own Start would. The key was left to
+    Windows then, which opened its own. Alt+Tab is still Windows' in a game.

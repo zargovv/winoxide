@@ -705,7 +705,9 @@ impl View {
   /// Whether the bar is to step aside, and whether altogether.
   pub(crate) fn steps_aside(&self, cx: &Context<Self>) -> (bool, bool) {
     let s = self.state.read(cx);
-    let away = s.lent || s.seen.filled == Some(self.monitor.index);
+    // Over what fills the screen it comes out with its Start, and only then.
+    let filled = s.seen.filled == Some(self.monitor.index) && !self.starts();
+    let away = s.lent || filled;
     // Under a menu of ours, Winoxide's too, it stays as it is.
     let wanted = self.near || self.busy() || s.seen.start || s.seen.ours && self.out;
     let over = || {
