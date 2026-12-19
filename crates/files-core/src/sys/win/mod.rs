@@ -255,3 +255,23 @@ fn text(units: &[u16]) -> String {
 fn wide(path: &Path) -> HSTRING {
   HSTRING::from(path.as_os_str())
 }
+
+/// The window seen at a point of the screen, in its pixels: the whole window,
+/// not a part of it. 0 where there is none.
+#[must_use]
+pub fn window_at(x: f32, y: f32) -> isize {
+  use windows::Win32::Foundation::POINT;
+  use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+  let at = POINT {
+    x: x.round() as i32,
+    y: y.round() as i32,
+  };
+  // SAFETY: only asks; the handles are not kept.
+  unsafe {
+    let hit = WindowFromPoint(at);
+    if hit.is_invalid() {
+      return 0;
+    }
+    GetAncestor(hit, GA_ROOT).0 as isize
+  }
+}

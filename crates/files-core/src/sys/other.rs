@@ -172,3 +172,9 @@ pub fn disk(root: &Path) -> Option<Disk> {
     free,
   })
 }
+
+/// The window seen at a point of the screen: not known here.
+#[must_use]
+pub fn window_at(_x: f32, _y: f32) -> isize {
+  0
+}

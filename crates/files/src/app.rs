@@ -13,7 +13,7 @@ use files_core::groups::{self, Group, Span};
 use files_core::helper::{Helpers, Running};
 use files_core::job::{Job, Word};
 use files_core::order::{self, Column, Sort};
-use files_core::path::{bad_name, typed};
+use files_core::path::bad_name;
 use files_core::pins::{self, Edit};
 use files_core::selection::{Reach, Selection};
 use files_core::session::{self, Session};
@@ -30,6 +30,7 @@ use lithe::{Anchors, Host, Motion, Pointer, Scrollbars, TextField, TextFieldEven
 use look::{AskHost as _, Asked, FONT, Menus, Pressed, Reply, Theme, Wave};
 use plugin::{At, More};
 
+use crate::address::Address;
 use crate::drag::{Aim, describe, title};
 use crate::menu::{Do, MenuOf, Offered};
 use crate::pictures::{Fetched, Pictures};
@@ -82,11 +83,6 @@ enum Wish {
 
 pub struct Renaming {
   pub name: OsString,
-  pub field: Entity<TextField>,
-  _sub: Subscription,
-}
-
-pub struct Address {
   pub field: Entity<TextField>,
   _sub: Subscription,
 }
@@ -1092,36 +1088,6 @@ impl Explorer {
     );
   }
 
-  pub fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let style = self.theme.search();
-    let field = cx.new(|cx| TextField::new(style, window, cx));
-    let text = self.path.display().to_string();
-    field.update(cx, |f, cx| {
-      f.set_text(&text, cx);
-      f.select_everything(cx);
-    });
-    let handle = field.read(cx).focus_handle(cx);
-    window.focus(&handle, cx);
-    let sub = cx.subscribe_in(
-      &field,
-      window,
-      |this, field, e: &TextFieldEvent, window, cx| {
-        if matches!(e, TextFieldEvent::Submitted) {
-          let to = typed(field.read(cx).text());
-          this.address = None;
-          window.focus(&this.focus, cx);
-          match to {
-            Some(to) => this.go(&to, cx),
-            None => this.tell(r"Type a full path, such as C:\Users", cx),
-          }
-          cx.notify();
-        }
-      },
-    );
-    self.address = Some(Address { field, _sub: sub });
-    cx.notify();
-  }
-
   /// Another window, at this folder.
   pub fn new_window(&self, at: &Path) {
     self.more.window(at.to_path_buf());
@@ -1397,6 +1363,9 @@ impl Explorer {
     if self.demo_sheet(name, arg, cx) {
       return cx.notify();
     }
+    if self.demo_typing(name, arg, cx) {
+      return cx.notify();
+    }
     match name {
       "go" => self.go(Path::new(arg), cx),
       "back" => self.go_back(cx),
@@ -1489,6 +1458,25 @@ impl Explorer {
     cx.notify();
   }
 
+  /// Steps for the path typed in and for tabs carried between windows.
+  fn demo_typing(&mut self, name: &str, arg: &str, cx: &mut Context<Self>) -> bool {
+    match name {
+      "leave" => self.wish = Some(Wish::Settle),
+      "typed" => self.type_address(arg, cx),
+      "offer" => drop(self.step_offer(arg.parse().unwrap_or(1), cx)),
+      "complete" => drop(self.complete_offer(cx)),
+      "window" => self.new_window(&self.path.join(arg)),
+      // The tab held so far over another window's bar, from its left.
+      "pullover" => {
+        if let Some(at) = self.over_other(arg.parse().unwrap_or(0.0)) {
+          self.pull_tab(at, cx);
+        }
+      }
+      _ => return false,
+    }
+    true
+  }
+
   fn pressed(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
     self.press = Press::Plain;
     // Beside the question, on the window's title bar: a no, too.
@@ -1502,7 +1490,9 @@ impl Explorer {
       cx.notify();
     }
     if (self.renaming.is_some() && !self.anchors.contains("rename", at))
-      || (self.address.is_some() && !self.anchors.contains("address", at))
+      || (self.address.is_some()
+        && !self.anchors.contains("address", at)
+        && !self.anchors.contains("address-list", at))
     {
       self.wish = Some(Wish::Settle);
       cx.notify();

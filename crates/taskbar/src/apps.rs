@@ -24,9 +24,11 @@ pub fn is_file(id: &str) -> bool {
 /// Whether an app is known by an id of its own, and not just as a program.
 /// What Windows' list says of that id is then what the user means: the same
 /// program may be several apps, such as a browser and its private windows.
+/// A file pinned in Start has no id: `shell:AppsFolder\` alone is the folder
+/// of all apps, which opened instead of it.
 #[must_use]
 pub fn goes_by_id(app: &str, program: &str) -> bool {
-  program.is_empty() || !is_file(app) && !app.eq_ignore_ascii_case(program)
+  !app.is_empty() && (program.is_empty() || !is_file(app) && !app.eq_ignore_ascii_case(program))
 }
 
 impl App {
@@ -189,6 +191,7 @@ mod tests {
       "known as a program only"
     );
     assert!(!goes_by_id(r"c:\other.exe", fox));
+    assert!(!goes_by_id("", fox), "a file pinned in Start");
   }
 
   #[test]

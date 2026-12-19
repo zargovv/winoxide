@@ -52,10 +52,16 @@ name; `Ctrl+H` shows hidden files. Tabs: `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`,
 folder, by Back or Up, what was selected there is again, as far down as it was.
 Views: `Ctrl+Shift+1`…`3` or `Ctrl`+wheel for details, a grid and large pictures.
 A folder keeps the one chosen for it, and those below it have it too; the same goes for
-"Group by" (date, type, size) in the folder's menu. Tabs are dragged to move them, and off the bar
+"Group by" (date, type, size) in the folder's menu. Tabs are dragged to move them, onto another
+Explorer window's bar to move them there (the window it was the last tab of closes), and off the bar
 into a window of their own. A folder keeps the order it was sorted in, for itself only.
 A click on the tab that is shown scrolls to the top. Closed and opened again, also with
 Winoxide itself, it has the same tabs, as far down, in the same place.
+A click on the path (or `Ctrl+L`, `F4`) types one. Instead of a whole path a place can be named:
+`downloads`, `appdata`, `temp`, `program files`, a folder of the one shown, or any variable that
+holds a folder, followed by more of the path if wanted (`appdata\Microsoft`). What a name means is
+listed under the field as it is typed: `↑`/`↓` choose, `Tab` writes it out, `Enter` goes. `%APPDATA%`,
+`$env:APPDATA`, `$APPDATA` and `~` work too.
 
 **Viewer** shows photos and videos. Explorer opens them in it, which can be switched off under
 Explorer in the menu; Windows' default apps stay as they are. It reads what Windows has codecs for, the graphics

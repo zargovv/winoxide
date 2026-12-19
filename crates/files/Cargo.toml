@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+raw-window-handle = "0.6"
 files-core.workspace = true
 icons.workspace = true
 look.workspace = true

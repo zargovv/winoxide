@@ -124,7 +124,14 @@ leads somewhere by itself.
 - What was cut or copied wears a small badge (scissors or copy) in every window, and a cut
   picture is faded, as in Windows, until something else is put on the clipboard.
 - A tab is dragged like a pin. Pulled well below the bar, it fades; let go there, it opens in
-  a window of its own.
+  a window of its own. Over another Explorer window's bar, the tabs there make room and it is shown
+  there under the pointer, lifted; let go, it lands there with all it had, and that window comes forward.
+- Typing a path, the parts fold into its text: each name glides to where it is written, each
+  chevron turns into a backslash, all of it chosen. Leaving, the text comes apart into the parts.
+  The field has an accent edge while it is typed in.
+- Names come before syntax: a place is typed by its name, and what a name means is listed under the
+  field with the folder it is, before going there. Variables are offered by the names people call
+  them ("Local AppData"), with the variable beside it.
 - The folder's name above the list is the folder: a right click on it opens the folder's menu.
 - A folder opened while it is being renamed opens under its new name once that is done.
 - What we don't do yet is one click away in Windows Explorer.

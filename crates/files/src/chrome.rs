@@ -10,9 +10,10 @@ use gpui::{
   prelude::FluentBuilder as _, px,
 };
 use lithe::widgets::icon;
-use lithe::{hp, interactive, layer, mix, press_scale};
+use lithe::{SpringCfg, hp, interactive, layer, mix, press_scale};
 use look::{FONT, Face, Tone};
 
+use crate::address::ramp;
 use crate::app::{Explorer, on_press};
 
 pub const SIDEBAR: f32 = 200.0;
@@ -20,11 +21,11 @@ const TOOLBAR: f32 = 42.0;
 const SEARCH: f32 = 230.0;
 /// What a part of the path adds to its name, the widest it gets, and what is
 /// between two.
-const CRUMB: f32 = 14.0;
+pub const CRUMB: f32 = 14.0;
 const CRUMB_MAX: f32 = 180.0;
 /// The "…" for those that don't fit.
 const ABOVE: f32 = 28.0;
-const BETWEEN: f32 = 12.0;
+pub const BETWEEN: f32 = 12.0;
 /// Of the path's field, always left to click on to type.
 const TYPING: f32 = 40.0;
 
@@ -102,52 +103,107 @@ impl Explorer {
   }
 
   /// The path: every part opens and takes files; the rest of the field is
-  /// for typing one.
+  /// for typing one. Typing, the parts fold into the text of the path.
   fn address(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
     let t = self.theme;
-    let field = div()
-      .id("address")
-      .relative()
-      .flex_1()
-      .min_w_0()
-      .h(px(30.))
-      .px(px(4.))
-      .flex()
-      .items_center()
-      .rounded(px(8.))
-      .bg(t.field)
-      .occlude();
-    if let Some(a) = &self.address {
-      return field
-        .px(px(10.))
-        .child(self.anchors.track("address"))
-        .child(div().flex_1().min_w_0().child(a.field.clone()))
-        .into_any_element();
-    }
+    let typing = self.address.is_some();
+    let p = self.m.spring(
+      "address:edit",
+      f32::from(u8::from(typing)),
+      SpringCfg::DEFAULT,
+    );
     let mut parts = crumbs(&self.path);
     let widths: Vec<f32> = parts.iter().map(|(name, _)| wide(name, window)).collect();
     let around = SIDEBAR + 16.0 + 10.0 + SEARCH + 8.0 + TYPING;
     let room = f32::from(window.viewport_size().width) - around;
     self.folded = folded(&widths, room);
-    parts.drain(..self.folded);
-    let last = parts.len().saturating_sub(1);
-    let mut row = div().flex().items_center().min_w_0().overflow_hidden();
-    if self.folded > 0 {
-      row = row
-        .child(self.above(cx))
-        .child(icon("chevron", 12.0, t.faint).flex_none());
+    let segs = self.segments(&widths, window);
+    // How far the field, or the parts, have taken over from the folding.
+    let (text, shown) = if segs.is_some() {
+      (ramp(p, 0.8, 1.0), ramp(1.0 - p, 0.8, 1.0))
+    } else {
+      (p, 1.0 - p)
+    };
+    let mut field = div()
+      .id("address")
+      .relative()
+      .flex_1()
+      .min_w_0()
+      .h(px(30.))
+      .rounded(px(8.))
+      .bg(t.field)
+      .occlude()
+      .child(self.anchors.track("address"));
+    if p > 0.01 {
+      field = field.child(
+        div()
+          .absolute()
+          .inset_0()
+          .rounded(px(8.))
+          .border_1()
+          .border_color(t.accent.opacity(0.55 * p.clamp(0.0, 1.0))),
+      );
     }
-    for (i, (name, path)) in parts.into_iter().enumerate() {
-      row = row
-        .when(i > 0, |d| {
-          d.child(icon("chevron", 12.0, t.faint).flex_none())
-        })
-        .child(self.crumb(name, &path, i == last, cx));
+    if let Some(a) = &self.address {
+      let input = div()
+        .absolute()
+        .inset_0()
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .child(div().flex_1().min_w_0().child(a.field.clone()));
+      field = field
+        .child(layer(input).opacity(text).blur((1.0 - text) * 4.0))
+        .capture_action(cx.listener(|this, _: &lithe::text_field::Up, _, cx| {
+          if this.step_offer(-1, cx) {
+            cx.stop_propagation();
+          }
+        }))
+        .capture_action(cx.listener(|this, _: &lithe::text_field::Down, _, cx| {
+          if this.step_offer(1, cx) {
+            cx.stop_propagation();
+          }
+        }))
+        .capture_action(
+          cx.listener(|this, _: &lithe::text_field::NextField, _, cx| {
+            if this.complete_offer(cx) {
+              cx.stop_propagation();
+            }
+          }),
+        );
+    } else {
+      parts.drain(..self.folded);
+      let last = parts.len().saturating_sub(1);
+      let mut row = div().flex().items_center().min_w_0().overflow_hidden();
+      if self.folded > 0 {
+        row = row
+          .child(self.above(cx))
+          .child(icon("chevron", 12.0, t.faint).flex_none());
+      }
+      for (i, (name, path)) in parts.into_iter().enumerate() {
+        row = row
+          .when(i > 0, |d| {
+            d.child(icon("chevron", 12.0, t.faint).flex_none())
+          })
+          .child(self.crumb(name, &path, i == last, cx));
+      }
+      let row = div()
+        .absolute()
+        .inset_0()
+        .px(px(4.))
+        .flex()
+        .items_center()
+        .child(row);
+      field = field
+        .on_click(cx.listener(|this, _, window, cx| this.edit_address(window, cx)))
+        .child(layer(row).opacity(shown).blur((1.0 - shown) * 4.0));
     }
-    field
-      .on_click(cx.listener(|this, _, window, cx| this.edit_address(window, cx)))
-      .child(row)
-      .into_any_element()
+    if let Some((segs, whole)) = segs.filter(|_| p > 0.01 && p < 0.99) {
+      let between = 1.0 - text.max(shown);
+      let folding = self.fold_parts(&segs, whole, p, typing);
+      field = field.child(layer(folding).opacity(between));
+    }
+    field.children(self.address_list(cx)).into_any_element()
   }
 
   /// What stands for the folders the path has no room for, and shows them.

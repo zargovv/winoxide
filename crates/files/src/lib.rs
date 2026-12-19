@@ -1,5 +1,6 @@
 //! Winoxide Explorer: find a file, open it, put it somewhere else.
 
+mod address;
 mod app;
 mod chrome;
 mod drag;

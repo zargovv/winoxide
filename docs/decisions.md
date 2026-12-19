@@ -385,3 +385,12 @@ still hold us.
 126. **A size limit sets the bitrate.** "Under 25 MB" is turned into bits a second from the length, less
     the sound and a little for the container, rather than encoding twice: an encoder that keeps to its
     average lands near it, and under it with the margin.
+127. **A tab moves between windows by being carried there.** While it is held, the window it is over
+    is asked of Windows (the one seen in front at the pointer), and that Explorer window draws it in
+    its bar, as all the windows live on one thread; nothing is sent between processes. Let go, the
+    tab goes as it was, history, choice and place in the list, and isn't kept to be reopened where
+    it came from. A window whose last tab left closes.
+128. **The address takes names before variables.** `%APPDATA%` is how Windows writes it, not how
+    people think of it: a place's name, a folder here, or a variable's name alone goes there, and is
+    listed with the folder it means while it is typed. Every usual spelling of a variable still
+    works. Which variables hold folders is asked of the disk off the window's thread.

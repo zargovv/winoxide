@@ -1188,6 +1188,7 @@ dependencies = [
  "lithe",
  "look",
  "plugin",
+ "raw-window-handle",
  "viewer-core",
 ]
 
@@ -2542,6 +2543,7 @@ name = "lithe"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "image",
  "lithe-motion",
  "raw-window-handle",
  "unicode-segmentation",

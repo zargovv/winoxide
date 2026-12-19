@@ -12,7 +12,7 @@ use files_core::selection::Selection;
 use files_core::session::{Page, Place, Session};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-  AnyElement, App, AppContext as _, Bounds, Context, DragMoveEvent, ExternalPaths,
+  AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, DragMoveEvent, ExternalPaths,
   InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
   ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
   WindowBounds, WindowControlArea, div, point, px, size,
@@ -25,6 +25,8 @@ use lithe::{
 use plugin::At;
 
 use crate::app::{Explorer, SORT, on_press};
+
+mod moving;
 use crate::drag::{Dragged, title};
 
 pub const BAR: f32 = 42.0;
@@ -66,6 +68,10 @@ struct Grab {
   x: f32,
   moved: bool,
   speed: VelocityTracker,
+  /// Where the pointer has it, from its left edge.
+  offset: f32,
+  /// Another window whose bar it is over.
+  over: Option<AnyWindowHandle>,
 }
 
 impl Grab {
@@ -171,6 +177,10 @@ pub struct Tabs {
   grab: Option<Grab>,
   /// A drag ended on a tab: the click that comes with it is no click.
   carried: bool,
+  /// A tab from another window over the bar, and the room made for it.
+  coming: Option<moving::Coming>,
+  gap: Option<usize>,
+  screen: moving::Screen,
 }
 
 impl Default for Tabs {
@@ -187,6 +197,9 @@ impl Default for Tabs {
       seen: None,
       grab: None,
       carried: false,
+      coming: None,
+      gap: None,
+      screen: moving::Screen::default(),
     }
   }
 }
@@ -398,11 +411,11 @@ impl Explorer {
       window.remove_window();
       return;
     }
-    self.drop_tab(at, cx);
+    self.drop_tab(at, true, cx);
   }
 
-  /// Closes a tab that isn't the last.
-  fn drop_tab(&mut self, at: usize, cx: &mut Context<Self>) {
+  /// Closes a tab that isn't the last, to be opened again or moved elsewhere.
+  fn drop_tab(&mut self, at: usize, remember: bool, cx: &mut Context<Self>) {
     if at >= self.tabs.all.len() || self.tabs.all.len() == 1 {
       return;
     }
@@ -417,7 +430,9 @@ impl Explorer {
       x: self.m.value(key(tab.id)).unwrap_or(0.0),
       width: self.m.value(key(tab.id).join(":w")).unwrap_or(WIDEST),
     });
-    self.tabs.closed.push(tab);
+    if remember {
+      self.tabs.closed.push(tab);
+    }
     if self.tabs.closed.len() > REMEMBERED {
       self.tabs.closed.remove(0);
     }
@@ -459,6 +474,7 @@ impl Explorer {
   pub fn take_tab(&mut self, id: u64, at: Point<Pixels>) {
     self.tabs.carried = false;
     let x = self.m.value(key(id)).unwrap_or(0.0);
+    let scroll = self.m.value("tab-scroll").unwrap_or(self.tabs.scroll);
     self.tabs.grab = Some(Grab {
       id,
       from: at,
@@ -466,6 +482,8 @@ impl Explorer {
       x,
       moved: false,
       speed: VelocityTracker::default(),
+      offset: f32::from(at.x) - LEFT - (x - scroll),
+      over: None,
     });
   }
 
@@ -479,6 +497,7 @@ impl Explorer {
       // It is carried now, not pressed.
       self.ptr.pressed = None;
     }
+    self.seek_window(cx);
     cx.notify();
   }
 
@@ -496,6 +515,11 @@ impl Explorer {
     let Some(at) = self.tabs.all.iter().position(|t| t.id == g.id) else {
       return;
     };
+    if let Some(to) = g.over
+      && self.hand_over(at, to, cx)
+    {
+      return;
+    }
     if g.torn() && self.tabs.all.len() > 1 {
       let path = if at == self.tabs.at {
         self.path.clone()
@@ -503,7 +527,7 @@ impl Explorer {
         self.tabs.all[at].path.clone()
       };
       self.new_window(&path);
-      self.drop_tab(at, cx);
+      self.drop_tab(at, false, cx);
       return;
     }
     let (speed, _) = g.speed.velocity();
@@ -571,8 +595,11 @@ impl Explorer {
     if !cx.has_active_drag() {
       self.tabs.held = None;
     }
+    self.note_bar(window);
     let room = f32::from(window.viewport_size().width) - LEFT - caption_width() - PLUS - GAP - FREE;
-    let share = share(self.tabs.all.len(), room);
+    let n = self.tabs.all.len();
+    let arriving = self.tabs.coming.as_ref().filter(|c| c.here).map(|c| c.x);
+    let share = share(n + usize::from(arriving.is_some()), room);
     let width = share.width;
     self.follow_tab(width);
     let shown = self.tabs.at;
@@ -584,6 +611,11 @@ impl Explorer {
     let scroll = self
       .m
       .px("tab-scroll", self.tabs.scroll, SpringCfg::DEFAULT);
+    // Room for a tab from another window where it would go.
+    self.tabs.gap = arriving.map(|x| {
+      let at = (x - LEFT + scroll) / (width + GAP);
+      (at.round().max(0.0) as usize).min(n)
+    });
     let strip = self.strip(width, scroll, cx);
     let view = self.m.px("tab-view", share.view, SpringCfg::DEFAULT);
     let plus_at = LEFT + view;
@@ -646,7 +678,7 @@ impl Explorer {
     // Under the one shown, even while it is carried.
     let held = carried.filter(|id| *id == self.tabs.all[shown].id);
     let to = held.and_then(|id| self.m.value(key(id)));
-    let to = to.unwrap_or(shown as f32 * (width + GAP));
+    let to = to.unwrap_or(self.slot(shown) as f32 * (width + GAP));
     let x = self.m.px("tab-pill", to, SpringCfg::DEFAULT) - scroll;
     let wide = self.m.px("tab-pill:w", width, SpringCfg::DEFAULT);
     strip = strip.child(
@@ -705,7 +737,51 @@ impl Explorer {
         strip = strip.child(tab);
       }
     }
-    strip.children(over)
+    let arriving = self.arriving(width);
+    strip.children(over).children(arriving)
+  }
+
+  /// Where a tab goes in the strip: after the room made for one coming.
+  fn slot(&self, at: usize) -> usize {
+    at + usize::from(self.tabs.gap.is_some_and(|gap| at >= gap))
+  }
+
+  /// A tab from another window, under the pointer, lifted.
+  fn arriving(&mut self, width: f32) -> Option<AnyElement> {
+    let t = self.theme;
+    let c = self.tabs.coming.as_ref()?;
+    let (name, x, here) = (c.name.clone(), c.x - LEFT, c.here);
+    let p = self.m.spring_from(
+      "tab-coming",
+      0.0,
+      f32::from(u8::from(here)),
+      SpringCfg::SNAPPY,
+    );
+    if !here && p < 0.01 {
+      self.tabs.coming = None;
+      self.m.forget("tab-coming");
+      return None;
+    }
+    let face = self.tab_face(&name, 1.0, None);
+    let body = div()
+      .size_full()
+      .rounded(px(8.))
+      .bg(t.raised)
+      .shadow(vec![look::shadow(t.shadow, 0.5)])
+      .child(face);
+    let el = layer(
+      div()
+        .absolute()
+        .left(px(x.round()))
+        .top(px((BAR - TALL) / 2.0))
+        .w(px(width.round()))
+        .h(px(TALL))
+        .child(body),
+    )
+    .offset(x - x.round(), 0.0)
+    .scale(0.92 + 0.11 * p)
+    .opacity(p.clamp(0.0, 1.0));
+    Some(el.into_any_element())
   }
 
   /// The wheel over the tabs moves them, whichever way it turns.
@@ -795,7 +871,10 @@ impl Explorer {
     let k = key(id);
     let grab = self.tabs.grab.as_ref().filter(|g| g.moved && g.id == id);
     let (torn, down) = grab.map_or((false, 0.0), |g| {
-      (g.torn(), rubber_band(f32::from(g.at.y - g.from.y), 8.0))
+      (
+        g.torn() || g.over.is_some(),
+        rubber_band(f32::from(g.at.y - g.from.y), 8.0),
+      )
     });
     let held = f32::from(u8::from(grab.is_some()));
     Carried {
@@ -857,7 +936,7 @@ impl Explorer {
       .is_some_and(|g| g.moved && g.id == id);
     // Where the pointer has it, or its place.
     let to = carried.then(|| self.m.value(k)).flatten();
-    let to = to.unwrap_or(at as f32 * (width + GAP));
+    let to = to.unwrap_or(self.slot(at) as f32 * (width + GAP));
     let x = self.m.px(k, to, SpringCfg::DEFAULT) - scroll;
     let wide = self.m.px(k.join(":w"), width, SpringCfg::DEFAULT);
     // The first ones are there with the window.

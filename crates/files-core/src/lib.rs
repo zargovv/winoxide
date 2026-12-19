@@ -9,6 +9,7 @@ pub mod groups;
 pub mod helper;
 pub mod job;
 pub mod looks;
+pub mod names;
 pub mod order;
 pub mod path;
 pub mod pins;

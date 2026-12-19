@@ -111,7 +111,11 @@ fn is_listed(app: &str) -> bool {
 /// In words for the user.
 pub fn launch(app: &str, program: &str) -> Result<(), String> {
   icons::prepare();
-  let by_id = program.is_empty() || app.contains('!') || goes_by_id(app, program) && is_listed(app);
+  if app.is_empty() && program.is_empty() {
+    return Err("It isn't where it was. It may have been moved or removed.".into());
+  }
+  let by_id =
+    goes_by_id(app, program) && (program.is_empty() || app.contains('!') || is_listed(app));
   let what = if by_id {
     HSTRING::from(format!(r"shell:AppsFolder\{app}"))
   } else {
