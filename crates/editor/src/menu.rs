@@ -29,8 +29,14 @@ pub enum Do {
   Height(u32),
   Most(u64),
   Loudness,
+  Apart(bool),
   Export,
   Reveal,
+  Open,
+  Save,
+  SaveAs,
+  New,
+  ShowProject,
 }
 
 /// A row that leads to more.
@@ -124,6 +130,28 @@ impl Editor {
   }
 
   /// The export's choices, then Export itself.
+  /// What can be done with the project as a whole, under its name.
+  pub fn project_menu(&mut self, cx: &mut Context<Self>) {
+    let mut rows = vec![
+      MenuItem::new("open", "Open…", Do::Open).hint("Ctrl+O"),
+      MenuItem::new("save", "Save", Do::Save).hint("Ctrl+S"),
+      MenuItem::new("save", "Save as…", Do::SaveAs).hint("Ctrl+Shift+S"),
+      MenuItem::new("plus", "New project", Do::New)
+        .hint("Ctrl+N")
+        .apart(),
+    ];
+    if self.kept.file.is_some() {
+      rows.push(MenuItem::new("folder", "Show in Explorer", Do::ShowProject));
+    }
+    let contents = Contents {
+      strip: Vec::new(),
+      rows,
+    };
+    let name = self.name_cell.get();
+    self.menus.open_beside(name, lithe::Line::Start, contents);
+    cx.notify();
+  }
+
   pub fn export_menu(&mut self, cx: &mut Context<Self>) {
     let contents = self.export_contents();
     let button = self.export_cell.get();
@@ -163,6 +191,14 @@ impl Editor {
         heights,
       ));
       rows.push(leads("disk", Choice::limit_name(c.most), limits));
+    }
+    if editor_core::plan::holds_tracks(c.format) && self.sound_tracks() > 1 {
+      let ways = vec![
+        tick(!c.apart, "Mixed into one".into(), Do::Apart(false)),
+        tick(c.apart, "Each as its own track".into(), Do::Apart(true)),
+      ];
+      let now = if c.apart { "each its own" } else { "mixed" };
+      rows.push(leads("music", format!("Sound tracks: {now}"), ways));
     }
     rows.push(tick(
       c.normalize,
@@ -205,8 +241,21 @@ impl Editor {
         self.choose(|c| c.normalize = !c.normalize, cx);
         return self.reopen_export(cx);
       }
+      Do::Apart(on) => {
+        self.choose(|c| c.apart = on, cx);
+        return self.reopen_export(cx);
+      }
       Do::Export => self.export(cx),
       Do::Reveal => self.reveal(),
+      Do::Open => self.pick(cx),
+      Do::Save => self.save(false, cx),
+      Do::SaveAs => self.save(true, cx),
+      Do::New => self.home.open("editor", true),
+      Do::ShowProject => {
+        if let Some(at) = self.kept.file.as_deref().and_then(plugin::At::file) {
+          self.home.show(at);
+        }
+      }
     }
     false
   }
@@ -252,7 +301,9 @@ impl Editor {
         "z" if held.shift => self.undo(false, cx),
         "z" => self.undo(true, cx),
         "y" => self.undo(false, cx),
-        "o" => Self::pick(cx),
+        "o" => self.pick(cx),
+        "s" => self.save(held.shift, cx),
+        "n" => self.home.open("editor", true),
         "e" => self.export(cx),
         "a" => {
           self.selected = self
@@ -290,7 +341,8 @@ impl Editor {
       "-" => self.zoom_by(1.0 / 1.5, cx),
       "\\" => {
         let width = f32::from(self.lanes_cell.get().size.width).max(100.0);
-        self.view.fit(self.project.length(), width);
+        let length = self.project.length();
+        self.move_view(Some(0.0), |v| v.fit(length, width));
         cx.notify();
       }
       _ => return,
@@ -300,8 +352,8 @@ impl Editor {
 
   /// Closer or farther about the playhead.
   pub fn zoom_by(&mut self, by: f32, cx: &mut Context<Self>) {
-    let x = self.view.x(self.at).max(0.0);
-    self.view.zoom(by, x);
+    let x = self.goal.x(self.at).max(0.0);
+    self.move_view(Some(x), |v| v.zoom(by, x));
     cx.notify();
   }
 }

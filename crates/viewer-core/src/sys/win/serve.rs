@@ -187,6 +187,11 @@ impl Show<'_> {
       }
       Tell::Copy(n) => self.keep(n, Goal::Clipboard),
       Tell::Save(n) => self.keep(n, Goal::File),
+      Tell::Voices(on) => {
+        if let (Now::Film(film), Some(films)) = (&mut self.now, &self.films) {
+          film.voices(on, films);
+        }
+      }
     }
   }
 

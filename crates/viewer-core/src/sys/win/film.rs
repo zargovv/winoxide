@@ -2,7 +2,7 @@
 //! own apps use. It reads and decodes on the graphics card where that can, and
 //! on the processor where it can't, plays the sound, and keeps both together.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,14 @@ use windows::Win32::Media::MediaFoundation::{
   MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_VERSION, MFARGB,
   MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateFile, MFSTARTUP_FULL, MFStartup,
 };
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::Media::MediaFoundation::{
+  MF_MEDIA_ENGINE_AUDIOONLY, MF_MEDIA_ENGINE_READY_HAVE_METADATA, MF_MT_MAJOR_TYPE, MF_SD_LANGUAGE,
+  MF_SD_STREAM_NAME, MFMediaType_Audio,
+};
+use windows::Win32::System::Com::StructuredStorage::{
+  PropVariantClear, PropVariantToGUID, PropVariantToStringAlloc,
+};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::core::{BSTR, Error, HSTRING, Interface as _, Result};
 
 use super::stage::{Shared, Stage};
@@ -35,6 +42,9 @@ const TELLS: Duration = Duration::from_millis(100);
 const COMES: Duration = Duration::from_millis(600);
 /// A picture comes before that much was played, in seconds.
 const BLIND: f64 = 2.0;
+/// A track of sound played beside is put back in step when it is this far
+/// off, in seconds.
+const ASTRAY: f64 = 0.12;
 pub const NO_CODEC: &str = "Windows has no codec for this video";
 
 /// Hears what happens in a player.
@@ -89,9 +99,100 @@ impl Films {
   }
 }
 
+/// One more track of sound, played beside the video by a player of its own:
+/// Windows' player hears one track of a file at a time.
+struct Companion {
+  engine: IMFMediaEngineEx,
+  /// The player's number of the stream it plays.
+  stream: u32,
+  /// Its stream is chosen: the file was read far enough for that.
+  ready: bool,
+}
+
+impl Drop for Companion {
+  fn drop(&mut self) {
+    // SAFETY: our own, and not used after that.
+    let _ = unsafe { self.engine.Shutdown() };
+  }
+}
+
+/// Plays a file from what Windows opens: as an address, some names would
+/// mean something else.
+///
+/// # Safety
+/// The player must be one that isn't shut down.
+unsafe fn give_file(engine: &IMFMediaEngineEx, path: &Path) -> Result<()> {
+  let name = HSTRING::from(path.as_os_str());
+  // SAFETY: as the caller says; the file frees itself.
+  unsafe {
+    let file = MFCreateFile(
+      MF_ACCESSMODE_READ,
+      MF_OPENMODE_FAIL_IF_NOT_EXIST,
+      MF_FILEFLAGS_NONE,
+      &name,
+    )?;
+    engine.SetSourceFromByteStream(&file, &BSTR::from_wide(&name))
+  }
+}
+
+/// Text a stream is said to have, if any.
+///
+/// # Safety
+/// The player must be one that isn't shut down.
+unsafe fn stream_text(
+  engine: &IMFMediaEngineEx,
+  stream: u32,
+  key: &windows::core::GUID,
+) -> Option<String> {
+  // SAFETY: as the caller says; what is given is freed as it was made.
+  unsafe {
+    let mut value = engine.GetStreamAttribute(stream, key).ok()?;
+    let text = PropVariantToStringAlloc(&raw const value).ok();
+    let _ = PropVariantClear(&raw mut value);
+    let text = text?;
+    let out = text.to_string().ok();
+    CoTaskMemFree(Some(text.0 as *const _));
+    out.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+  }
+}
+
+/// A file's tracks of sound: the player's numbers, and what each is called.
+///
+/// # Safety
+/// The player must be one that isn't shut down, and the file's streams known.
+unsafe fn sound_streams(engine: &IMFMediaEngineEx) -> Vec<(u32, String)> {
+  // SAFETY: as the caller says; what is given is freed as it was made.
+  unsafe {
+    let count = engine.GetNumberOfStreams().unwrap_or(0).min(64);
+    (0..count)
+      .filter(|i| {
+        let Ok(mut kind) = engine.GetStreamAttribute(*i, &MF_MT_MAJOR_TYPE) else {
+          return false;
+        };
+        let major = PropVariantToGUID(&raw const kind);
+        let _ = PropVariantClear(&raw mut kind);
+        major.is_ok_and(|m| m == MFMediaType_Audio)
+      })
+      .map(|i| {
+        let name = stream_text(engine, i, &MF_SD_STREAM_NAME)
+          .or_else(|| stream_text(engine, i, &MF_SD_LANGUAGE))
+          .unwrap_or_default();
+        (i, name)
+      })
+      .collect()
+  }
+}
+
 pub struct Film {
   n: u32,
   engine: IMFMediaEngineEx,
+  path: PathBuf,
+  sound: Sound,
+  repeat: bool,
+  /// The player's numbers of the file's tracks of sound.
+  voices: Vec<u32>,
+  /// Those heard beside the first one chosen.
+  companions: Vec<Companion>,
   /// In its own pixels, as it is to be seen. None until that is known.
   full: Option<(u32, u32)>,
   room: (u32, u32),
@@ -146,22 +247,19 @@ impl Film {
       let format = DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32;
       with.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, format)?;
       let engine: IMFMediaEngineEx = films.factory.CreateInstance(0, &with)?.cast()?;
-      // Opened here: as an address, some names would mean something else.
-      let name = HSTRING::from(path.as_os_str());
-      let file = MFCreateFile(
-        MF_ACCESSMODE_READ,
-        MF_OPENMODE_FAIL_IF_NOT_EXIST,
-        MF_FILEFLAGS_NONE,
-        &name,
-      )?;
       engine.SetLoop(repeat)?;
-      engine.SetSourceFromByteStream(&file, &BSTR::from_wide(&name))?;
+      give_file(&engine, path)?;
       engine.Play()?;
       engine
     };
-    let film = Self {
+    let mut film = Self {
       n,
       engine,
+      path: path.to_path_buf(),
+      sound,
+      repeat,
+      voices: Vec::new(),
+      companions: Vec::new(),
       full: None,
       room,
       slots: Vec::new(),
@@ -176,19 +274,119 @@ impl Film {
     Ok(film)
   }
 
-  pub fn sound(&self, sound: Sound) {
+  pub fn sound(&mut self, sound: Sound) {
+    self.sound = sound;
     // As it is heard: half the way is about half as loud.
     let volume = f64::from(sound.volume.clamp(0.0, 1.0)).powi(2);
-    // SAFETY: settings of our own player.
-    unsafe {
-      let _ = self.engine.SetVolume(volume);
-      let _ = self.engine.SetMuted(sound.muted);
+    let engines = std::iter::once(&self.engine).chain(self.companions.iter().map(|c| &c.engine));
+    for engine in engines {
+      // SAFETY: settings of our own players.
+      unsafe {
+        let _ = engine.SetVolume(volume);
+        let _ = engine.SetMuted(sound.muted);
+      }
     }
   }
 
-  pub fn repeat(&self, on: bool) {
-    // SAFETY: a setting of our own player.
-    let _ = unsafe { self.engine.SetLoop(on) };
+  pub fn repeat(&mut self, on: bool) {
+    self.repeat = on;
+    let engines = std::iter::once(&self.engine).chain(self.companions.iter().map(|c| &c.engine));
+    for engine in engines {
+      // SAFETY: a setting of our own players.
+      let _ = unsafe { engine.SetLoop(on) };
+    }
+  }
+
+  /// Which tracks of sound are heard, a bit each: the first chosen by the
+  /// video's own player, each of the others by one beside it.
+  pub fn voices(&mut self, on: u32, films: &Films) {
+    let chosen: Vec<u32> = self
+      .voices
+      .iter()
+      .enumerate()
+      .filter(|(i, _)| *i < 32 && on & (1 << i) != 0)
+      .map(|(_, s)| *s)
+      .collect();
+    let Some((&first, rest)) = chosen.split_first() else {
+      return;
+    };
+    // SAFETY: settings of our own player.
+    unsafe {
+      for &s in &self.voices {
+        let _ = self.engine.SetStreamSelection(s, s == first);
+      }
+      let _ = self.engine.ApplyStreamSelections();
+    }
+    self.companions.retain(|c| rest.contains(&c.stream));
+    for &stream in rest {
+      if self.companions.iter().any(|c| c.stream == stream) {
+        continue;
+      }
+      match self.companion(stream, films) {
+        Ok(c) => self.companions.push(c),
+        Err(e) => eprintln!("viewer: a track of sound can't be played beside: {e}"),
+      }
+    }
+    self.sound(self.sound);
+    self.follow();
+  }
+
+  fn companion(&self, stream: u32, films: &Films) -> Result<Companion> {
+    // Nobody listens to what happens in it: it follows the video.
+    let (words, _) = std::sync::mpsc::channel();
+    let ear: IMFMediaEngineNotify = Ear { n: u32::MAX, words }.into();
+    // SAFETY: the objects free themselves, and are given to each other while
+    // they are there.
+    let engine = unsafe {
+      let mut with: Option<IMFAttributes> = None;
+      MFCreateAttributes(&raw mut with, 1)?;
+      let with = with.ok_or_else(Error::empty)?;
+      with.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &ear)?;
+      let flags = MF_MEDIA_ENGINE_AUDIOONLY.0 as u32;
+      let engine: IMFMediaEngineEx = films.factory.CreateInstance(flags, &with)?.cast()?;
+      engine.SetLoop(self.repeat)?;
+      give_file(&engine, &self.path)?;
+      engine
+    };
+    Ok(Companion {
+      engine,
+      stream,
+      ready: false,
+    })
+  }
+
+  /// Keeps the tracks played beside in step with the video.
+  fn follow(&mut self) {
+    // SAFETY: only our own players.
+    unsafe {
+      let at = self.engine.GetCurrentTime();
+      let playing = self.is_playing();
+      for c in &mut self.companions {
+        let engine = &c.engine;
+        if !c.ready {
+          if engine.GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_METADATA.0 as u16 {
+            continue;
+          }
+          for s in 0..engine.GetNumberOfStreams().unwrap_or(0) {
+            let _ = engine.SetStreamSelection(s, s == c.stream);
+          }
+          let _ = engine.ApplyStreamSelections();
+          c.ready = true;
+        }
+        if at.is_finite()
+          && !engine.IsSeeking().as_bool()
+          && (engine.GetCurrentTime() - at).abs() > ASTRAY
+        {
+          let _ = engine.SetCurrentTime(at);
+        }
+        let going = !engine.IsPaused().as_bool() && !engine.IsEnded().as_bool();
+        if playing && !going {
+          let _ = engine.Play();
+        } else if !playing && going {
+          let _ = engine.Pause();
+        }
+      }
+    }
   }
 
   pub fn play(&mut self, on: bool) {
@@ -206,6 +404,7 @@ impl Film {
     }
     self.told = None;
     self.lively = Instant::now() + COMES;
+    self.follow();
   }
 
   /// Goes to a time. While it is on its way to another, only the last one
@@ -226,6 +425,7 @@ impl Film {
       };
       let _ = self.engine.SetCurrentTimeEx(to.max(0.0), how);
     }
+    self.follow();
   }
 
   pub fn room(&mut self, room: (u32, u32)) {
@@ -325,6 +525,13 @@ impl Film {
         sound,
       },
     ));
+    // SAFETY: the file's streams are known now.
+    let streams = unsafe { sound_streams(&self.engine) };
+    self.voices = streams.iter().map(|(s, _)| *s).collect();
+    if streams.len() > 1 {
+      let names = streams.into_iter().map(|(_, name)| name).collect();
+      voice.say(&Said::Voices(self.n, names));
+    }
     self.lively = Instant::now() + COMES;
     Went::On
   }
@@ -350,6 +557,7 @@ impl Film {
     }
     if self.told.is_none_or(|t| t.elapsed() >= TELLS) {
       self.tell_time(voice);
+      self.follow();
     }
     Ok(())
   }

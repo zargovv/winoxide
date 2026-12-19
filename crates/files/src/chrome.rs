@@ -323,7 +323,7 @@ impl Explorer {
     } else {
       div().text_color(t.dim).child(self.summary())
     };
-    div()
+    let line_row = div()
       .flex_none()
       .h(px(40.))
       .px(px(20.))
@@ -332,8 +332,18 @@ impl Explorer {
       .border_t_1()
       .border_color(t.line)
       .text_size(px(12.))
-      .child(line.min_w_0().truncate())
-      .into_any_element()
+      .child(line.min_w_0().truncate());
+    // A window that chooses for another app says what for, under it.
+    match self.chooser_bar(cx) {
+      Some(bar) => div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .child(line_row)
+        .child(bar)
+        .into_any_element(),
+      None => line_row.into_any_element(),
+    }
   }
 
   fn summary(&self) -> String {

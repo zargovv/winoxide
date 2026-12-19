@@ -14,6 +14,8 @@ use crate::Theme;
 pub enum Tone {
   Quiet,
   Danger,
+  /// What the view is for: the one way forward.
+  Primary,
 }
 
 /// What a button shows.
@@ -46,10 +48,16 @@ pub fn button<V: Host>(
     f32::from(u8::from(tone == Tone::Danger)),
     SpringCfg::SNAPPY,
   );
+  let primary = host.motion().spring(
+    lithe::Key::new("primary:").join(key),
+    f32::from(u8::from(tone == Tone::Primary && enabled)),
+    SpringCfg::SNAPPY,
+  );
   let rest = mix(t.field, t.field.opacity(0.16), hover);
   let body = mix(rest, mix(t.danger, t.text, hover * 0.12), danger);
+  let body = mix(body, mix(t.accent, t.text, hover * 0.12), primary);
   let ink = if enabled {
-    mix(t.text, t.on_danger, danger)
+    mix(t.text, t.on_danger, danger.max(primary))
   } else {
     t.faint
   };

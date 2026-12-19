@@ -88,7 +88,7 @@ impl Editor {
           .flex()
           .items_center()
           .gap(px(10.))
-          .child(div().flex_none().child("Editor"))
+          .child(self.project_button(cx))
           .children(beside.map(|b| div().min_w_0().truncate().text_color(t.faint).child(b))),
       )
       .children(captions.map(|c| div().absolute().top_0().right_0().occlude().child(c)))
@@ -214,11 +214,7 @@ impl Editor {
       .items_center()
       .gap(px(2.));
     row = row
-      .child(
-        self.knob(&knob("add", "plus", "Add media (Ctrl+O)"), cx, |_, cx| {
-          Editor::pick(cx);
-        }),
-      )
+      .child(self.knob(&knob("add", "plus", "Add media (Ctrl+O)"), cx, Editor::pick))
       .child(self.knob(&play, cx, Editor::toggle_play))
       .child(
         div()
@@ -352,20 +348,44 @@ impl Editor {
     layer(el).scale(press_scale(press, 0.05)).into_any_element()
   }
 
-  /// Asks which files to add.
-  pub fn pick(cx: &mut Context<Self>) {
-    let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
-      files: true,
-      directories: false,
-      multiple: true,
-      prompt: Some("Add".into()),
-    });
-    cx.spawn(async move |this, cx| {
-      let Ok(Ok(Some(paths))) = picked.await else {
-        return;
-      };
-      let _ = this.update(cx, |this, cx| this.add(paths, None, None, cx));
-    })
-    .detach();
+  /// The project's name, a dot while it isn't saved, and its menu.
+  fn project_button(&mut self, cx: &Context<Self>) -> AnyElement {
+    let t = self.theme;
+    let (hover, press) = hp(self, "project");
+    let unsaved = self.m.spring(
+      "unsaved",
+      f32::from(u8::from(self.is_unsaved())),
+      SpringCfg::SNAPPY,
+    );
+    let cell = self.name_cell.clone();
+    let dot = div()
+      .flex_none()
+      .size(px(7.))
+      .rounded_full()
+      .bg(t.accent.opacity(unsaved));
+    let el = div()
+      .id("project")
+      .relative()
+      .flex_none()
+      .h(px(28.))
+      .px(px(8.))
+      .ml(px(-8.))
+      .flex()
+      .items_center()
+      .gap(px(7.))
+      .rounded(px(7.))
+      .bg(t.hover.opacity(hover))
+      .occlude()
+      .child(self.project_name())
+      .child(dot)
+      .child(
+        canvas(move |bounds, _, _| cell.set(bounds), |_, (), _, _| {})
+          .absolute()
+          .inset_0(),
+      );
+    let el = interactive("project", el, cx).on_click(cx.listener(|this, _, _, cx| {
+      this.project_menu(cx);
+    }));
+    layer(el).scale(press_scale(press, 0.04)).into_any_element()
   }
 }

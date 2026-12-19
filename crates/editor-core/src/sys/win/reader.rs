@@ -39,8 +39,33 @@ fn video_stream() -> u32 {
   MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32
 }
 
-fn audio_stream() -> u32 {
-  MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32
+/// Of these Windows' reader lists the streams last first.
+const LAST_FIRST: [&str; 6] = ["mp4", "m4v", "m4a", "mov", "3gp", "3g2"];
+
+/// The file's tracks of sound, by the reader's numbers, in the file's order,
+/// as players (and the Viewer) list them.
+fn audio_streams(reader: &IMFSourceReader, path: &Path) -> Vec<u32> {
+  let mut out = Vec::new();
+  // SAFETY: queries of a reader that lives for them.
+  unsafe {
+    for i in 0..64 {
+      let Ok(t) = reader.GetNativeMediaType(i, 0) else {
+        // Past the last stream.
+        break;
+      };
+      if t.GetMajorType().is_ok_and(|m| m == MFMediaType_Audio) {
+        out.push(i);
+      }
+    }
+  }
+  let end = path
+    .extension()
+    .and_then(|e| e.to_str())
+    .unwrap_or_default();
+  if LAST_FIRST.iter().any(|e| e.eq_ignore_ascii_case(end)) {
+    out.reverse();
+  }
+  out
 }
 
 /// Starts Media Foundation for this process, once.
@@ -144,7 +169,12 @@ pub fn facts(path: &Path) -> Result<Facts> {
       let (num, den) = t.GetUINT64(&MF_MT_FRAME_RATE).map_or((30, 1), pair);
       (w, h, num as f32 / den.max(1) as f32)
     });
-    let audio = reader.GetNativeMediaType(audio_stream(), 0).ok().map(|t| {
+    let streams = audio_streams(&reader, path);
+    let first = streams
+      .first()
+      .copied()
+      .unwrap_or(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32);
+    let audio = reader.GetNativeMediaType(first, 0).ok().map(|t| {
       let rate = t
         .GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)
         .unwrap_or(48_000);
@@ -161,6 +191,11 @@ pub fn facts(path: &Path) -> Result<Facts> {
     Ok(Facts {
       length,
       video,
+      sounds: if audio.is_some() {
+        streams.len().clamp(1, 16) as u8
+      } else {
+        0
+      },
       audio,
     })
   }
@@ -354,21 +389,30 @@ pub struct Sound {
   ready: Vec<f32>,
   channels: usize,
   ended: bool,
+  /// The reader's number of the track of sound read.
+  stream: u32,
+  rate: u32,
 }
 
 impl Sound {
+  /// One of a file's tracks of sound, from 0.
+  ///
   /// # Errors
   /// If Windows can't read its sound.
-  pub fn open(path: &Path) -> Result<Self> {
+  pub fn open(path: &Path, which: u8) -> Result<Self> {
     let reader = open(path, false)?;
+    let stream = audio_streams(&reader, path)
+      .get(usize::from(which))
+      .copied()
+      .unwrap_or(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32);
     // SAFETY: settings of a reader that lives for them.
     let (rate, channels) = unsafe {
       reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
-      reader.SetStreamSelection(audio_stream(), true)?;
+      reader.SetStreamSelection(stream, true)?;
       let t = media_type(&MFMediaType_Audio, &MFAudioFormat_Float)?;
       t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32)?;
-      reader.SetCurrentMediaType(audio_stream(), None, &t)?;
-      let now = reader.GetCurrentMediaType(audio_stream())?;
+      reader.SetCurrentMediaType(stream, None, &t)?;
+      let now = reader.GetCurrentMediaType(stream)?;
       (
         now.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?,
         now.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?,
@@ -380,6 +424,8 @@ impl Sound {
       ready: Vec::new(),
       channels: channels as usize,
       ended: false,
+      stream,
+      rate,
     })
   }
 
@@ -389,7 +435,7 @@ impl Sound {
   /// If the codec fails.
   pub fn next_raw(&mut self) -> Result<Option<(Us, Vec<f32>)>> {
     while !self.ended {
-      let r = read(&self.reader, audio_stream())?;
+      let r = read(&self.reader, self.stream)?;
       self.ended = r.ended;
       if let Some(sample) = r.sample {
         let raw = bytes(&sample)?;
@@ -403,6 +449,12 @@ impl Sound {
       }
     }
     Ok(None)
+  }
+
+  /// Samples a second, as in the file.
+  #[must_use]
+  pub fn rate(&self) -> u32 {
+    self.rate
   }
 
   #[must_use]

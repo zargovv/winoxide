@@ -234,23 +234,27 @@ fn encode(project: &Project, e: &Export, gain: f32, p: &mut Progress) -> Result<
   } else {
     None
   };
-  let (out, input) = sound_types(e.format)?;
-  // SAFETY: as above.
-  let sound = unsafe {
-    let n = w.AddStream(&out)?;
-    w.SetInputMediaType(n, &input, None)?;
-    n
-  };
+  let mut outs = Vec::new();
+  for part in plan::sound_parts(project, e) {
+    let (out, input) = sound_types(e.format)?;
+    // SAFETY: as above.
+    let stream = unsafe {
+      let n = w.AddStream(&out)?;
+      w.SetInputMediaType(n, &input, None)?;
+      n
+    };
+    outs.push(SoundOut {
+      mixer: Mixer::new(open_sound),
+      heard: 0,
+      total: us_to_frames(length),
+      chunk: vec![0.0; CHUNK * 2],
+      stream,
+      gain,
+      project: part,
+    });
+  }
   // SAFETY: the writer is set up.
   unsafe { w.BeginWriting()? };
-  let mut out = SoundOut {
-    mixer: Mixer::new(open_sound),
-    heard: 0,
-    total: us_to_frames(length),
-    chunk: vec![0.0; CHUNK * 2],
-    stream: sound,
-    gain,
-  };
   if let Some(n) = video {
     let mut pictures: HashMap<u32, Pictures> = HashMap::new();
     let count = plan::frames(length, frame.fps);
@@ -264,16 +268,20 @@ fn encode(project: &Project, e: &Export, gain: f32, p: &mut Progress) -> Result<
       let s = sample(&bytes, at, next - at)?;
       // SAFETY: a sample for the stream added above.
       unsafe { w.WriteSample(n, &s)? };
-      out.to(us_to_frames(next), &w, project)?;
+      for out in &mut outs {
+        out.to(us_to_frames(next), &w)?;
+      }
       (p.tell)(0.2 + 0.8 * (k + 1) as f32 / count.max(1) as f32);
     }
   }
-  while out.heard < out.total {
-    if p.cancel.load(Ordering::Relaxed) {
-      return Ok(());
+  for out in &mut outs {
+    while out.heard < out.total {
+      if p.cancel.load(Ordering::Relaxed) {
+        return Ok(());
+      }
+      out.to(out.heard + CHUNK as i64 * 10, &w)?;
+      (p.tell)(0.2 + 0.8 * out.heard as f32 / out.total.max(1) as f32);
     }
-    out.to(out.heard + CHUNK as i64 * 10, &w, project)?;
-    (p.tell)(0.2 + 0.8 * out.heard as f32 / out.total.max(1) as f32);
   }
   // SAFETY: all was written.
   unsafe { w.Finalize() }
@@ -287,16 +295,18 @@ struct SoundOut<F> {
   chunk: Vec<f32>,
   stream: u32,
   gain: f32,
+  /// What it is the sound of: all of it, or one track.
+  project: Project,
 }
 
-impl<F: FnMut(&crate::model::Source) -> Option<Box<dyn crate::mix::Stream>>> SoundOut<F> {
+impl<F: FnMut(&crate::model::Source, u8) -> Option<Box<dyn crate::mix::Stream>>> SoundOut<F> {
   /// Up to a frame of sound, or the end.
-  fn to(&mut self, until: i64, w: &IMFSinkWriter, project: &Project) -> Result<()> {
+  fn to(&mut self, until: i64, w: &IMFSinkWriter) -> Result<()> {
     while self.heard < until.min(self.total) {
       let n = (until.min(self.total) - self.heard).min(CHUNK as i64) as usize;
       let out = &mut self.chunk[..n * 2];
       let at = frames_to_us(self.heard);
-      self.mixer.render(project, at, out, self.gain);
+      self.mixer.render(&self.project, at, out, self.gain);
       let s = sample(&pcm16(out), at, frames_to_us(n as i64))?;
       // SAFETY: a sample for the stream added for sound.
       unsafe { w.WriteSample(self.stream, &s)? };

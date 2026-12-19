@@ -252,6 +252,7 @@ impl Explorer {
   /// place rather than turning up there.
   pub fn tile(&mut self, entry: &Entry, i: usize, cx: &mut Context<Self>) -> AnyElement {
     let t = self.theme;
+    let faint = self.is_faint(&entry.name, entry.folder, entry.hidden);
     let path = self.path.join(&entry.name);
     let key = format!("file:{}", entry.label);
     let (hover, _) = hp(self, &key);
@@ -313,7 +314,7 @@ impl Explorer {
         .flex()
         .items_center()
         .justify_center()
-        .when(entry.hidden, |d| d.opacity(0.6))
+        .when(faint, |d| d.opacity(0.6))
         .child(
           div()
             .id("picture")
@@ -328,7 +329,7 @@ impl Explorer {
         .w_full()
         .flex()
         .justify_center()
-        .when(entry.hidden, |d| d.opacity(0.6))
+        .when(faint, |d| d.opacity(0.6))
         .child(name),
     );
     let tile = if renaming {

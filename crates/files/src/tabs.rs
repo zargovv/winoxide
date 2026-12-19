@@ -333,6 +333,10 @@ impl Explorer {
   /// Remembers what there is for the next start, if it changed. On a thread
   /// that may wait for the disk.
   pub fn keep_session(&mut self, cx: &mut App) {
+    // One that chooses for another app is gone soon and isn't one to return to.
+    if self.chooser.is_some() {
+      return;
+    }
     let now = self.session();
     if now != self.kept {
       self.kept = now.clone();

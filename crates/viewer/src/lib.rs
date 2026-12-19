@@ -32,6 +32,7 @@ const GLYPHS: lithe::assets::Files = glyphs!(
   "copy" in "icons",
   "cut" in "icons",
   "file" in "icons",
+  "music" in "icons",
   "folder" in "icons",
   "link" in "icons",
   "pictures" in "icons",

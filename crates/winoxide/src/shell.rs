@@ -80,6 +80,12 @@ impl Home for AtTray {
     }
   }
 
+  fn pick(&self, picking: plugin::pick::Picking) {
+    let at = At::folder(picking.folder.clone());
+    plugin::pick::leave(picking);
+    let _ = self.1.try_send(Event::Show(at));
+  }
+
   fn edit(&self, files: &[PathBuf]) {
     let Some((first, rest)) = files.split_first() else {
       return;

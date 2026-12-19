@@ -152,6 +152,7 @@ leads somewhere by itself.
 - A click on the picture does nothing; two fill the screen.
 - In full screen all else is black, the controls float and leave with the pointer once it rests.
 - What can't be shown is said in words, with what can be done: again, with another app, in Explorer.
+- Tracks of sound are ticks in one submenu, several at once; the choice is said on the picture.
 
 ## Editor
 
@@ -167,6 +168,17 @@ leads somewhere by itself.
 - Export is the one primary button. Its menu keeps the choices (format, size, a size limit, loudness)
   and stays open while they are changed; while it writes, the button fills with its progress and cancels.
 - The window never waits: files are read and written by a process of its own, which can crash alone.
+- Zoom and scroll glide; the time under the pointer stays under it while the zoom moves. Hiding or
+  muting a track fades it, and its head's glyph turns into the other.
+- The project's name is the head's first word, a button to its menu; an accent dot beside it says it
+  changed since it was saved.
+- Files are chosen in our Explorer, never in Windows' dialogs.
+
+## Choosing files (Explorer for another app)
+
+- The window is an Explorer as ever, titled with what it is for. A bar under the list says it, with
+  Cancel and one primary button: Open, Save, or Replace in red when a file would be written over.
+- Files of kinds that can't be used are faint, as hidden ones are.
 
 ## Color picker
 

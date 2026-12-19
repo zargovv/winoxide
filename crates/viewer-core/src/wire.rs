@@ -45,6 +45,9 @@ pub enum Tell {
   Copy(u32),
   /// The same as a file beside it.
   Save(u32),
+  /// Which of a video's tracks of sound are heard, one bit each from the
+  /// first: more than one are mixed.
+  Voices(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +94,9 @@ pub enum Said {
   Saved(u32, PathBuf),
   /// It was neither copied nor saved.
   Lost(u32, String),
+  /// The tracks of sound of a video that has more than one, by what they
+  /// are called: a name, a language, or nothing.
+  Voices(u32, Vec<String>),
 }
 
 #[derive(Default)]
@@ -230,6 +236,7 @@ impl Tell {
       }
       Self::Copy(n) => Out::of(9).int(*n),
       Self::Save(n) => Out::of(10).int(*n),
+      Self::Voices(on) => Out::of(11).int(*on),
     };
     out.send(to)
   }
@@ -258,6 +265,7 @@ impl Tell {
       }
       9 => Self::Copy(got.int()?),
       10 => Self::Save(got.int()?),
+      11 => Self::Voices(got.int()?),
       _ => return Err(io::ErrorKind::InvalidData.into()),
     })
   }
@@ -287,6 +295,12 @@ impl Said {
       Self::Copied(n) => Out::of(5).int(*n),
       Self::Saved(n, path) => Out::of(6).int(*n).path(path),
       Self::Lost(n, why) => Out::of(7).int(*n).bytes(why.as_bytes()),
+      Self::Voices(n, names) => {
+        let out = Out::of(8).int(*n).int(names.len() as u32);
+        names
+          .iter()
+          .fold(out, |out, name| out.bytes(name.as_bytes()))
+      }
     };
     out.send(to)
   }
@@ -326,6 +340,14 @@ impl Said {
       5 => Self::Copied(n),
       6 => Self::Saved(n, got.path()?),
       7 => Self::Lost(n, String::from_utf8_lossy(&got.bytes()?).into_owned()),
+      8 => {
+        let count = got.int()?.min(64);
+        let mut names = Vec::new();
+        for _ in 0..count {
+          names.push(String::from_utf8_lossy(&got.bytes()?).into_owned());
+        }
+        Self::Voices(n, names)
+      }
       _ => return Err(io::ErrorKind::InvalidData.into()),
     })
   }
@@ -359,6 +381,7 @@ mod tests {
       Tell::Soon(vec!["/x".into(), "/y".into()]),
       Tell::Copy(7),
       Tell::Save(8),
+      Tell::Voices(0b101),
     ];
     let mut pipe = Vec::new();
     for tell in &all {
@@ -399,6 +422,10 @@ mod tests {
       Said::Copied(1),
       Said::Saved(2, "/a b/ü 0-01.png".into()),
       Said::Lost(3, "Full".into()),
+      Said::Voices(
+        4,
+        vec!["English".into(), String::new(), "Commentary".into()],
+      ),
     ];
     let mut pipe = Vec::new();
     for said in &all {

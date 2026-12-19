@@ -94,6 +94,8 @@ pub struct Viewer {
   pub clock: Clock,
   pub sound: Sound,
   pub repeat: bool,
+  /// The tracks of sound of the video shown, if it has more than one.
+  pub voices: crate::menu::Voices,
   /// Where the user drags the time to.
   pub dragged: Option<f64>,
 
@@ -187,6 +189,7 @@ impl Viewer {
         muted: false,
       },
       repeat: false,
+      voices: crate::menu::Voices::default(),
       dragged: None,
       zoom: Zoom::default(),
       fitted: true,
@@ -396,6 +399,10 @@ impl Viewer {
         self.tell(format!("Saved as {}{place}", file_name(&path)).into(), cx);
       }
       News::Lost(why) => self.tell(why.into(), cx),
+      News::Voices(n, names) if n == self.n => {
+        self.voices = crate::menu::Voices { n, names, on: 1 };
+        cx.notify();
+      }
       _ => {}
     }
   }
@@ -741,6 +748,7 @@ impl Viewer {
         self.read_out(What::Sound, cx);
       }
       "l" if video => self.act(Do::Repeat, cx),
+      "a" if video => self.next_voice(cx),
       "r" => self.rotate(cx),
       "+" | "=" => self.closer(STEP, cx),
       "-" => self.closer(1.0 / STEP, cx),
@@ -831,6 +839,12 @@ impl Viewer {
       "menu" => self.ask(gpui::point(px(n), px(n * 0.6)), cx),
       // Notches away from the user (more than 0) zoom in, as the wheel does.
       "wheel" => self.zoom_by(1.2_f32.powf(n), (0.0, 0.0), cx),
+      "voice" => self.act(Do::Voice(n as u8), cx),
+      "nextvoice" => self.next_voice(cx),
+      "voices" => eprintln!(
+        "viewer: tracks {:?} on {:b}",
+        self.voices.names, self.voices.on
+      ),
       "copy" => self.act(Do::Copy, cx),
       "saveframe" => self.act(Do::Save, cx),
       "louder" => self.louder(n, cx),

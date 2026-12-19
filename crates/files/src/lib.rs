@@ -2,6 +2,7 @@
 
 mod address;
 mod app;
+mod choosing;
 mod chrome;
 mod drag;
 mod erase;
@@ -133,10 +134,21 @@ impl Plugin for Explorer {
     // One more window starts afresh beside the others.
     let open = cx.windows();
     let first = open.iter().all(|w| w.downcast::<app::Explorer>().is_none());
+    // One that chooses for another app starts where it is asked to.
+    let picking = plugin::pick::take();
+    let script = match &picking {
+      Some(_) => std::env::var("FILES_CHOOSER_DEMO").ok(),
+      None => script,
+    };
+    let first = first && picking.is_none();
     let last = first.then(Session::last).unwrap_or_default();
     let was = last.place.map(tabs::placed);
     plugin::open(&self.about(), was, cx, move |window, cx| {
-      let view = cx.new(|cx| app::Explorer::new(at, last, more, began, window, cx));
+      let view = cx.new(|cx| {
+        let mut new = app::Explorer::new(at, last, more, began, window, cx);
+        new.chooser = picking.map(|p| choosing::Chooser::new(p, window, cx));
+        new
+      });
       if let Some(script) = script {
         lithe::script::run(view.downgrade(), &script, cx, app::Explorer::demo);
       }

@@ -69,7 +69,9 @@ card does the work where it can, and deleting puts a file into the Recycle Bin.
 The wheel zooms where the pointer is, `Shift`+wheel (or a sideways swipe) goes through the folder, and over
 the sound the wheel changes the volume. A picture larger than the window is moved by dragging it. A double
 click fills the screen. A right click opens a menu: copy the picture or the file, save a video's frame beside
-it, open with another program, show in Explorer.
+it, open with another program, show in Explorer. A video with more than one track of sound (a game
+and a voice, two languages) lists them under "Sound" in the menu: one or several at once, mixed as it
+plays; `A` goes to the next one alone.
 Keys: `←`/`→` go through the folder (in a video they skip, `Page Up`/`Page Down` always go through), `Space`
 plays and pauses, `↑`/`↓` change the volume, `M` mutes, `L` repeats, `+`/`-` zoom, `0` sees
 all of it or its own size, `R` rotates (the file stays as it is), `Ctrl+C` copies the picture or the video's frame, `Ctrl+S` saves the
@@ -77,19 +79,27 @@ frame, `Ctrl+Shift+C` copies the path, `O` opens with another program, `E` shows
 screen, `F5` reads it again, `Delete` deletes, `Esc` leaves.
 
 **Editor** cuts and joins videos and sound on a timeline. Files come from Explorer's "Edit", the Viewer's
-menu, a drop on the window or `Ctrl+O`; a file added while it is open goes after the rest. Pictures are on
-tracks above, sound below, and a video's picture and sound move together until they are unlinked. A clip is
+menu, a drop on the window or `Ctrl+O`, which opens our Explorer to choose them (as saving and exporting
+do); a file added while it is open goes after the rest. Pictures are on tracks above, sound below, and a
+video's picture and sound move together until they are unlinked. Each track of sound of a file (a game
+and a voice recorded apart) gets a track of its own. A clip is
 moved by dragging it, also onto another track (past the last one makes a new one), and trimmed by its
 edges; both snap to other clips and to the playhead (`N` or the snap button turns that off, and `Shift` while
-dragging). The wheel zooms the timeline about the pointer, `Shift`+wheel goes along it, `\` fits it all. A right
+dragging). The wheel scrolls the tracks, `Alt`+wheel zooms about the pointer, `Shift`+wheel goes along,
+`\` fits it all. The head of a track hides or mutes it. A right
 click on a clip sets its volume and fades, brings it to the usual loudness (−14 LUFS, measured, short of
 clipping) or unlinks it. Export writes MP4 (H.264 or HEVC), M4A, MP3 or WAV with Windows' own encoders, on the
 graphics card where it has them: as large as the video or smaller, under a size if asked (8 MB for a chat,
-say), the whole mix brought to the usual loudness if asked. Nothing is bundled: what Windows has codecs
+say), the whole mix brought to the usual loudness if asked, and the tracks of sound mixed into one or,
+in MP4 and M4A, kept apart. The project is saved as a `.wxedit` file (plain text, `Ctrl+S`), and opened
+again by `Ctrl+O`, a double click in Explorer, or its name at the top, which also has "Save as" and "New
+project"; a dot beside the name says it changed since. Files moved together with it are found again.
+Nothing is bundled: what Windows has codecs
 for can be read.
 Keys: `Space` plays, `S` splits at the playhead (the chosen clips there, or all), `Delete` deletes what is
 chosen and `Shift+Delete` closes the gap too, `L` sets the usual loudness, `←`/`→` move a frame (`Shift` a second),
-`Home`/`End`, `+`/`-` zoom, `Ctrl+Z`/`Ctrl+Y` undo and redo, `Ctrl+A` chooses all, `Ctrl+E` exports.
+`Home`/`End`, `+`/`-` zoom, `Ctrl+Z`/`Ctrl+Y` undo and redo, `Ctrl+A` chooses all, `Ctrl+E` exports,
+`Ctrl+S` saves (`Ctrl+Shift+S` elsewhere), `Ctrl+N` starts another project.
 
 **Tray:** either click on the icon opens the menu. An app that is open comes
 forward instead of starting twice. Beside it is what can be set from here, such as

@@ -5,6 +5,7 @@
 mod app;
 mod export;
 mod menu;
+mod project;
 mod stage;
 mod timeline;
 mod view;
@@ -30,6 +31,7 @@ const GLYPHS: lithe::assets::Files = glyphs!(
   "fit" in "editor",
   "level" in "editor",
   "redo" in "editor",
+  "save" in "editor",
   "undo" in "editor",
   "unlink" in "editor",
   "cut" in "icons",
@@ -38,6 +40,7 @@ const GLYPHS: lithe::assets::Files = glyphs!(
   "folder" in "icons",
   "hidden" in "icons",
   "music" in "icons",
+  "open" in "icons",
   "plus" in "icons",
   "trash" in "icons",
   "videos" in "icons",

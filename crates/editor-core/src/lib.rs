@@ -8,16 +8,25 @@ pub mod media;
 pub mod mix;
 pub mod model;
 pub mod plan;
+pub mod saved;
 pub mod sys;
 pub mod wire;
 
 pub use model::{Clip, Edge, Facts, History, Lane, Project, SECOND, Source, Track, Us};
 
 /// What Windows' codecs read, by the end of a file's name: video, then sound.
-const MEDIA: [&str; 26] = [
+pub const MEDIA: [&str; 26] = [
   "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "asf", "mpg", "mpeg", "ts", "m2ts", "mts",
   "3gp", "3g2", "mp3", "m4a", "aac", "wav", "wma", "flac", "ogg", "opus", "aiff", "aif", "amr",
 ];
+
+/// Whether a file is a project of the editor's, by its name.
+#[must_use]
+pub fn is_project(path: &std::path::Path) -> bool {
+  path
+    .extension()
+    .is_some_and(|e| e.eq_ignore_ascii_case(saved::EXTENSION))
+}
 
 /// Whether a file can go on the editor's timeline, by its name.
 #[must_use]

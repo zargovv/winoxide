@@ -40,11 +40,56 @@ const STARTERS: &str = "start-pins.txt";
 /// The list of apps is asked for again after this.
 const STALE: Duration = Duration::from_secs(20);
 const PLACES: &str = "taskbar-tray.txt";
-/// Our own apps, as their windows call themselves, and as Winoxide does.
-pub const OURS: [(&str, &str, &str, u16); 2] = [
-  ("Winoxide.Explorer", "explorer", "Explorer", 2),
-  ("Winoxide.TaskManager", "tasks", "Task Manager", 3),
+/// One of our own apps.
+pub struct Ours {
+  /// As its windows call themselves.
+  pub id: &'static str,
+  /// As Winoxide calls it.
+  pub app: &'static str,
+  pub name: &'static str,
+  /// Its icon in our program.
+  pub icon: u16,
+  /// Offered in Start, and on the bar at first. The Viewer isn't: it shows
+  /// a file, and has nothing to show without one.
+  pub listed: bool,
+}
+
+/// Our own apps: their windows have our icons and names, not the program's.
+pub const OURS: [Ours; 4] = [
+  Ours {
+    id: "Winoxide.Explorer",
+    app: "explorer",
+    name: "Explorer",
+    icon: 2,
+    listed: true,
+  },
+  Ours {
+    id: "Winoxide.TaskManager",
+    app: "tasks",
+    name: "Task Manager",
+    icon: 3,
+    listed: true,
+  },
+  Ours {
+    id: "Winoxide.Viewer",
+    app: "viewer",
+    name: "Viewer",
+    icon: 7,
+    listed: false,
+  },
+  Ours {
+    id: "Winoxide.Editor",
+    app: "editor",
+    name: "Editor",
+    icon: 9,
+    listed: true,
+  },
 ];
+
+/// One of ours, by the name its windows go by.
+pub fn ours(id: &str) -> Option<&'static Ours> {
+  OURS.iter().find(|o| o.id == id)
+}
 /// How tall a bar's window is: room for its menus.
 const TALL: f32 = 560.0;
 /// How large the icons are on the bar.
@@ -1222,10 +1267,10 @@ impl State {
   }
 
   fn hear_apps(&mut self, mut all: Vec<App>, cx: &mut Context<Self>) {
-    all.retain(|a| OURS.iter().all(|(own, ..)| *own != a.id));
-    all.extend(OURS.map(|(id, _, name, _)| App {
-      id: id.into(),
-      name: name.into(),
+    all.retain(|a| ours(&a.id).is_none());
+    all.extend(OURS.iter().filter(|o| o.listed).map(|o| App {
+      id: o.id.into(),
+      name: o.name.into(),
       program: String::new(),
     }));
     if self.unchosen {
@@ -1374,7 +1419,7 @@ impl State {
 
   /// Starts an app from Windows' list, as Windows would.
   pub fn start(&self, id: &str, cx: &Context<Self>) {
-    if OURS.iter().any(|(own, ..)| *own == id) {
+    if ours(id).is_some() {
       return self.launch(id, cx);
     }
     let (id, home) = (id.to_string(), self.home.clone());
@@ -1423,8 +1468,8 @@ impl State {
 
   /// Starts an app, or one more window of it.
   pub fn launch(&self, app: &str, cx: &Context<Self>) {
-    if let Some((_, id, ..)) = OURS.iter().find(|(ours, ..)| *ours == app) {
-      return self.home.open(id, true);
+    if let Some(own) = ours(app) {
+      return self.home.open(own.app, true);
     }
     let pinned = self.pins.iter().find(|p| p.app == app);
     let running = self.seen.windows.iter().find(|w| w.app == app);
@@ -1824,11 +1869,11 @@ fn kept_pins() -> Vec<Pin> {
   let pins = settings::path(PINS).and_then(|f| std::fs::read_to_string(f).ok());
   pins.map_or_else(
     || {
-      let ours = OURS.map(|(app, ..)| Pin {
-        app: app.into(),
+      let first = [&OURS[0], &OURS[1]].map(|o| Pin {
+        app: o.id.into(),
         program: String::new(),
       });
-      ours.into()
+      first.into()
     },
     |text| read_pins(&text),
   )
@@ -1848,9 +1893,11 @@ fn sides(logical: f32) -> Vec<u32> {
 }
 
 fn look_up(app: &str, program: &str, sides: &[u32]) -> (Vec<icons::Icon>, String) {
-  if let Some((_, _, name, icon)) = OURS.iter().find(|(ours, ..)| *ours == app) {
-    let icons = sides.iter().filter_map(|side| icons::ours_at(*icon, *side));
-    return (icons.collect(), (*name).into());
+  if let Some(own) = ours(app) {
+    let icons = sides
+      .iter()
+      .filter_map(|side| icons::ours_at(own.icon, *side));
+    return (icons.collect(), own.name.into());
   }
   // What Windows' list has goes first: programs of apps from the Store say
   // nothing, and one program may be several apps, as a browser and its private

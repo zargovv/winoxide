@@ -160,8 +160,8 @@ mod sys {
         };
         let _ = say.send(said);
       }
-      Tell::Overview { n, path } => {
-        if let Ok(said) = overview(n, &path) {
+      Tell::Overview { n, path, stream } => {
+        if let Ok(said) = overview(n, &path, stream) {
           let _ = say.send(said);
         }
       }
@@ -193,12 +193,9 @@ mod sys {
   }
 
   /// The whole sound of a file, drawn small and measured.
-  fn overview(n: u32, path: &std::path::Path) -> windows::core::Result<Said> {
-    let facts = reader::facts(path)?;
-    let Some((rate, _)) = facts.audio else {
-      return Err(windows::core::Error::empty());
-    };
-    let mut sound = Sound::open(path)?;
+  fn overview(n: u32, path: &std::path::Path, stream: u8) -> windows::core::Result<Said> {
+    let mut sound = Sound::open(path, stream)?;
+    let rate = sound.rate();
     let channels = sound.channels().max(1);
     let mut meter = Meter::new(rate, channels as u16);
     let per_wave = (rate as usize / 100).max(1);
@@ -228,6 +225,7 @@ mod sys {
     peaks.resize(steps.len(), 0.0);
     Ok(Said::Overview {
       n,
+      stream,
       wave,
       steps,
       peaks,

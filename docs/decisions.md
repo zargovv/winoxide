@@ -394,3 +394,29 @@ still hold us.
     people think of it: a place's name, a folder here, or a variable's name alone goes there, and is
     listed with the folder it means while it is typed. Every usual spelling of a variable still
     works. Which variables hold folders is asked of the disk off the window's thread.
+129. **Each track of sound is a track.** A file's tracks of sound go on audio tracks of their own,
+    linked to its picture, and a clip says which one it plays. Windows' reader lists an MP4's
+    streams last first (seen with two and three tracks; MKV keeps the order), so for the MP4 family
+    the list is turned around: the Editor, the Viewer and other players then agree, and an export
+    with the tracks kept apart reads back in the same order.
+130. **The Viewer mixes tracks by playing them side by side.** Windows' player hears one track of a
+    file at a time, and doesn't say what it does with two. A track beside the first one chosen is
+    played by an audio-only player of its own that follows the video: play, pause, seeking,
+    repeat and volume go to both, and it is put back in step when it is more than 0.12 s off.
+131. **A project is plain text.** One line for each file, track and clip, a version on the first
+    line, lines not known passed over: it can be read by eye, and a later Winoxide can add to it.
+    Missing files are looked for beside the project, as a folder moved as a whole has them.
+132. **Our Explorer chooses files for our apps.** The app leaves a question (what for, which kinds,
+    open or save) with Winoxide, and the next Explorer window takes it: the folders are browsed as
+    ever, files of other kinds are faint, a bar says what for, and Open or Save answers and closes
+    it. Closed any other way, nothing was chosen. Saving always writes the kind offered, a file
+    picked only lends its name, and replacing one takes the red Replace button or a second Enter.
+    Such a window is not remembered as the Explorer's last.
+133. **The timeline's view glides.** Where the view goes is kept apart from what is shown, which
+    follows on two springs: the time under the zoom's anchor, in pixels, and the scale, as a log
+    ratio. Taking both to nothing zooms about the anchor without it moving, and a new change starts
+    from what is shown, at its speed.
+134. **The Viewer and the Editor have icons of their own on our taskbar.** Their windows were grouped
+    under Winoxide's icon. Folding them into Explorer would make them harder to find and close
+    apart; as apps of their own they keep their windows, names and icons. The Editor is offered in
+    Start; the Viewer isn't, as it has nothing to show without a file.

@@ -6,6 +6,7 @@
 mod control;
 mod door;
 mod host;
+pub mod pick;
 mod pulse;
 mod scene;
 pub mod shelf;

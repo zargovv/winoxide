@@ -179,6 +179,8 @@ pub struct Explorer {
 
   /// Asks for another window.
   pub more: More,
+  /// Files are being chosen for another app.
+  pub chooser: Option<crate::choosing::Chooser>,
   pub helpers: Helpers,
   pub jobs: Vec<Under>,
   next_job: u64,
@@ -248,15 +250,10 @@ impl Explorer {
     window.focus(&focus, cx);
     let (pictures, fetched) = Pictures::new();
     let (looks, seen) = Thumbs::new();
-    let follows = vec![
-      Self::show_pictures(fetched, cx),
-      Self::show_looks(seen, cx),
-      Self::follow_drives(cx),
-    ];
+    let follows = Self::follows(fetched, seen, cx);
     let usual = sys::places();
     let places = pins::load(&usual);
     let first = usual.first().map(|p| p.path.clone());
-    let first = first.unwrap_or_else(|| PathBuf::from("/"));
     let helpers = Helpers::default();
     helpers.warm();
     let mut new = Self {
@@ -335,9 +332,24 @@ impl Explorer {
       sorter: Task::ready(()),
       _follows: follows,
       _subs: subs,
+      chooser: None,
     };
+    let first = first.unwrap_or_else(|| PathBuf::from("/"));
     new.begin(start, last, first, cx);
     new
+  }
+
+  /// What runs as long as the window does.
+  fn follows(
+    fetched: Receiver<Fetched>,
+    seen: Receiver<files_core::looks::Seen>,
+    cx: &mut Context<Self>,
+  ) -> Vec<Task<()>> {
+    vec![
+      Self::show_pictures(fetched, cx),
+      Self::show_looks(seen, cx),
+      Self::follow_drives(cx),
+    ]
   }
 
   fn hear(
@@ -831,6 +843,9 @@ impl Explorer {
       self.go(path, cx);
       return;
     }
+    if self.open_in_chooser(cx) {
+      return;
+    }
     if chosen.len() > MOST {
       self.tell(
         format!("Select up to {MOST} files to open them together"),
@@ -845,6 +860,8 @@ impl Explorer {
         if !std::mem::replace(&mut viewed, true) {
           self.more.home().view(&path);
         }
+      } else if !folder && editor_core::is_project(&path) {
+        self.more.home().edit(&[path]);
       } else if !folder {
         self.start(Job::Open(path), cx);
       }
@@ -1394,6 +1411,7 @@ impl Explorer {
       }
       "pick" => self.pick(OsStr::new(arg), Reach::Only, cx),
       "open" => self.open_selected(cx),
+      "enter-chooser" => self.choose(cx),
       "sort" => self.sort_by(
         match arg {
           "modified" => Column::Modified,
@@ -1549,7 +1567,7 @@ impl Render for Explorer {
       window.focus(&self.focus, cx);
     }
     if self.titled != self.path {
-      window.set_window_title(&format!("{} - {}", title(&self.path), crate::TITLE));
+      window.set_window_title(&format!("{} - {}", self.window_title(), crate::TITLE));
       self.titled.clone_from(&self.path);
     }
     self.note_session(window, cx);

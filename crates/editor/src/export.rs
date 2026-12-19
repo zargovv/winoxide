@@ -23,6 +23,8 @@ pub struct Choice {
   /// Megabytes at most, 0 for any.
   pub most: u64,
   pub normalize: bool,
+  /// Each track of sound kept as its own, where the format can.
+  pub apart: bool,
 }
 
 impl Default for Choice {
@@ -32,6 +34,7 @@ impl Default for Choice {
       height: 0,
       most: 0,
       normalize: false,
+      apart: false,
     }
   }
 }
@@ -49,6 +52,7 @@ impl Choice {
       height: number("height").map_or(0, |h: u64| u32::try_from(h).unwrap_or(0)),
       most: number("most").unwrap_or(0),
       normalize: SETTINGS.is_on("normalize"),
+      apart: SETTINGS.is_on("apart"),
     }
   }
 
@@ -57,6 +61,7 @@ impl Choice {
     let _ = SETTINGS.put("height", &self.height.to_string());
     let _ = SETTINGS.put("most", &self.most.to_string());
     let _ = SETTINGS.turn("normalize", || self.normalize);
+    let _ = SETTINGS.turn("apart", || self.apart);
   }
 
   #[must_use]
@@ -122,17 +127,12 @@ impl Editor {
     });
     let choice = self.choice;
     let name = format!("{stem}.{}", choice.format.extension());
-    let pick = cx.prompt_for_new_path(&dir, Some(&name));
-    cx.spawn(async move |this, cx| {
-      let Ok(Ok(Some(mut to))) = pick.await else {
-        return;
-      };
-      if to.extension().is_none() {
-        to.set_extension(choice.format.extension());
+    let wanted = plugin::pick::Wanted::Save { name };
+    self.ask_explorer("Export", wanted, dir, cx, move |this, files, cx| {
+      if let Some(to) = files.into_iter().next() {
+        this.write(to, choice, cx);
       }
-      let _ = this.update(cx, |this, cx| this.write(to, choice, cx));
-    })
-    .detach();
+    });
   }
 
   pub fn write(&mut self, to: PathBuf, choice: Choice, cx: &mut Context<Self>) {
@@ -146,6 +146,7 @@ impl Editor {
       bitrate: 0,
       most: choice.most << 20,
       normalize: choice.normalize,
+      apart: choice.apart,
     }));
     cx.notify();
   }

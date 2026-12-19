@@ -81,8 +81,8 @@ fn silent(from: Us, stop: &AtomicBool, clock: &AtomicI64) {
 }
 
 #[must_use]
-pub fn open_sound(s: &Source) -> Option<Box<dyn Stream>> {
-  Sound::open(&s.path)
+pub fn open_sound(s: &Source, stream: u8) -> Option<Box<dyn Stream>> {
+  Sound::open(&s.path, stream)
     .ok()
     .map(|s| Box::new(s) as Box<dyn Stream>)
 }

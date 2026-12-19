@@ -33,6 +33,11 @@ pub trait Home: Send + Sync {
   fn edit(&self, files: &[PathBuf]) {
     let _ = files;
   }
+  /// Has our Explorer choose files. Without one, the question is dropped
+  /// and its answer never comes.
+  fn pick(&self, picking: crate::pick::Picking) {
+    drop(picking);
+  }
 }
 
 /// A place for an app that shows folders.

@@ -33,6 +33,8 @@ pub enum News {
   Saved(PathBuf),
   /// It is neither, and why.
   Lost(String),
+  /// A video's tracks of sound, when it has more than one.
+  Voices(u32, Vec<String>),
 }
 
 /// The slot of a photo that is as large as the file has it.
@@ -222,6 +224,7 @@ fn hear(output: ChildStdout, from: &sys::Source, news: &Sender<News>, keeping: &
       Said::Copied(_) => News::Copied,
       Said::Saved(_, path) => News::Saved(path),
       Said::Lost(_, why) => News::Lost(why),
+      Said::Voices(n, names) => News::Voices(n, names),
     };
     if news.try_send(news_of).is_err() {
       return;

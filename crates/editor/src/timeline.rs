@@ -6,8 +6,7 @@ use editor_core::{Clip, Edge, Lane, Project, SECOND, Us};
 use gpui::{
   AnyElement, Bounds, Context, CursorStyle, Hsla, InteractiveElement as _, IntoElement,
   MouseButton, MouseDownEvent, ParentElement as _, PathBuilder, Pixels, Point, ScrollEvent,
-  StatefulInteractiveElement as _, Styled as _, Window, canvas, div, fill, point,
-  prelude::FluentBuilder as _, px, size,
+  StatefulInteractiveElement as _, Styled as _, Window, canvas, div, fill, point, px, size,
 };
 use lithe::widgets::icon;
 use lithe::{Key, SpringCfg, video};
@@ -22,6 +21,9 @@ const AUDIO_H: f32 = 48.0;
 const GAP: f32 = 4.0;
 /// So far the pointer goes before a press is a drag.
 const DRAG: f32 = 3.0;
+/// The view's way to where it is going: along, and in scale.
+const GLIDE: &str = "view:along";
+const ZOOM: &str = "view:zoom";
 
 /// A track as drawn: which one, and where.
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +152,7 @@ impl Editor {
     let tall = (f32::from(window.viewport_size().height) * 0.48).max(160.0);
     let height = content.clamp(140.0, tall);
     self.down = self.down.clamp(0.0, (content - height).max(0.0));
+    self.scrolled = self.m.px("tracks:down", self.down, SpringCfg::DEFAULT);
     let width = (f32::from(window.viewport_size().width) - LANE_W).max(100.0);
     let view = self.view;
     let mut paint = Paint::default();
@@ -194,7 +197,7 @@ impl Editor {
     let view = self.view;
     let mut clips = Vec::new();
     for row in rows {
-      let top = row.y - self.down;
+      let top = row.y - self.scrolled;
       if top + row.h < RULER || top > height {
         continue;
       }
@@ -203,6 +206,12 @@ impl Editor {
       let Some(track) = shown.tracks.get(row.track) else {
         continue;
       };
+      // Muted or hidden, a track fades rather than switching.
+      let quiet = self.m.spring(
+        ("muted", track.id),
+        f32::from(u8::from(track.muted)),
+        SpringCfg::SNAPPY,
+      );
       for c in &track.clips {
         let (a, b) = self.placed(c);
         let x0 = ((a - view.left) * f64::from(view.scale)) as f32;
@@ -214,13 +223,13 @@ impl Editor {
           point(px(x0), px(top)),
           size(px((x1 - x0).max(2.0)), px(row.h)),
         );
-        let dim = if track.muted { 0.35 } else { 1.0 };
+        let dim = 1.0 - 0.65 * quiet;
         let tone = tint(&theme, row.lane);
         paint.quads.push((rect, tone.opacity(0.34 * dim), 6.0));
         if row.lane == Lane::Audio {
           self.wave(c, rect, &view, width, tone.opacity(0.9 * dim), paint);
         }
-        clips.push(self.clip(c, row.lane, rect, width, track.muted));
+        clips.push(self.clip(c, row.lane, rect, width, quiet));
       }
     }
     clips
@@ -261,7 +270,7 @@ impl Editor {
     color: Hsla,
     paint: &mut Paint,
   ) {
-    let Some(wave) = self.known.get(&c.source).and_then(|k| k.wave.clone()) else {
+    let Some(wave) = self.voice(c.source, c.stream).and_then(|v| v.wave.clone()) else {
       return;
     };
     let (x0, x1) = (f32::from(rect.left()), f32::from(rect.right()));
@@ -305,7 +314,7 @@ impl Editor {
     lane: Lane,
     rect: Bounds<Pixels>,
     width: f32,
-    muted: bool,
+    quiet: f32,
   ) -> AnyElement {
     let t = self.theme;
     let chosen = self.selected.contains(&c.id);
@@ -336,7 +345,7 @@ impl Editor {
       .h(rect.size.height)
       .rounded(px(6.0))
       .overflow_hidden()
-      .when(muted, |el| el.opacity(0.45))
+      .opacity(1.0 - 0.55 * quiet)
       .children(thumbs)
       .child(
         div()
@@ -432,20 +441,34 @@ impl Editor {
       .border_r_1()
       .border_color(t.line);
     for row in rows {
-      let y = row.y - self.down;
+      let y = row.y - self.scrolled;
       let Some(track) = shown.tracks.get(row.track) else {
         continue;
       };
       let id = track.id;
-      let muted = track.muted;
-      let glyph = match (row.lane, muted) {
-        (Lane::Video, false) => "videos",
-        (Lane::Video, true) => "hidden",
-        (Lane::Audio, false) => "speaker",
-        (Lane::Audio, true) => "music",
+      let quiet = self.m.spring(
+        ("muted", id),
+        f32::from(u8::from(track.muted)),
+        SpringCfg::SNAPPY,
+      );
+      let (on, off) = match row.lane {
+        Lane::Video => ("videos", "hidden"),
+        Lane::Audio => ("speaker", "music"),
       };
       let key = format!("head:{id}");
-      let (hover, _) = lithe::hp(self, &key);
+      let (hover, press) = lithe::hp(self, &key);
+      let ink = lithe::mix(t.dim, t.faint, quiet);
+      // One glyph turns into the other.
+      let glyph = |name, seen: f32| {
+        lithe::layer(div().absolute().inset_0().child(icon(name, 18.0, ink)))
+          .opacity(seen)
+          .scale(0.7 + 0.3 * seen)
+      };
+      let face = div()
+        .relative()
+        .size(px(18.0))
+        .child(glyph(on, 1.0 - quiet))
+        .child(glyph(off, quiet));
       let el = div()
         .id(gpui::SharedString::from(key.clone()))
         .absolute()
@@ -458,7 +481,7 @@ impl Editor {
         .items_center()
         .justify_center()
         .bg(t.row.opacity(hover))
-        .child(icon(glyph, 18.0, if muted { t.faint } else { t.dim }));
+        .child(lithe::layer(face).scale(lithe::press_scale(press, 0.12)));
       let el = lithe::interactive(&key, el, cx).on_click(cx.listener(move |this, _, _, cx| {
         this.change(
           |p| {
@@ -482,7 +505,7 @@ impl Editor {
 
   /// The clip under the hand, and whether it is at an edge.
   fn under(&self, x: f32, y: f32) -> Option<(u32, Option<Edge>)> {
-    let y = y + self.down;
+    let y = y + self.scrolled;
     let row = rows(&self.project)
       .into_iter()
       .find(|r| (r.y..r.y + r.h).contains(&y))?;
@@ -657,19 +680,46 @@ impl Editor {
 
   /// The wheel zooms about the hand; Shift+wheel, or a sideways swipe, goes
   /// along.
+  /// Alt zooms about the pointer, Shift or a sideways wheel moves along in
+  /// time, and the wheel alone scrolls the tracks.
   fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
     let d = e.delta.pixel_delta(px(20.0));
     let (dx, dy) = (f32::from(d.x), f32::from(d.y));
-    let (x, y) = self.local(e.position);
-    if e.modifiers.shift || dx.abs() > dy.abs() {
+    let (x, _) = self.local(e.position);
+    if e.modifiers.alt {
+      // Windows may give Alt's wheel as a sideways one.
+      let turned = if dy == 0.0 { dx } else { dy };
+      let x = x.max(0.0);
+      self.move_view(Some(x), |v| v.zoom(1.002f32.powf(turned), x));
+    } else if e.modifiers.shift || dx.abs() > dy.abs() {
       let along = if dx.abs() > dy.abs() { dx } else { dy };
-      self.view.slide(-along);
-    } else if x < 0.0 || y > RULER && e.modifiers.control {
-      self.down -= dy;
+      self.move_view(None, |v| v.slide(-along));
     } else {
-      self.view.zoom(1.0015f32.powf(dy), x.max(0.0));
+      self.down -= dy;
     }
     cx.notify();
+  }
+
+  /// Changes where the view is going; what is shown follows on springs,
+  /// from where it is and as fast as it moves.
+  pub fn move_view(&mut self, anchor: Option<f32>, change: impl FnOnce(&mut View)) {
+    change(&mut self.goal);
+    if let Some(anchor) = anchor {
+      self.anchor = anchor;
+    }
+    let (along, zoom) = self.view.lags(&self.goal, self.anchor);
+    for (key, value) in [(GLIDE, along), (ZOOM, zoom)] {
+      let speed = self.m.velocity(key).unwrap_or(0.0);
+      self.m.set(key, value);
+      self.m.release(key, speed);
+    }
+  }
+
+  /// What is shown, a frame further on its way.
+  pub fn glide(&mut self) {
+    let along = self.m.px(GLIDE, 0.0, SpringCfg::DEFAULT);
+    let zoom = self.m.spring(ZOOM, 0.0, SpringCfg::DEFAULT);
+    self.view = self.goal.lagging(self.anchor, (along, zoom));
   }
 }
 
@@ -783,6 +833,7 @@ mod tests {
         length: 10 * SECOND,
         video: Some((1920, 1080, 30.0)),
         audio: Some((48_000, 2)),
+        sounds: 1,
       },
     );
     let made = p.place(s, 0, None);

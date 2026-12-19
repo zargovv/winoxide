@@ -119,7 +119,7 @@ pub struct Mixer<F> {
 /// So close, and a stream goes on instead of jumping.
 const CLOSE: Us = SECOND / 100;
 
-impl<F: FnMut(&Source) -> Option<Box<dyn Stream>>> Mixer<F> {
+impl<F: FnMut(&Source, u8) -> Option<Box<dyn Stream>>> Mixer<F> {
   pub fn new(open: F) -> Self {
     Self {
       open,
@@ -149,7 +149,10 @@ impl<F: FnMut(&Source) -> Option<Box<dyn Stream>>> Mixer<F> {
       let begins = at + frames_to_us(from as i64);
       let wanted = clip.source_time(begins);
       if !self.playing.contains_key(&clip.id) {
-        let Some(stream) = project.source(clip.source).and_then(|s| (self.open)(s)) else {
+        let Some(stream) = project
+          .source(clip.source)
+          .and_then(|s| (self.open)(s, clip.stream))
+        else {
           continue;
         };
         self.playing.insert(
@@ -251,6 +254,7 @@ mod tests {
       length: seconds * SECOND,
       video: None,
       audio: Some((RATE, 2)),
+      sounds: 1,
     }
   }
 
@@ -262,7 +266,7 @@ mod tests {
     p.place(a, 0, None);
     let made = p.place(b, SECOND / 2, None);
     p.change(&made, |c| c.gain = -6.020_6);
-    let mut mixer = Mixer::new(|s: &Source| {
+    let mut mixer = Mixer::new(|s: &Source, _| {
       let value = if s.path.to_string_lossy() == "a.wav" {
         0.2
       } else {

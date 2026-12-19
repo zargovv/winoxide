@@ -521,6 +521,7 @@ impl Explorer {
 
   fn row(&mut self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
     let t = self.theme;
+    let faint = self.is_faint(&entry.name, entry.folder, entry.hidden);
     let path = self.path.join(&entry.name);
     let key = format!("file:{}", entry.label);
     let (hover, _) = hp(self, &key);
@@ -579,7 +580,7 @@ impl Explorer {
         .flex()
         .h_full()
         .items_center()
-        .when(entry.hidden, |d| d.opacity(0.6))
+        .when(faint, |d| d.opacity(0.6))
         .child(
           // What files are dragged by.
           div()

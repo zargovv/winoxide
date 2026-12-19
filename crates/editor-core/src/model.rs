@@ -18,8 +18,10 @@ pub struct Facts {
   pub length: Us,
   /// Pictures: how large, and how many a second.
   pub video: Option<(u32, u32, f32)>,
-  /// Sound: how many samples a second, and channels.
+  /// Sound: how many samples a second, and channels, of its first track.
   pub audio: Option<(u32, u16)>,
+  /// How many tracks of sound it has, such as a game's and a voice.
+  pub sounds: u8,
 }
 
 /// A file brought in.
@@ -56,6 +58,8 @@ pub struct Clip {
   /// The clips cut from the same place of one file, such as a video's picture
   /// and its sound, share this: they move and are cut together.
   pub link: Option<u32>,
+  /// Which of the file's tracks of sound it plays, from 0.
+  pub stream: u8,
 }
 
 impl Clip {
@@ -100,7 +104,7 @@ pub struct Track {
 }
 
 impl Track {
-  fn new(id: u32, lane: Lane) -> Self {
+  pub(crate) fn new(id: u32, lane: Lane) -> Self {
     Self {
       id,
       lane,
@@ -119,7 +123,7 @@ impl Track {
       .all(|c| c.end() <= start || c.start >= end)
   }
 
-  fn sort(&mut self) {
+  pub(crate) fn sort(&mut self) {
     self.clips.sort_by_key(|c| c.start);
   }
 }
@@ -261,27 +265,38 @@ impl Project {
     self.tracks.iter().position(|t| t.id == id).unwrap_or(0)
   }
 
-  /// Puts a whole file on the timeline at `at`: its picture and its sound,
-  /// linked. `lane` says which track to try first. Gives the new clips.
+  /// Puts a whole file on the timeline at `at`: its picture and each of its
+  /// tracks of sound, each on a track of its own, linked. `near` says which
+  /// track to try first. Gives the new clips.
   pub fn place(&mut self, source: u32, at: Us, near: Option<u32>) -> Vec<u32> {
     let Some(facts) = self.source(source).map(|s| s.facts) else {
       return Vec::new();
     };
     let len = facts.length.max(SHORTEST);
     let at = at.max(0);
-    let both = facts.video.is_some() && facts.audio.is_some();
-    let link = both.then(|| self.id());
+    let sounds = if facts.audio.is_some() {
+      facts.sounds.max(1)
+    } else {
+      0
+    };
+    let parts = usize::from(facts.video.is_some()) + usize::from(sounds);
+    let link = (parts > 1).then(|| self.id());
     let near = near.and_then(|id| self.tracks.iter().position(|t| t.id == id));
+    let mut wanted: Vec<(Lane, u8)> = Vec::new();
+    if facts.video.is_some() {
+      wanted.push((Lane::Video, 0));
+    }
+    wanted.extend((0..sounds).map(|n| (Lane::Audio, n)));
     let mut made = Vec::new();
-    for (lane, has) in [
-      (Lane::Video, facts.video.is_some()),
-      (Lane::Audio, facts.audio.is_some()),
-    ] {
-      if !has {
-        continue;
-      }
+    let mut after = None;
+    for (lane, stream) in wanted {
       let first = near.filter(|i| self.tracks[*i].lane == lane).unwrap_or(0);
+      // A file's later tracks of sound go below its first.
+      let first = after.map_or(first, |a: usize| first.max(a + 1));
       let track = self.room(lane, at, len, first);
+      if lane == Lane::Audio {
+        after = Some(track);
+      }
       let id = self.id();
       let clip = Clip {
         id,
@@ -293,6 +308,7 @@ impl Project {
         fade_in: 0,
         fade_out: 0,
         link,
+        stream,
       };
       self.tracks[track].clips.push(clip);
       self.tracks[track].sort();
@@ -579,6 +595,18 @@ impl Project {
       .filter(|c| c.start < end && c.end() > start)
       .collect()
   }
+
+  /// The same, with only one track of sound heard.
+  #[must_use]
+  pub fn only_sound(&self, track: u32) -> Self {
+    let mut p = self.clone();
+    for t in &mut p.tracks {
+      if t.lane == Lane::Audio && t.id != track {
+        t.clips.clear();
+      }
+    }
+    p
+  }
 }
 
 /// Steps back and forth through changes.
@@ -631,6 +659,7 @@ mod tests {
       length: seconds * SECOND,
       video: Some((1920, 1080, 30.0)),
       audio: Some((48_000, 2)),
+      sounds: 1,
     }
   }
 
@@ -639,6 +668,7 @@ mod tests {
       length: seconds * SECOND,
       video: None,
       audio: Some((44_100, 2)),
+      sounds: 1,
     }
   }
 
@@ -779,6 +809,7 @@ mod tests {
       fade_in: 2 * SECOND,
       fade_out: 4 * SECOND,
       link: None,
+      stream: 0,
     };
     assert!((c.level(SECOND) - 0.5).abs() < 1e-6);
     assert!((c.level(5 * SECOND) - 1.0).abs() < 1e-6);

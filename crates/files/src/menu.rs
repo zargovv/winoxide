@@ -308,7 +308,10 @@ impl Explorer {
       rows.extend(start_item(f, true));
     } else {
       // Videos and songs, together on one timeline.
-      if paths.iter().all(|p| editor_core::is_media(p)) {
+      if paths
+        .iter()
+        .all(|p| editor_core::is_media(p) || editor_core::is_project(p))
+      {
         rows.push(MenuItem::new("videos", "Edit", Do::Edit));
       }
       if !many {

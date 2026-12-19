@@ -59,6 +59,9 @@ pub struct Export {
   pub most: u64,
   /// The whole sound brought to the usual loudness.
   pub normalize: bool,
+  /// Each track of sound written as a track of its own, rather than mixed
+  /// into one. Only where the format can hold several.
+  pub apart: bool,
 }
 
 /// What the window says.
@@ -69,10 +72,11 @@ pub enum Tell {
     n: u32,
     path: PathBuf,
   },
-  /// Its sound drawn and measured: [`Said::Overview`].
+  /// One of its tracks of sound drawn and measured: [`Said::Overview`].
   Overview {
     n: u32,
     path: PathBuf,
+    stream: u8,
   },
   /// Small pictures of it at these times, so high: [`Said::Thumb`].
   Thumbs {
@@ -109,6 +113,7 @@ pub enum Said {
   },
   Overview {
     n: u32,
+    stream: u8,
     /// The lowest and highest of each hundredth of a second, of 127.
     wave: Vec<(i8, i8)>,
     /// The weighted energy of each tenth of a second, for loudness.
@@ -183,7 +188,8 @@ impl Out {
     match f.audio {
       Some((rate, channels)) => self.u8(1).u32(rate).u32(u32::from(channels)),
       None => self.u8(0),
-    }
+    };
+    self.u8(f.sounds)
   }
   fn clip(&mut self, c: &Clip) -> &mut Self {
     self
@@ -193,7 +199,7 @@ impl Out {
       .i64(c.from)
       .i64(c.len);
     self.f32(c.gain).i64(c.fade_in).i64(c.fade_out);
-    self.u32(c.link.unwrap_or(0))
+    self.u32(c.link.unwrap_or(0)).u8(c.stream)
   }
   fn project(&mut self, p: &Project) -> &mut Self {
     self.u32(p.sources.len() as u32);
@@ -285,6 +291,7 @@ impl In<'_> {
       length,
       video,
       audio,
+      sounds: self.u8()?,
     })
   }
   fn clip(&mut self) -> io::Result<Clip> {
@@ -298,6 +305,7 @@ impl In<'_> {
       fade_in: self.i64()?,
       fade_out: self.i64()?,
       link: Some(self.u32()?).filter(|l| *l != 0),
+      stream: self.u8()?,
     })
   }
   fn project(&mut self) -> io::Result<Project> {
@@ -358,7 +366,7 @@ impl Tell {
     let mut o = Out::default();
     match self {
       Self::Probe { n, path } => o.u8(0).u32(*n).path(path),
-      Self::Overview { n, path } => o.u8(1).u32(*n).path(path),
+      Self::Overview { n, path, stream } => o.u8(1).u32(*n).path(path).u8(*stream),
       Self::Thumbs {
         n,
         path,
@@ -384,7 +392,9 @@ impl Tell {
           .u8(e.format as u8)
           .u32(e.height)
           .u32(e.bitrate);
-        o.u64(e.most).u8(u8::from(e.normalize))
+        o.u64(e.most)
+          .u8(u8::from(e.normalize))
+          .u8(u8::from(e.apart))
       }
       Self::Cancel => o.u8(7),
     };
@@ -404,6 +414,7 @@ impl Tell {
       1 => Self::Overview {
         n: i.u32()?,
         path: i.path()?,
+        stream: i.u8()?,
       },
       2 => {
         let (n, path, height) = (i.u32()?, i.path()?, i.u32()?);
@@ -435,6 +446,7 @@ impl Tell {
         bitrate: i.u32()?,
         most: i.u64()?,
         normalize: i.u8()? == 1,
+        apart: i.u8()? == 1,
       }),
       7 => Self::Cancel,
       _ => return Err(io::ErrorKind::InvalidData.into()),
@@ -452,11 +464,12 @@ impl Said {
       Self::Failed { n, why } => o.u8(1).u32(*n).text(why),
       Self::Overview {
         n,
+        stream,
         wave,
         steps,
         peaks,
       } => {
-        o.u8(2).u32(*n).u32(wave.len() as u32);
+        o.u8(2).u32(*n).u8(*stream).u32(wave.len() as u32);
         for (low, high) in wave {
           o.u8(low.to_le_bytes()[0]).u8(high.to_le_bytes()[0]);
         }
@@ -494,7 +507,7 @@ impl Said {
         why: i.text()?,
       },
       2 => {
-        let n = i.u32()?;
+        let (n, stream) = (i.u32()?, i.u8()?);
         let mut wave = Vec::new();
         for _ in 0..i.count()? {
           let (low, high) = (i.u8()?, i.u8()?);
@@ -507,6 +520,7 @@ impl Said {
         }
         Self::Overview {
           n,
+          stream,
           wave,
           steps,
           peaks,
@@ -557,6 +571,7 @@ mod tests {
       length: 9 * SECOND,
       video: Some((1280, 720, 29.97)),
       audio: Some((48_000, 2)),
+      sounds: 2,
     };
     let s = p.add_source(r"C:\clips\a b.mp4".into(), facts);
     p.place(s, SECOND, None);
@@ -592,6 +607,7 @@ mod tests {
         bitrate: 0,
         most: 10 << 20,
         normalize: true,
+        apart: true,
       }),
       Tell::Cancel,
     ];
@@ -601,6 +617,7 @@ mod tests {
     let saids = [
       Said::Overview {
         n: 2,
+        stream: 1,
         wave: vec![(-127, 127), (0, 3)],
         steps: vec![0.5, 0.25],
         peaks: vec![1.0, 0.0],

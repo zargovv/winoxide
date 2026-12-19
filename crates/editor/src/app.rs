@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use editor_core::loudness;
 use editor_core::media::{Heard, Media};
 use editor_core::wire::{Said, Tell};
-use editor_core::{Clip, Facts, History, Project, SECOND, Us};
+use editor_core::{Clip, Facts, History, Lane, Project, SECOND, Us};
 use gpui::{
   Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
   Render, SharedString, Styled as _, Subscription, Task, VideoFrame, Window, div, px,
@@ -32,14 +32,21 @@ const NOTICE: Duration = Duration::from_secs(4);
 /// Thumbnails are this high, in the screen's pixels.
 pub const THUMB: u32 = 96;
 
-/// What is known of a file beyond its facts.
+/// One track of a file's sound, as it was measured.
 #[derive(Default)]
-pub struct Known {
-  /// Its sound, small: the lowest and highest of each hundredth of a second.
+pub struct Voice {
+  /// Small: the lowest and highest of each hundredth of a second.
   pub wave: Option<Arc<Vec<(i8, i8)>>>,
   /// Its loudness, a tenth of a second at a time, and its peaks.
   pub steps: Vec<f32>,
   pub peaks: Vec<f32>,
+}
+
+/// What is known of a file beyond its facts.
+#[derive(Default)]
+pub struct Known {
+  /// Each of its tracks of sound, by number.
+  pub voices: Vec<Voice>,
   /// Small pictures, by when they are, and the times asked for.
   pub thumbs: BTreeMap<Us, Arc<VideoFrame>>,
   pub asked: HashSet<Us>,
@@ -72,7 +79,7 @@ pub struct Editor {
   fresh: bool,
 
   pub project: Project,
-  history: History,
+  pub history: History,
   pub known: HashMap<u32, Known>,
   coming: HashMap<u32, Coming>,
   n: u32,
@@ -86,9 +93,15 @@ pub struct Editor {
   pub room: (u32, u32),
   told_room: (u32, u32),
 
+  /// The time along the timeline as shown this frame, on its way to `goal`.
   pub view: View,
+  pub goal: View,
+  /// What a zoom held in place, pixels from the left.
+  pub anchor: f32,
   /// How far down the tracks are scrolled.
   pub down: f32,
+  /// The same, as shown this frame.
+  pub scrolled: f32,
   pub grab: Option<Grab>,
   /// Where the timeline was drawn last, and the export button.
   pub lanes_cell: Rc<Cell<Bounds<Pixels>>>,
@@ -99,6 +112,10 @@ pub struct Editor {
 
   pub choice: Choice,
   pub exporting: Exporting,
+  /// Where the project is saved.
+  pub kept: crate::project::Kept,
+  /// Where its name was drawn, the way to the project's menu.
+  pub name_cell: Rc<Cell<Bounds<Pixels>>>,
   pub notice: Option<(SharedString, Instant)>,
   _news: Task<()>,
   _subs: Vec<Subscription>,
@@ -165,7 +182,10 @@ impl Editor {
       room: (0, 0),
       told_room: (0, 0),
       view: View::default(),
+      goal: View::default(),
+      anchor: 0.0,
       down: 0.0,
+      scrolled: 0.0,
       grab: None,
       lanes_cell: Rc::default(),
       export_cell: Rc::default(),
@@ -173,6 +193,8 @@ impl Editor {
       hint: None,
       choice: Choice::default(),
       exporting: Exporting::Idle,
+      kept: crate::project::Kept::default(),
+      name_cell: Rc::default(),
       notice: None,
       _news: hearing,
       _subs: vec![dressed],
@@ -208,6 +230,11 @@ impl Editor {
     track: Option<u32>,
     cx: &mut Context<Self>,
   ) {
+    let (projects, files): (Vec<PathBuf>, Vec<PathBuf>) =
+      files.into_iter().partition(|f| editor_core::is_project(f));
+    for file in projects {
+      self.open_project(file, cx);
+    }
     for (i, path) in files.into_iter().enumerate() {
       if path.is_dir() {
         continue;
@@ -248,14 +275,21 @@ impl Editor {
       }
       Said::Overview {
         n,
+        stream,
         wave,
         steps,
         peaks,
       } => {
-        let known = self.known.entry(n).or_default();
-        known.wave = Some(Arc::new(wave));
-        known.steps = steps;
-        known.peaks = peaks;
+        let voices = &mut self.known.entry(n).or_default().voices;
+        let at = usize::from(stream);
+        if voices.len() <= at {
+          voices.resize_with(at + 1, Voice::default);
+        }
+        voices[at] = Voice {
+          wave: Some(Arc::new(wave)),
+          steps,
+          peaks,
+        };
       }
       Said::Thumb { n, at, size, nv12 } => {
         if let Some(frame) = video_frame(size, &nv12) {
@@ -267,7 +301,7 @@ impl Editor {
         if self.playing {
           self.at = at;
           let width = f32::from(self.lanes_cell.get().size.width);
-          self.view.follow(at, width);
+          self.move_view(None, |v| v.follow(at, width));
         }
       }
       Said::Ended => self.playing = false,
@@ -297,20 +331,13 @@ impl Editor {
       return;
     }
     self.history.keep(&was);
-    if let Entry::Vacant(slot) = self.known.entry(source) {
-      slot.insert(Known::default());
-      if facts.audio.is_some() {
-        self.tell(Tell::Overview {
-          n: source,
-          path: coming.path,
-        });
-      }
-    }
+    self.look_into(source);
     self.selected = made;
     let first = was.tracks.iter().all(|t| t.clips.is_empty());
     if first {
       let width = f32::from(self.lanes_cell.get().size.width).max(400.0);
-      self.view.fit(self.project.length(), width);
+      let length = self.project.length();
+      self.move_view(Some(0.0), |v| v.fit(length, width));
     }
     self.changed(cx);
   }
@@ -462,8 +489,41 @@ impl Editor {
     self.say("Brought to the usual loudness", cx);
   }
 
+  /// Asks for what is shown of a file's sound, once.
+  pub fn look_into(&mut self, source: u32) {
+    let Some(s) = self.project.source(source).cloned() else {
+      return;
+    };
+    if let Entry::Vacant(slot) = self.known.entry(source) {
+      slot.insert(Known::default());
+      let sounds = if s.facts.audio.is_some() {
+        s.facts.sounds.max(1)
+      } else {
+        0
+      };
+      for stream in 0..sounds {
+        self.tell(Tell::Overview {
+          n: source,
+          path: s.path.clone(),
+          stream,
+        });
+      }
+    }
+  }
+
+  /// How many tracks of sound have something on them and are heard.
+  pub fn sound_tracks(&self) -> usize {
+    let heard = |t: &&editor_core::Track| t.lane == Lane::Audio && !t.muted && !t.clips.is_empty();
+    self.project.tracks.iter().filter(heard).count()
+  }
+
+  /// One track of a file's sound, if it was measured.
+  pub fn voice(&self, source: u32, stream: u8) -> Option<&Voice> {
+    self.known.get(&source)?.voices.get(usize::from(stream))
+  }
+
   fn loudness_gain(&self, clip: &Clip) -> Option<f32> {
-    let known = self.known.get(&clip.source)?;
+    let known = self.voice(clip.source, clip.stream)?;
     let step = SECOND / 10;
     let from = usize::try_from(clip.from / step).ok()?;
     let to = usize::try_from((clip.from + clip.len + step - 1) / step).ok()?;
@@ -523,6 +583,7 @@ fn video_frame(size: (u32, u32), nv12: &[u8]) -> Option<Arc<VideoFrame>> {
 impl Render for Editor {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     self.m.begin_frame();
+    self.glide();
     let t = self.theme;
     let (base, _) = t.over_mica();
     self.hint = None;
@@ -599,7 +660,8 @@ impl Editor {
       "zoom" => self.zoom_by(n as f32, cx),
       "fit" => {
         let width = f32::from(self.lanes_cell.get().size.width).max(100.0);
-        self.view.fit(self.project.length(), width);
+        let length = self.project.length();
+        self.move_view(Some(0.0), |v| v.fit(length, width));
         cx.notify();
       }
       "normalize" => self.normalize(cx),
@@ -670,6 +732,39 @@ impl Editor {
         self.exporting,
         self.notice.as_ref().map(|(n, _)| n)
       ),
+      _ => self.demo_more(name, arg, n, cx),
+    }
+  }
+
+  /// Steps of a demo for projects, tracks of sound, and the view.
+  fn demo_more(&mut self, name: &str, arg: &str, n: f64, cx: &mut Context<Self>) {
+    match name {
+      "apart" => self.choice.apart = true,
+      "save" => self.save_to_demo(PathBuf::from(arg), cx),
+      "open" => self.open_project(PathBuf::from(arg), cx),
+      "projectmenu" => self.project_menu(cx),
+      "ask" => self.pick(cx),
+      "asksave" => self.save(true, cx),
+      "mute" => {
+        let at = n as usize;
+        self.change(
+          |p| {
+            if let Some(t) = p.tracks.get_mut(at) {
+              t.muted = !t.muted;
+            }
+          },
+          cx,
+        );
+      }
+      "altwheel" => {
+        let x = 300.0;
+        self.move_view(Some(x), |v| v.zoom(1.002f32.powf(n as f32), x));
+        cx.notify();
+      }
+      "scroll" => {
+        self.down += n as f32;
+        cx.notify();
+      }
       _ => eprintln!("editor: nothing is called {name}"),
     }
   }

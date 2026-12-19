@@ -44,6 +44,27 @@ pub fn frame(project: &Project, height: u32) -> Frame {
   Frame { size, fps }
 }
 
+/// Whether the format can hold more than one track of sound.
+#[must_use]
+pub fn holds_tracks(format: Format) -> bool {
+  matches!(format, Format::Mp4 | Format::Hevc | Format::M4a)
+}
+
+/// The sound as it is written: one mix of all, or, if asked and there is
+/// more than one, each track of sound that is heard on its own.
+#[must_use]
+pub fn sound_parts(project: &Project, e: &Export) -> Vec<Project> {
+  let heard = project
+    .tracks
+    .iter()
+    .filter(|t| t.lane == Lane::Audio && !t.muted && !t.clips.is_empty());
+  let ids: Vec<u32> = heard.map(|t| t.id).collect();
+  if !e.apart || !holds_tracks(e.format) || ids.len() < 2 {
+    return vec![project.clone()];
+  }
+  ids.into_iter().map(|id| project.only_sound(id)).collect()
+}
+
 /// Bits a second for the picture: as asked, or to fit in a size, or as good
 /// as usual for its size.
 #[must_use]
@@ -170,6 +191,7 @@ mod tests {
         length: 10 * SECOND,
         video: Some((size.0, size.1, fps)),
         audio: None,
+        sounds: 0,
       },
     );
     p.place(s, 0, None);
@@ -227,5 +249,35 @@ mod tests {
     assert_eq!(faded, [116, 116, 116, 116, 78, 178]);
     let (y, u, v) = planes(&[1, 2, 3, 4, 5, 6], (2, 2)).expect("whole");
     assert_eq!((y, u, v), (vec![1, 2, 3, 4], vec![5], vec![6]));
+  }
+
+  #[test]
+  fn tracks_of_sound_are_written_apart_only_when_asked() {
+    let mut p = Project::new();
+    let facts = Facts {
+      length: 4 * SECOND,
+      video: Some((1280, 720, 30.0)),
+      audio: Some((48_000, 2)),
+      sounds: 2,
+    };
+    let s = p.add_source("game.mp4".into(), facts);
+    p.place(s, 0, None);
+    let mut e = Export {
+      format: Format::Mp4,
+      ..Export::default()
+    };
+    assert_eq!(sound_parts(&p, &e).len(), 1, "mixed");
+    e.apart = true;
+    let parts = sound_parts(&p, &e);
+    assert_eq!(parts.len(), 2);
+    let heard = |p: &Project| {
+      p.heard(0, SECOND)
+        .iter()
+        .map(|c| c.stream)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!((heard(&parts[0]), heard(&parts[1])), (vec![0], vec![1]));
+    e.format = Format::Mp3;
+    assert_eq!(sound_parts(&p, &e).len(), 1, "an MP3 has one");
   }
 }

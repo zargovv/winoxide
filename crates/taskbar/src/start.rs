@@ -15,7 +15,7 @@ use crate::apps::{App, Line, found, is_file, lines, seen};
 use crate::bar::{Do, START, View};
 use crate::draw::{NAME, SMALL};
 use crate::panel::{INNER, LINE, Row, row, ruled};
-use crate::state::{ICON, OURS, State};
+use crate::state::{ICON, State, ours};
 use crate::sys::{self, End, Panel};
 
 const FIND: f32 = 48.0;
@@ -391,7 +391,7 @@ impl View {
       let apart = !rows.is_empty();
       let open = MenuItem::new("window", "Open", Do::Start(id.clone()));
       rows.push(if apart { open.apart() } else { open });
-      let ours = OURS.iter().any(|(own, ..)| *own == id);
+      let ours = ours(&id).is_some();
       if !app.program.is_empty() && !ours {
         let admin = MenuItem::new("", "Run as administrator", Do::Admin(id.clone()));
         rows.push(MenuItem {

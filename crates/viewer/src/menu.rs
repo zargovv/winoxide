@@ -25,6 +25,73 @@ pub enum Do {
   Reveal,
   /// On the editor's timeline.
   Edit,
+  /// A track of sound heard, or not any more.
+  Voice(u8),
+}
+
+/// A video's tracks of sound, and which are heard: a bit each.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Voices {
+  /// The file they are of.
+  pub n: u32,
+  pub names: Vec<String>,
+  pub on: u32,
+}
+
+impl Voices {
+  /// What a track is called: its number, and its name if it has one.
+  #[must_use]
+  pub fn name(&self, i: usize) -> String {
+    match self.names.get(i).filter(|n| !n.is_empty()) {
+      Some(name) => format!("Track {} • {name}", i + 1),
+      None => format!("Track {}", i + 1),
+    }
+  }
+
+  /// Those heard, from the first.
+  #[must_use]
+  pub fn heard(&self) -> Vec<usize> {
+    (0..self.names.len().min(32))
+      .filter(|i| self.on & (1 << i) != 0)
+      .collect()
+  }
+
+  /// What is heard, in words.
+  #[must_use]
+  pub fn said(&self) -> String {
+    match self.heard().as_slice() {
+      [one] => {
+        let count = self.names.len();
+        match self.names.get(*one).filter(|n| !n.is_empty()) {
+          Some(name) => format!("Track {} of {count} • {name}", one + 1),
+          None => format!("Track {} of {count}", one + 1),
+        }
+      }
+      all => {
+        let numbers: Vec<String> = all.iter().map(|i| (i + 1).to_string()).collect();
+        format!("Tracks {} together", numbers.join(" + "))
+      }
+    }
+  }
+
+  /// One more heard, or one less; never none.
+  pub fn toggle(&mut self, i: usize) {
+    let bit = 1u32 << i.min(31);
+    if self.on & bit == 0 {
+      self.on |= bit;
+    } else if self.on != bit {
+      self.on &= !bit;
+    }
+  }
+
+  /// The next track alone.
+  pub fn next(&mut self) {
+    let count = self.names.len().clamp(1, 32);
+    let first = self.heard().first().copied().unwrap_or(0);
+    let alone = self.heard().len() == 1;
+    let next = if alone { (first + 1) % count } else { first };
+    self.on = 1 << next;
+  }
 }
 
 impl Viewer {
@@ -81,6 +148,9 @@ impl Viewer {
         ..MenuItem::new("", "Repeat", Do::Repeat).hint("L")
       });
       rows.push(MenuItem::new("cut", "Edit", Do::Edit));
+      if let Some(voices) = self.voices_here() {
+        rows.push(voices_row(voices));
+      }
     }
     rows.extend([
       MenuItem::new("file", "Copy file", Do::CopyFile).apart(),
@@ -133,7 +203,29 @@ impl Viewer {
           self.home.edit(&[path]);
         }
       }
+      Do::Voice(i) => {
+        self.voices.toggle(usize::from(i));
+        self.hear_voices(cx);
+      }
     }
+  }
+
+  /// The tracks of sound of the video shown, if it has several.
+  fn voices_here(&self) -> Option<&Voices> {
+    Some(&self.voices).filter(|v| v.n == self.n && v.names.len() > 1)
+  }
+
+  /// The next track of sound, alone.
+  pub fn next_voice(&mut self, cx: &mut Context<Self>) {
+    if self.voices_here().is_some() {
+      self.voices.next();
+      self.hear_voices(cx);
+    }
+  }
+
+  fn hear_voices(&mut self, cx: &mut Context<Self>) {
+    self.player.tell(Tell::Voices(self.voices.on));
+    self.tell(self.voices.said().into(), cx);
   }
 
   /// A photo that stands still is a file already.
@@ -141,6 +233,25 @@ impl Viewer {
     let kind = self.shown().map(|s| s.facts.kind);
     self.state == State::Shown && kind.is_some_and(|k| k != Kind::Photo)
   }
+}
+
+/// The tracks of sound, each with a tick, under one row.
+fn voices_row(voices: &Voices) -> MenuItem<Do> {
+  let tracks = (0..voices.names.len().min(32))
+    .map(|i| MenuItem {
+      mark: Mark::Tick(voices.on & (1 << i) != 0),
+      ..MenuItem::new("", voices.name(i), Do::Voice(i as u8))
+    })
+    .collect();
+  let label = match voices.heard().as_slice() {
+    [one] => format!("Sound: track {}", one + 1),
+    all => format!("Sound: {} tracks", all.len()),
+  };
+  MenuItem {
+    mark: Mark::Glyph("music"),
+    ..MenuItem::leading(label, tracks)
+  }
+  .hint("A")
 }
 
 impl MenuHost for Viewer {
@@ -152,6 +263,42 @@ impl MenuHost for Viewer {
 
   fn chose(&mut self, act: Do, _: &mut Window, cx: &mut Context<Self>) -> bool {
     self.act(act, cx);
+    // Tracks are chosen several at a time: the menu stays, showing them.
+    if matches!(act, Do::Voice(_)) {
+      let now = self.offers();
+      if let Some(contents) = self.menus.contents() {
+        *contents = now;
+      }
+      return true;
+    }
     false
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn there_is_always_a_track_heard() {
+    let mut v = Voices {
+      n: 1,
+      names: vec!["English".into(), String::new(), "Commentary".into()],
+      on: 1,
+    };
+    v.toggle(0);
+    assert_eq!(v.on, 1, "the last one stays");
+    v.toggle(2);
+    assert_eq!(
+      (v.heard(), v.said()),
+      (vec![0, 2], "Tracks 1 + 3 together".to_string())
+    );
+    v.next();
+    assert_eq!(v.on, 1, "the first of those, alone");
+    v.next();
+    assert_eq!(v.said(), "Track 2 of 3");
+    v.next();
+    v.next();
+    assert_eq!(v.said(), "Track 1 of 3 • English");
   }
 }

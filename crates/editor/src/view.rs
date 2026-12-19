@@ -63,6 +63,28 @@ impl View {
     self.left = (held - f64::from(x) / f64::from(self.scale)).max(0.0);
   }
 
+  /// How far `self`, as shown, is behind `goal`, where the view is going:
+  /// the time at `anchor` pixels from the left, in pixels of the goal, and
+  /// the scale, as the log of their ratio. Springs that take these to 0 zoom
+  /// about the anchor without it ever moving.
+  #[must_use]
+  pub fn lags(&self, goal: &View, anchor: f32) -> (f32, f32) {
+    let under = |v: &View| v.left + f64::from(anchor) / f64::from(v.scale);
+    let along = (under(self) - under(goal)) * f64::from(goal.scale);
+    (along as f32, (self.scale / goal.scale).ln())
+  }
+
+  /// What is shown, so far behind `self`, the goal ([`View::lags`]).
+  #[must_use]
+  pub fn lagging(&self, anchor: f32, (along, zoom): (f32, f32)) -> View {
+    let scale = (self.scale * zoom.exp()).clamp(NARROWEST * 0.5, WIDEST * 2.0);
+    let under = self.left + f64::from(anchor + along) / f64::from(self.scale);
+    View {
+      left: (under - f64::from(anchor) / f64::from(scale)).max(0.0),
+      scale,
+    }
+  }
+
   /// Moves along by so many pixels.
   pub fn slide(&mut self, pixels: f32) {
     self.left = (self.left + f64::from(pixels) / f64::from(self.scale)).max(0.0);
@@ -149,6 +171,25 @@ mod tests {
     assert!((v.x(3 * SECOND) - 100.0).abs() < 1e-3);
     assert_eq!(v.at(100.0), 3 * SECOND);
     assert_eq!(v.span(50.0), SECOND / 2);
+  }
+
+  #[test]
+  fn a_view_on_its_way_keeps_the_time_under_the_pointer() {
+    let shown = View {
+      left: 12.0,
+      scale: 40.0,
+    };
+    let mut goal = shown;
+    goal.zoom(4.0, 300.0);
+    let lags = shown.lags(&goal, 300.0);
+    let back = goal.lagging(300.0, lags);
+    assert!((back.left - shown.left).abs() < 1e-4 && (back.scale - shown.scale).abs() < 1e-3);
+    // However far along the zoom is, the time at the pointer stays.
+    for share in [0.0, 0.3, 0.7, 1.0] {
+      let now = goal.lagging(300.0, (lags.0 * (1.0 - share), lags.1 * (1.0 - share)));
+      assert!((now.at(300.0) - shown.at(300.0)).abs() < 2_000, "{share}");
+    }
+    assert_eq!(goal.lagging(300.0, (0.0, 0.0)), goal);
   }
 
   #[test]
