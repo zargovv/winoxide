@@ -38,6 +38,16 @@ use crate::sweep::Sweep;
 use crate::tabs::Tabs;
 use crate::thumbs::Thumbs;
 
+/// So many folders are remembered as they were left, in each window.
+const REMEMBERED: usize = 256;
+
+/// A folder as it was left.
+#[derive(Clone, Debug)]
+struct Left {
+  lead: Option<OsString>,
+  down: Pixels,
+}
+
 /// How far the folder has answered.
 pub enum State {
   Reading(Instant),
@@ -137,6 +147,9 @@ pub struct Explorer {
   pub placed: Option<(f32, u8)>,
   /// How far down the folder is scrolled once it is read, and for which visit.
   pub resume: Option<(u64, Pixels)>,
+  /// Where folders were left in this window, the latest last: what was
+  /// pointed at and how far down, for when they are come back to.
+  left: Vec<(PathBuf, Left)>,
   /// What was remembered last, for the next start.
   pub kept: Session,
   pub place: Option<session::Place>,
@@ -275,6 +288,7 @@ impl Explorer {
       expected: None,
       placed: None,
       resume: None,
+      left: Vec::new(),
       kept: Session::default(),
       place: None,
       saving: None,
@@ -469,6 +483,7 @@ impl Explorer {
   }
 
   pub fn enter(&mut self, to: &Path, cx: &mut Context<Self>) {
+    self.leave();
     self.sweep = None;
     self.to_show = None;
     self.placed = None;
@@ -498,7 +513,36 @@ impl Explorer {
       self.search.update(cx, |s, cx| s.set_text("", cx));
     }
     self.list.set_offset(Point::default());
+    self.come_back();
     self.read(cx);
+  }
+
+  /// Notes where this folder is left.
+  fn leave(&mut self) {
+    if self.path.as_os_str().is_empty() || !matches!(self.state, State::Ready) {
+      return;
+    }
+    let left = Left {
+      lead: self.picked.lead().map(OsStr::to_os_string),
+      down: -self.list.offset().y,
+    };
+    self.left.retain(|(path, _)| *path != self.path);
+    self.left.push((self.path.clone(), left));
+    if self.left.len() > REMEMBERED {
+      self.left.remove(0);
+    }
+  }
+
+  /// Back in a folder: what was pointed at is again, as far down as it was.
+  /// Going up without having been here, the folder come from is pointed at.
+  fn come_back(&mut self) {
+    let Some((_, left)) = self.left.iter().find(|(path, _)| *path == self.path) else {
+      return;
+    };
+    if let Some(lead) = &left.lead {
+      self.expected = Some((lead.clone(), false));
+    }
+    self.resume = Some((self.visit, left.down));
   }
 
   pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -558,6 +602,8 @@ impl Explorer {
         this.refilter();
         if let Some((_, down)) = this.resume.take_if(|(visit, _)| *visit == this.visit) {
           this.list.set_offset(point(px(0.), -down));
+          // Until it is laid out, it can't go so far.
+          this.placed = Some((f32::from(down), 0));
         }
         this.meet_expected(cx);
         cx.notify();
@@ -1185,6 +1231,9 @@ impl Explorer {
       "f5" => self.reload(cx),
       "f4" => self.edit_address(window, cx),
       "f2" => self.rename(window, cx),
+      // With nothing typed, the search field has no use for them.
+      "home" if self.query.is_empty() => self.step(isize::MIN, reach, cx),
+      "end" if self.query.is_empty() => self.step(isize::MAX, reach, cx),
       _ if searching => {}
       "left" if grid => self.step(-1, reach, cx),
       "right" if grid => self.step(1, reach, cx),

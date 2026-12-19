@@ -7,9 +7,9 @@ use files_core::selection::{Reach, Selection};
 use files_core::views::{self, View};
 use files_core::{Entry, sys};
 use gpui::{
-  AnyElement, AppContext as _, ClickEvent, Context, InteractiveElement as _, IntoElement,
-  MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-  Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
+  AnyElement, AppContext as _, ClickEvent, Context, Focusable as _, InteractiveElement as _,
+  IntoElement, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
+  StatefulInteractiveElement as _, Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use lithe::widgets::icon;
 use lithe::{Key, SpringCfg, hp, interactive, layer, scroll_area};
@@ -46,6 +46,13 @@ impl Explorer {
       None,
       cx,
     )
+    // A press in the list, rows too, takes the keys back from the search
+    // field: Home, End and letters are the list's again.
+    .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+      if this.search.read(cx).focus_handle(cx).is_focused(window) {
+        window.focus(&this.focus, cx);
+      }
+    }))
     .on_mouse_down(
       MouseButton::Left,
       cx.listener(|this, e: &MouseDownEvent, _, cx| {

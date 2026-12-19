@@ -245,6 +245,8 @@ impl Explorer {
     if tab.entries.is_empty() {
       self.resume = Some((self.visit, -tab.scrolled.y));
     } else {
+      // As the tab was left, rather than as the folder was left elsewhere.
+      (self.expected, self.resume) = (None, None);
       let resort = tab.sort != self.sort;
       self.entries = tab.entries;
       self.picked = tab.picked;

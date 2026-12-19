@@ -358,3 +358,7 @@ still hold us.
     sideways swipe go through the folder. A zoomed picture is moved by dragging. Leaving full screen, the
     window's own color covers it until Windows has put its backdrop back, a few frames later: what was
     behind the window showed through for a frame.
+120. **A folder is come back to as it was left**: what was selected there and how far down, by Back, Forward,
+    Up or a link, for the last 256 folders of a window. Up selected the folder come from, and still does
+    where the parent wasn't seen before. A press in the list takes the keys back from the search field,
+    which kept `Home`, `End`, `Delete` and typing after a click on a file.
