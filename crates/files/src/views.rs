@@ -14,6 +14,7 @@ use lithe::{Key, SELECTED_CONTRAST, SpringCfg, distinct, hp, interactive, layer,
 
 use crate::app::{Explorer, Press, on_press};
 use crate::chrome::SIDEBAR;
+use crate::folding::{Fold, Shot};
 use crate::thumbs::Found;
 
 /// So much turning of the wheel is a step to the next view.
@@ -82,19 +83,33 @@ impl Explorer {
     })
     .detach();
     self.group = group;
-    self.shut.clear();
+    self.fold.shut.clear();
     self.refilter();
     cx.notify();
   }
 
   /// Folds a group away, or opens it again.
   pub fn fold_group(&mut self, kind: &Kind, cx: &mut Context<Self>) {
-    if let Some(at) = self.shut.iter().position(|k| k == kind) {
-      self.shut.remove(at);
+    let from = Shot::of(self.layout.clone(), &self.shown);
+    if let Some(at) = self.fold.shut.iter().position(|k| k == kind) {
+      self.fold.shut.remove(at);
     } else {
-      self.shut.push(kind.clone());
+      self.fold.shut.push(kind.clone());
     }
     self.refilter();
+    let banded = self
+      .layout
+      .clone()
+      .banded(self.spans.iter().map(|s| (s.start, s.len)));
+    let to = Shot::of(banded, &self.shown);
+    // One still on its way stops where it is, and this one goes on from there.
+    let before = self.fold.now.take().and_then(|f| {
+      let p = self.m.value(Key::from(("fold", f.n as usize)))?;
+      Some((f, p))
+    });
+    self.fold.count += 1;
+    let (n, entries) = (self.fold.count, self.entries.clone());
+    self.fold.now = Some(Fold::new(n, (from, to), entries, before));
     cx.notify();
   }
 
@@ -334,8 +349,10 @@ impl Explorer {
   fn travel(&mut self, entry: &Entry, i: usize) -> (f32, f32) {
     let to = self.layout.at(i);
     let key = Key::from(("at", self.visit as usize * 4 + self.view as usize)).join(&entry.label);
+    // A fold moves it itself.
+    let folding = self.fold.now.is_some();
     let mut off = |key: Key, to: f32| {
-      if self.m.value(key).is_some_and(|now| (now - to).abs() > FAR) {
+      if folding || self.m.value(key).is_some_and(|now| (now - to).abs() > FAR) {
         self.m.set(key, to);
       }
       self.m.px(key, to, SpringCfg::DEFAULT) - to

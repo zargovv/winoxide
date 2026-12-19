@@ -1,5 +1,7 @@
 //! The folder: its heading, columns and rows.
 
+use std::sync::Arc;
+
 use files_core::format;
 use files_core::groups::{self, Span};
 use files_core::order::Column;
@@ -17,6 +19,7 @@ use look::{Face, Tone};
 
 use crate::app::{Explorer, PATIENCE, Press, State, on_press};
 use crate::drag::{Dragged, Ghost, describe, title};
+use crate::folding::Fold;
 use crate::menu::MenuOf;
 
 const HEAD: f32 = 34.0;
@@ -282,10 +285,14 @@ impl Explorer {
     let seen = l.seen(scrolled, view, self.shown.len());
     let first = seen.start;
     self.on_clipboard = crate::kept::within(&self.path);
-    let mut content = div().relative().w_full().h(px(l.height(self.shown.len())));
+    let fold = self.folding();
+    let tall = l.height(self.shown.len());
+    let tall = fold.as_ref().map_or(tall, |(f, _)| f.height().max(tall));
+    let mut content = div().relative().w_full().h(px(tall));
     let near = scrolled - 128.0..scrolled + view + 128.0;
     for (at, band) in l.bands.iter().enumerate() {
-      let top = band.y - views::HEAD;
+      let y = fold.as_ref().and_then(|(f, p)| f.head(at, *p));
+      let top = y.unwrap_or(band.y) - views::HEAD;
       if top + views::HEAD < near.start || top > near.end {
         continue;
       }
@@ -294,6 +301,10 @@ impl Explorer {
       }
     }
     let entries = self.entries.clone();
+    if let Some((fold, p)) = &fold {
+      content = content.children(self.folding_rows(fold, *p, &near, cx));
+    }
+    let seen = if fold.is_some() { 0..0 } else { seen };
     let wave = std::mem::take(&mut self.wave);
     for i in seen {
       let Some(entry) = self.shown.get(i).and_then(|e| entries.get(*e)) else {
@@ -338,6 +349,67 @@ impl Explorer {
     scroll_area(self, "files", &handle, &bars, &style, cx, content)
   }
 
+  /// The fold on its way, and how far it is. Gone once it is there, or once
+  /// what it was made of is.
+  fn folding(&mut self) -> Option<(Fold, f32)> {
+    let fold = self.fold.now.take()?;
+    if !Arc::ptr_eq(&fold.entries, &self.entries) || self.view_changed(&fold) {
+      return None;
+    }
+    let key = Key::from(("fold", fold.n as usize));
+    let p = self.m.spring_from(key, 0.0, 1.0, SpringCfg::DEFAULT);
+    if self.m.is_settled(key) && p > 0.999 {
+      self.m.forget(key);
+      return None;
+    }
+    self.fold.now = Some(fold.clone());
+    Some((fold, p))
+  }
+
+  /// Another view or width has other places than the fold knows.
+  fn view_changed(&self, fold: &Fold) -> bool {
+    let (a, b) = (&fold.to.layout(), &self.layout);
+    a.view != b.view || a.columns != b.columns || (a.wide - b.wide).abs() > 0.5
+  }
+
+  /// The rows while a group folds: on their way, and those going or coming
+  /// fading.
+  fn folding_rows(
+    &mut self,
+    fold: &Fold,
+    p: f32,
+    near: &std::ops::Range<f32>,
+    cx: &mut Context<Self>,
+  ) -> Vec<AnyElement> {
+    let entries = self.entries.clone();
+    let l = self.layout.clone();
+    let mut rows = Vec::new();
+    for e in fold.seen(near) {
+      let (Some((x, y, seen)), Some(entry)) = (fold.place(e, p), entries.get(e)) else {
+        continue;
+      };
+      if y + l.tall < near.start || y > near.end || seen < 0.01 {
+        continue;
+      }
+      let row = if self.view == View::Details {
+        self.row(entry, cx)
+      } else {
+        self.tile(entry, fold.index(e).unwrap_or(0), cx)
+      };
+      rows.push(
+        div()
+          .absolute()
+          .top(px(y))
+          .left(px(x))
+          .w(px(l.wide))
+          .h(px(l.tall))
+          .child(layer(row).opacity(seen))
+          .into_any_element(),
+      );
+    }
+    rows
+  }
+
   /// A group's heading: what it has in common, how many there are, and what
   /// folds it.
   fn group_head(&mut self, span: &Span, top: f32, cx: &Context<Self>) -> AnyElement {
@@ -348,7 +420,7 @@ impl Explorer {
     let (hover, press) = hp(self, &key);
     let open = self.m.spring(
       Key::from(("group-open", self.visit as usize)).join(&name),
-      f32::from(u8::from(!self.shut.contains(&span.kind))),
+      f32::from(u8::from(!self.fold.shut.contains(&span.kind))),
       SpringCfg::SNAPPY,
     );
     let turn = gpui::Transformation::rotate(gpui::radians(open * std::f32::consts::FRAC_PI_2));

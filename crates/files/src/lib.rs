@@ -4,6 +4,7 @@ mod app;
 mod chrome;
 mod drag;
 mod erase;
+mod folding;
 mod kept;
 mod list;
 mod menu;

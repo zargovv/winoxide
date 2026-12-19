@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use files_core::folder::{self, News};
-use files_core::groups::{self, Group, Kind, Span};
+use files_core::groups::{self, Group, Span};
 use files_core::helper::{Helpers, Running};
 use files_core::job::{Job, Word};
 use files_core::order::{self, Column, Sort};
@@ -170,7 +170,8 @@ pub struct Explorer {
   /// How the entries are grouped, the groups shown, and those folded.
   pub group: Group,
   pub spans: Vec<Span>,
-  pub shut: Vec<Kind>,
+  /// A group folding or unfolding.
+  pub fold: crate::folding::Folding,
   /// What of this folder was cut or copied, as of this frame.
   pub on_clipboard: (HashSet<OsString>, bool),
   /// Where the entries are, as last drawn.
@@ -318,7 +319,7 @@ impl Explorer {
       folded: 0,
       group: Group::None,
       spans: Vec::new(),
-      shut: Vec::new(),
+      fold: crate::folding::Folding::default(),
       on_clipboard: (HashSet::new(), false),
       menu_at: Point::default(),
       offered: Offered::default(),
@@ -495,7 +496,7 @@ impl Explorer {
     self.view = views::view(&self.path);
     self.group = views::grouping(&self.path);
     self.sort = views::sorting(&self.path);
-    self.shut.clear();
+    self.fold.shut.clear();
     self.spans.clear();
     self.visit += 1;
     // At once: what is listed must never belong to another folder.
@@ -699,7 +700,13 @@ impl Explorer {
   pub fn refilter(&mut self) {
     self.shown = order::shown(&self.entries, &self.query, self.hidden);
     let entries = self.entries.clone();
-    self.spans = groups::group(&entries, &mut self.shown, self.group, &self.shut, sys::day);
+    self.spans = groups::group(
+      &entries,
+      &mut self.shown,
+      self.group,
+      &self.fold.shut,
+      sys::day,
+    );
     self.picked.keep(&names(&entries, &self.shown));
     self.refresh_paths();
   }

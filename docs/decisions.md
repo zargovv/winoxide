@@ -362,3 +362,8 @@ still hold us.
     Up or a link, for the last 256 folders of a window. Up selected the folder come from, and still does
     where the parent wasn't seen before. A press in the list takes the keys back from the search field,
     which kept `Home`, `End`, `Delete` and typing after a click on a file.
+121. **A group folds with motion.** The rows and headings below travel to their new places from where they
+    were drawn, rows coming from below the window too; the group's own rows drift a few pixels toward its
+    heading and fade, quickly, so that what moves up over their place never crosses them for long. A fold
+    begun while another is on its way starts from where that one got to. Rows don't gather under the
+    heading: a pile of them read as a smudge.
