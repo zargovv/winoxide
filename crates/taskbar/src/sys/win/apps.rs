@@ -7,7 +7,7 @@ use windows::Win32::Security::{
 };
 use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::Power::SetSuspendState;
+use windows::Win32::System::Power::{IsPwrHibernateAllowed, SetSuspendState};
 use windows::Win32::System::Shutdown::{
   EWX_HYBRID_SHUTDOWN, EWX_LOGOFF, EWX_REBOOT, EWX_SHUTDOWN, ExitWindowsEx, LockWorkStation,
   SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER,
@@ -107,8 +107,8 @@ pub fn end_session(how: End) -> std::result::Result<(), String> {
     match how {
       End::Lock => LockWorkStation(),
       End::SignOut => ExitWindowsEx(EWX_LOGOFF, why),
-      End::Sleep => allowed().and_then(|()| {
-        if SetSuspendState(false, false, false) {
+      End::Sleep | End::Hibernate => allowed().and_then(|()| {
+        if SetSuspendState(how == End::Hibernate, false, false) {
           Ok(())
         } else {
           Err(windows::core::Error::from_win32())
@@ -121,6 +121,14 @@ pub fn end_session(how: End) -> std::result::Result<(), String> {
     }
   };
   done.map_err(|e| e.message())
+}
+
+/// Whether hibernating is switched on (`powercfg /hibernate`) and the
+/// computer can. Asks Windows' power settings: not on a window's thread.
+#[must_use]
+pub fn can_hibernate() -> bool {
+  // SAFETY: a question without arguments.
+  unsafe { IsPwrHibernateAllowed() }
 }
 
 /// Switches on the right every user has, but that must be asked for.

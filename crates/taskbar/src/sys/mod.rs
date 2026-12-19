@@ -237,6 +237,7 @@ pub enum End {
   Lock,
   SignOut,
   Sleep,
+  Hibernate,
   Restart,
   ShutDown,
 }

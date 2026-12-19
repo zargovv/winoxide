@@ -298,19 +298,28 @@ impl View {
           .child(layer(sign).scale(press_scale(press, 0.12)))
           .on_click(cx.listener(|v, _, _, cx| {
             v.ending = true;
+            v.state.update(cx, |_, cx| State::learn_power(cx));
             cx.notify();
           }));
         let power = interactive("start:power", power, cx);
         row = row.child(windows).child(div().flex_1()).child(power);
       } else {
-        for (key, name, how) in [
+        let hibernate = self.state.read(cx).can_hibernate;
+        // Six ways fit beside the close button only closer together.
+        let side = if hibernate { 4.0 } else { 8.0 };
+        let all = [
           ("start:lock", "Lock", End::Lock),
           ("start:out", "Sign out", End::SignOut),
           ("start:sleep", "Sleep", End::Sleep),
+          ("start:hibernate", "Hibernate", End::Hibernate),
           ("start:restart", "Restart", End::Restart),
           ("start:down", "Shut down", End::ShutDown),
-        ] {
-          row = row.child(self.word(key, name, t, cx, move |v, _, cx| {
+        ];
+        for (key, name, how) in all
+          .into_iter()
+          .filter(|e| e.2 != End::Hibernate || hibernate)
+        {
+          row = row.child(self.word_in(key, name, side, t, cx, move |v, _, cx| {
             v.set_panel(None, cx);
             v.state.update(cx, |s, cx| s.end_session(how, cx));
           }));
@@ -358,11 +367,24 @@ impl View {
     cx: &Context<Self>,
     act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
   ) -> AnyElement {
+    self.word_in(key, name, 8.0, t, cx, act)
+  }
+
+  /// The same, with as much room on its sides as is given.
+  fn word_in(
+    &mut self,
+    key: &'static str,
+    name: &'static str,
+    side: f32,
+    t: &Theme,
+    cx: &Context<Self>,
+    act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+  ) -> AnyElement {
     let (hover, press) = hp(self, key);
     let button = div()
       .id(key)
       .h(px(28.))
-      .px(px(8.))
+      .px(px(side))
       .rounded(px(7.))
       .flex()
       .items_center()

@@ -299,6 +299,8 @@ pub struct State {
   pub(crate) tabs: AltTab,
   /// A test: the session isn't ended.
   dry: bool,
+  /// Hibernate is offered: Windows has it switched on.
+  pub can_hibernate: bool,
   /// A Bluetooth device that is to be connected, or not.
   joining: Option<(u128, bool, Instant)>,
   pub notes: Notes,
@@ -418,6 +420,7 @@ impl State {
       listener_of_key: None,
       tabs: AltTab::new(alt_tab),
       dry: check,
+      can_hibernate: false,
       joining: None,
       notes: Notes::default(),
       listener,
@@ -446,8 +449,27 @@ impl State {
     // Looked at once, so that the panel has something to show at first.
     drop(Linked::start(Links::default(), state.events.clone()));
     state.learn();
+    Self::learn_power(cx);
     state.paint(Duration::ZERO, cx);
     state
+  }
+
+  /// Asks whether hibernating is switched on; it can change at any time, so
+  /// also whenever the ways to leave are shown.
+  pub fn learn_power(cx: &mut Context<Self>) {
+    let asked = cx.background_spawn(async { sys::can_hibernate() });
+    cx.spawn(async move |this, cx| {
+      let can = asked.await;
+      this
+        .update(cx, |s, cx| {
+          if s.can_hibernate != can {
+            s.can_hibernate = can;
+            cx.notify();
+          }
+        })
+        .ok();
+    })
+    .detach();
   }
 
   /// What tells of music and of notifications.

@@ -136,6 +136,12 @@ pub fn launch_as_admin(_id: &str) -> Result<(), String> {
   Ok(())
 }
 
+/// Whether hibernating can be asked for.
+#[must_use]
+pub fn can_hibernate() -> bool {
+  false
+}
+
 pub fn end_session(_how: End) -> Result<(), String> {
   Ok(())
 }

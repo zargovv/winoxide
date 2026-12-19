@@ -495,8 +495,10 @@ is pinned on the right. **A click on Start opens**, in the menu, chooses between
   it, and out of it. One app left is no folder any more. Also in the right-click menus: into
   another folder, out of it, take it apart. `start-pins.txt` has an app a line, as before; a folder is
   `> Name`, with its apps set in by a tab (`board.rs`).
-- **The power button** turns into Lock, Sign out, Sleep, Restart and Shut down: two clicks, so none
-  of them is a slip. Programs are asked first and may say no, as with Windows' own.
+- **The power button** turns into Lock, Sign out, Sleep, Hibernate, Restart and Shut down: two
+  clicks, so none of them is a slip. Programs are asked first and may say no, as with Windows' own.
+  Hibernate is there only while Windows has it switched on (`powercfg /hibernate on`), asked each
+  time the button is pressed, off the window's thread.
 - **A right click** has what the app offers itself, Open, Run as administrator, and pinning here and
   on the bar. On the Start button it still has Winoxide's menu.
 

@@ -24,7 +24,7 @@ pub use act::{
   close, forward, keep_out_of_focus, launch, let_through, minimize, open_page, open_panel,
   pick_output, under_ours,
 };
-pub use apps::{apps, end_session, launch_as_admin};
+pub use apps::{apps, can_hibernate, end_session, launch_as_admin};
 pub use aside::{Aside, put_back, put_back_by};
 pub use band::press_button;
 pub use jump::{jump_to, jumps};
