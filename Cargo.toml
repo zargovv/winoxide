@@ -27,6 +27,8 @@ shutter-core = { path = "crates/shutter-core" }
 taskbar = { path = "crates/taskbar" }
 viewer = { path = "crates/viewer" }
 viewer-core = { path = "crates/viewer-core" }
+editor = { path = "crates/editor" }
+editor-core = { path = "crates/editor-core" }
 
 # Motion and graphics toolkit, a sibling repo; it also carries gpui.
 lithe = { path = "../lithe" }
@@ -114,3 +116,9 @@ codegen-backend = "llvm"
 async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+
+[profile.dev.package.editor]
+codegen-backend = "llvm"
+
+[profile.dev.package.editor-core]
+codegen-backend = "llvm"

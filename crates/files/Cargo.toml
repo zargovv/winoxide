@@ -13,6 +13,7 @@ icons.workspace = true
 look.workspace = true
 plugin.workspace = true
 viewer-core.workspace = true
+editor-core.workspace = true
 gpui.workspace = true
 lithe.workspace = true
 async-channel.workspace = true

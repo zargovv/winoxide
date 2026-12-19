@@ -1,7 +1,7 @@
 # Winoxide
 
 Responsive companions to Windows' own tools, built on lithe. They run beside
-the stock ones and disable nothing: a Task Manager, an Explorer and a Viewer in one
+the stock ones and disable nothing: a Task Manager, an Explorer, a Viewer and an Editor in one
 program, `winoxide.exe`, which sits in the tray. Screenshots and a floating
 taskbar can be switched on in its menu.
 
@@ -13,6 +13,8 @@ taskbar can be switched on in its menu.
 | `crates/files` | The Explorer |
 | `crates/viewer-core` | What reads photos and videos, in a process of its own |
 | `crates/viewer` | The Viewer |
+| `crates/editor-core` | The Editor's timeline, loudness and mixing, and what reads and writes media, in a process of its own |
+| `crates/editor` | The Editor |
 | `crates/winoxide` | The program: the tray icon, its menu, and the guard that restarts it after a crash |
 | `crates/plugin` | How it runs an app: on a window thread of its own |
 | `crates/shutter`, `crates/shutter-core` | Screenshots |
@@ -67,6 +69,21 @@ plays and pauses, `↑`/`↓` change the volume, `M` mutes, `L` repeats, `+`/`-`
 all of it or its own size, `R` rotates (the file stays as it is), `Ctrl+C` copies the picture or the video's frame, `Ctrl+S` saves the
 frame, `Ctrl+Shift+C` copies the path, `O` opens with another program, `E` shows it in Explorer, `F` or `Enter` fills the
 screen, `F5` reads it again, `Delete` deletes, `Esc` leaves.
+
+**Editor** cuts and joins videos and sound on a timeline. Files come from Explorer's "Edit", the Viewer's
+menu, a drop on the window or `Ctrl+O`; a file added while it is open goes after the rest. Pictures are on
+tracks above, sound below, and a video's picture and sound move together until they are unlinked. A clip is
+moved by dragging it, also onto another track (past the last one makes a new one), and trimmed by its
+edges; both snap to other clips and to the playhead (`N` or the snap button turns that off, and `Shift` while
+dragging). The wheel zooms the timeline about the pointer, `Shift`+wheel goes along it, `\` fits it all. A right
+click on a clip sets its volume and fades, brings it to the usual loudness (−14 LUFS, measured, short of
+clipping) or unlinks it. Export writes MP4 (H.264 or HEVC), M4A, MP3 or WAV with Windows' own encoders, on the
+graphics card where it has them: as large as the video or smaller, under a size if asked (8 MB for a chat,
+say), the whole mix brought to the usual loudness if asked. Nothing is bundled: what Windows has codecs
+for can be read.
+Keys: `Space` plays, `S` splits at the playhead (the chosen clips there, or all), `Delete` deletes what is
+chosen and `Shift+Delete` closes the gap too, `L` sets the usual loudness, `←`/`→` move a frame (`Shift` a second),
+`Home`/`End`, `+`/`-` zoom, `Ctrl+Z`/`Ctrl+Y` undo and redo, `Ctrl+A` chooses all, `Ctrl+E` exports.
 
 **Tray:** either click on the icon opens the menu. An app that is open comes
 forward instead of starting twice. Beside it is what can be set from here, such as
@@ -126,14 +143,15 @@ then `Backspace`): then it opens Windows' again, as it does when Winoxide isn't 
 administrator's program, and when ours doesn't answer. Windows' is always under `Ctrl+Alt+Del` too.
 
 **Command line:** `winoxide.exe` opens the menu at the pointer if it runs
-already; `--open explorer [folder]`, `--open viewer [file]` and `--open tasks` open an app, and a folder
+already; `--open explorer [folder]`, `--open viewer [file]`, `--open editor [file]` and `--open tasks` open an app, and a folder
 alone opens the Explorer there.
 
 For checks: `TASKS_DEMO` / `FILES_DEMO` run scripted steps and `TASKS_TRACE` /
 `FILES_TRACE` print frame times. `tasks-core`'s example `probe` prints what the
 sampler sees. `files-core`'s example `stuck` is a drop target that hangs;
 `FILES_REHEARSE_DRAG` drags onto it without a mouse. `SHUTTER_DEMO` scripts Shutter
-(its own pictures folder, the clipboard left alone), `TASKBAR_DEMO` the taskbar, `VIEWER_DEMO` the Viewer (`VIEWER_TRACE` says how long files took);
+(its own pictures folder, the clipboard left alone), `TASKBAR_DEMO` the taskbar, `VIEWER_DEMO` the Viewer (`VIEWER_TRACE` says how long files took), `EDITOR_DEMO` the Editor
+(`EDITOR_DRY=1` plays without the speakers);
 `PICKER_DEMO` the color picker, on a screen of its own making;
 `CURSOR_DRY=1` has Cursor only say
 what it would do, and `CURSOR_DEMO` scripts its window. `WINOXIDE_TASKBAR=leave` keeps Windows' own where it is. `WINOXIDE_STATE` names another

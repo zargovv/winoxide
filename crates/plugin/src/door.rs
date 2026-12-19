@@ -29,6 +29,10 @@ pub trait Home: Send + Sync {
   fn show(&self, at: At);
   /// Opens a photo or a video in our viewer.
   fn view(&self, file: &Path);
+  /// Puts videos and sound on the editor's timeline.
+  fn edit(&self, files: &[PathBuf]) {
+    let _ = files;
+  }
 }
 
 /// A place for an app that shows folders.

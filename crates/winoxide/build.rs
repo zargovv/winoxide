@@ -16,6 +16,7 @@ fn main() {
       (6, "../../assets/app/cursor.ico"),
       (7, "../../assets/app/viewer.ico"),
       (8, "../../assets/app/picker.ico"),
+      (9, "../../assets/app/editor.ico"),
     ],
   );
 }

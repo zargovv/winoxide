@@ -23,6 +23,8 @@ pub enum Do {
   CopyPath,
   OpenWith,
   Reveal,
+  /// On the editor's timeline.
+  Edit,
 }
 
 impl Viewer {
@@ -78,6 +80,7 @@ impl Viewer {
         mark: Mark::Tick(self.repeat),
         ..MenuItem::new("", "Repeat", Do::Repeat).hint("L")
       });
+      rows.push(MenuItem::new("cut", "Edit", Do::Edit));
     }
     rows.extend([
       MenuItem::new("file", "Copy file", Do::CopyFile).apart(),
@@ -125,6 +128,11 @@ impl Viewer {
       }
       Do::OpenWith => self.open_with(cx),
       Do::Reveal => self.reveal(),
+      Do::Edit => {
+        if let Some(path) = self.path.clone() {
+          self.home.edit(&[path]);
+        }
+      }
     }
   }
 

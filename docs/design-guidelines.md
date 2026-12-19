@@ -138,13 +138,28 @@ leads somewhere by itself.
 - Going on, the next comes from the side it lies on and the one before fades: no black between them.
 - Zoom holds what is under the pointer. While it moves it is a spring; in the hand it follows at once.
 - It grows into full screen out of its window and goes back into it, and can be turned around on the way.
-- The wheel goes on, `Ctrl` with it zooms, and over the sound it makes it louder. The same for photos and videos.
-  What is larger than its room is moved by it first; at its edge it stops there, and doesn't go to the next file.
+- The wheel zooms about the pointer; `Shift`+wheel, or a sideways swipe, goes on. Over the sound it makes it
+  louder. The same for photos and videos.
 - In full screen, what a key changes is said on the picture for a moment, above, where no controls are: the sound
   with its level, the time with how far was skipped (skips add up), how close it is, and notices.
 - A click on the picture does nothing; two fill the screen.
 - In full screen all else is black, the controls float and leave with the pointer once it rests.
 - What can't be shown is said in words, with what can be done: again, with another app, in Explorer.
+
+## Editor
+
+- **The timeline is the tool.** The picture above, one row of controls, the tracks below: no panels, no
+  inspector. What is done to a clip is in its menu, by a right click, and in keys.
+- Pictures are drawn above sound, the highest picture track first, as they cover each other. Picture clips
+  show their frames, sound clips their wave, drawn by square roots so quiet sound is still seen.
+- A clip in the hand shows where it will really go: blocked by another clip, it stops at it. Let go, it is
+  there; undone or closed up, clips travel there, by springs in time, so zooming never makes them lag.
+- One color for pictures (the accent), one for sound. The chosen clips have a light outline. A fade is a
+  shade over its length; a gain is written beside the name.
+- What a control does is said in the strip at the top while the pointer is on it, with its key.
+- Export is the one primary button. Its menu keeps the choices (format, size, a size limit, loudness)
+  and stays open while they are changed; while it writes, the button fills with its progress and cancels.
+- The window never waits: files are read and written by a process of its own, which can crash alone.
 
 ## Color picker
 

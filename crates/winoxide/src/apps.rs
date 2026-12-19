@@ -16,6 +16,7 @@ pub enum App {
   Explorer,
   Tasks,
   Viewer,
+  Editor,
   Shutter,
   Taskbar,
   Cursor,
@@ -23,10 +24,11 @@ pub enum App {
 }
 
 impl App {
-  pub const ALL: [Self; 7] = [
+  pub const ALL: [Self; 8] = [
     Self::Explorer,
     Self::Tasks,
     Self::Viewer,
+    Self::Editor,
     Self::Shutter,
     Self::Taskbar,
     Self::Cursor,
@@ -38,6 +40,7 @@ impl App {
       Self::Explorer => &files::Explorer,
       Self::Tasks => &tasks::TaskManager,
       Self::Viewer => &viewer::Viewer,
+      Self::Editor => &editor::Editor,
       Self::Shutter => &shutter::Screenshots,
       Self::Taskbar => &taskbar::Bar,
       Self::Cursor => &cursor::Cursor,

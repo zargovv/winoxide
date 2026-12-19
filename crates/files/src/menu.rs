@@ -35,6 +35,8 @@ pub enum MenuOf {
 pub enum Do {
   Open,
   OpenWith,
+  /// On the editor's timeline.
+  Edit,
   Go(PathBuf),
   Tab(PathBuf),
   Window(PathBuf),
@@ -304,10 +306,16 @@ impl Explorer {
     if let Some(f) = &folder {
       rows.push(self.pin_item(f).apart());
       rows.extend(start_item(f, true));
-    } else if !many {
-      rows.push(MenuItem::new("open", "Open with…", Do::OpenWith));
-      let pin = paths.first().and_then(|p| start_item(p, false));
-      rows.extend(pin.map(MenuItem::apart));
+    } else {
+      // Videos and songs, together on one timeline.
+      if paths.iter().all(|p| editor_core::is_media(p)) {
+        rows.push(MenuItem::new("videos", "Edit", Do::Edit));
+      }
+      if !many {
+        rows.push(MenuItem::new("open", "Open with…", Do::OpenWith));
+        let pin = paths.first().and_then(|p| start_item(p, false));
+        rows.extend(pin.map(MenuItem::apart));
+      }
     }
     let copy = MenuItem::new("link", "Copy as path", Do::CopyPath(paths.clone()));
     let copy = copy.hint("Ctrl+Shift+C");
@@ -609,6 +617,7 @@ impl MenuHost for Explorer {
     }
     match act {
       Do::Open => self.open_selected(cx),
+      Do::Edit => self.more.home().edit(&self.paths),
       Do::OpenWith => {
         if let Some(path) = self.paths.first().cloned() {
           self.start(Job::OpenWith(path), cx);

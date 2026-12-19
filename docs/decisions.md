@@ -367,3 +367,21 @@ still hold us.
     heading and fade, quickly, so that what moves up over their place never crosses them for long. A fold
     begun while another is on its way starts from where that one got to. Rows don't gather under the
     heading: a pile of them read as a smudge.
+122. **The Editor reads and writes with Windows' codecs, in a process of its own.** Nothing is bundled
+    (no FFmpeg): Media Foundation decodes and scales on the graphics card where it can, and its encoders
+    write H.264, HEVC, AAC and MP3, on the card where there is one. What Windows can't read is said so, by
+    name. A codec that crashes or hangs takes only that process; the next thing asked starts another, told
+    the project again.
+123. **The sound keeps the time.** Playing, the speakers' clock says where the playhead is and pictures
+    follow it, so they never drift apart. Pictures for the window come at the size of its room, as video
+    planes the graphics card draws, and only the newest asked for is made.
+124. **The mix is the same everywhere.** Every file's sound is brought to 48 kHz and two channels by one
+    resampler and mixed with its gain and fades by one mixer, for the speakers, the export and the
+    loudness measure alike: what is heard is what is written.
+125. **The usual loudness is measured, not guessed.** A file's loudness is measured once as it is added
+    (EBU R128: K-weighted, gated, in tenths of a second), so a clip's is known at once, for any part of its
+    file. It is brought to −14 LUFS, as streaming services play, but never past 1 dB under full scale at its
+    peak. For the whole export the mix is measured first, then written.
+126. **A size limit sets the bitrate.** "Under 25 MB" is turned into bits a second from the length, less
+    the sound and a little for the container, rather than encoding twice: an encoder that keeps to its
+    average lands near it, and under it with the margin.

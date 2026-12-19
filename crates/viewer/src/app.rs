@@ -78,7 +78,7 @@ pub struct Viewer {
   ptr: Pointer,
   focus: FocusHandle,
   pub sliders: Sliders,
-  home: Arc<dyn Home>,
+  pub home: Arc<dyn Home>,
   pub player: Player,
   pub menus: Menus<Do>,
   pub readout: Readout,

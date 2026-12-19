@@ -182,7 +182,7 @@ pub struct Explorer {
   pub turned: f32,
 
   /// Asks for another window.
-  more: More,
+  pub more: More,
   pub helpers: Helpers,
   pub jobs: Vec<Under>,
   next_job: u64,
