@@ -15,6 +15,7 @@ use windows::Win32::Media::MediaFoundation::{
   IMFAttributes, IMFDXGIDeviceManager, IMFMediaType, IMFSample, IMFSourceReader,
   MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
   MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+  MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
   MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_ALL_STREAMS,
   MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
   MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
@@ -29,6 +30,7 @@ use windows::Win32::System::Com::StructuredStorage::{
 use windows::Win32::System::Variant::VT_I8;
 use windows::core::{GUID, HSTRING, Interface as _, Result};
 
+use crate::colors::{self, Colors};
 use crate::mix::{Resampler, Stream};
 use crate::model::{Facts, Us};
 
@@ -284,6 +286,8 @@ pub struct Pictures {
   pixels: Pixels,
   /// Rows of a BGRA picture are bottom first.
   flipped: bool,
+  /// What an NV12 picture's numbers mean, as the file has them.
+  colors: Colors,
   /// The last picture read, and when it began.
   last: Option<(Us, Vec<u8>)>,
   /// The time after the last read: reading on from there needs no jump.
@@ -303,7 +307,7 @@ impl Pictures {
       Pixels::Nv12 => MFVideoFormat_NV12,
     };
     // SAFETY: settings of a reader that lives for them.
-    let flipped = unsafe {
+    let (flipped, colors) = unsafe {
       reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
       reader.SetStreamSelection(video_stream(), true)?;
       let t = media_type(&MFMediaType_Video, &subtype)?;
@@ -311,17 +315,39 @@ impl Pictures {
         &MF_MT_FRAME_SIZE,
         (u64::from(size.0) << 32) | u64::from(size.1),
       )?;
+      if pixels == Pixels::Nv12 {
+        // Only the size changes: the colors stay as the file has them, or
+        // Windows' processor converts them to what it guesses for the rest.
+        let native = reader.GetNativeMediaType(video_stream(), 0)?;
+        for key in [
+          &MF_MT_YUV_MATRIX,
+          &MF_MT_VIDEO_NOMINAL_RANGE,
+          &MF_MT_TRANSFER_FUNCTION,
+          &MF_MT_VIDEO_PRIMARIES,
+        ] {
+          if let Ok(v) = native.GetUINT32(key) {
+            t.SetUINT32(key, v)?;
+          }
+        }
+      }
       reader.SetCurrentMediaType(video_stream(), None, &t)?;
       let now = reader.GetCurrentMediaType(video_stream())?;
-      now
+      let colors = Colors::from_windows(
+        now.GetUINT32(&MF_MT_YUV_MATRIX).ok(),
+        now.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).ok(),
+        size.1,
+      );
+      let flipped = now
         .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-        .is_ok_and(|s| (s as i32) < 0)
+        .is_ok_and(|s| (s as i32) < 0);
+      (flipped, colors)
     };
     Ok(Self {
       reader,
       size,
       pixels,
       flipped,
+      colors,
       last: None,
       next: -1,
       ended: false,
@@ -333,6 +359,7 @@ impl Pictures {
     match self.pixels {
       Pixels::Nv12 => {
         raw.resize(w * h * 3 / 2, 128);
+        colors::to_video(&mut raw, self.size, self.colors);
         raw
       }
       Pixels::Bgra => {

@@ -404,8 +404,19 @@ impl Watcher {
   fn window(&mut self, h: HWND, screens: &[Bounds<f32>]) -> Option<Win> {
     let id = h.0 as isize;
     let process = process_of(h);
-    let known = if let Some(known) = self.known.get(&id).filter(|k| k.process == process) {
+    // Our own windows are shown a moment before they say which app they
+    // are: until they do, they are asked again rather than taken for the
+    // program.
+    let unsaid = |k: &Known| k.process == std::process::id() && k.app == k.program.to_lowercase();
+    let cached = self.known.get(&id).filter(|k| k.process == process);
+    let known = if let Some(known) = cached.filter(|k| !unsaid(k)) {
       known.clone()
+    } else if let Some(mut known) = cached.cloned() {
+      if let Some(app) = app_id(h) {
+        known.app = app;
+        self.known.insert(id, known.clone());
+      }
+      known
     } else {
       let program = program(process);
       let app = app_id(h).unwrap_or_else(|| program.to_lowercase());

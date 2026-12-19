@@ -2,6 +2,7 @@
 //! how loud things are, and the process that reads and writes media with
 //! Windows' codecs.
 
+pub mod colors;
 pub mod helper;
 pub mod loudness;
 pub mod media;

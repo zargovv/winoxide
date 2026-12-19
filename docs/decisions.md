@@ -420,3 +420,15 @@ still hold us.
     under Winoxide's icon. Folding them into Explorer would make them harder to find and close
     apart; as apps of their own they keep their windows, names and icons. The Editor is offered in
     Start; the Viewer isn't, as it has nothing to show without a file.
+135. **The Editor's pictures are BT.709 in video's range.** Windows' processor, asked only for a
+    size, guessed the colors it gave (BT.709 video came out too light and off in hue), and a
+    BT.601 or full-range file was labeled as BT.709 without being converted. So the processor
+    is told the file's own colors and only scales, and a picture in another standard is turned
+    into BT.709 video range as it is read (`colors.rs`): the window and the export see the
+    same, and exports say BT.709, which players would not assume for a small one.
+136. **Our own windows are asked again for their app.** gpui shows a window before it can be
+    given its id and icon, and the taskbar's watcher kept the first answer: a window that
+    never changed its title stayed Winoxide's. A window of our own process that has no id yet
+    is asked again each time it is looked at, and the Editor's title carries the project's
+    name.
+

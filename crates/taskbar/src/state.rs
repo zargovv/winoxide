@@ -1723,6 +1723,17 @@ impl State {
       }
       // How many there really are, but not what they say.
       "count" => eprintln!("notes: {}, new {}", self.notes.all.len(), self.news()),
+      // Which app each window was taken for (our own only: no titles).
+      "apps" => {
+        for w in self
+          .seen
+          .windows
+          .iter()
+          .filter(|w| ours(&w.app).is_some() || w.program.ends_with("wx-ctl.exe"))
+        {
+          eprintln!("window of {}", w.app);
+        }
+      }
       "push" => {
         let first = self.buttons.iter().next();
         if let Some((window, [(button, _), ..])) = first.map(|(w, b)| (w, b.as_slice())) {

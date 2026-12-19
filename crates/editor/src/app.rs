@@ -114,6 +114,8 @@ pub struct Editor {
   pub exporting: Exporting,
   /// Where the project is saved.
   pub kept: crate::project::Kept,
+  /// The project's name in the window's title, as last set.
+  titled: String,
   /// Where its name was drawn, the way to the project's menu.
   pub name_cell: Rc<Cell<Bounds<Pixels>>>,
   pub notice: Option<(SharedString, Instant)>,
@@ -194,6 +196,7 @@ impl Editor {
       choice: Choice::default(),
       exporting: Exporting::Idle,
       kept: crate::project::Kept::default(),
+      titled: String::new(),
       name_cell: Rc::default(),
       notice: None,
       _news: hearing,
@@ -584,6 +587,12 @@ impl Render for Editor {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     self.m.begin_frame();
     self.glide();
+    // The project's name, for Alt+Tab and the taskbar's list.
+    let name = self.project_name();
+    if self.titled != name {
+      window.set_window_title(&format!("{name} - {}", crate::TITLE));
+      self.titled = name;
+    }
     let t = self.theme;
     let (base, _) = t.over_mica();
     self.hint = None;

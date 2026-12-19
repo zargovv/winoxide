@@ -11,11 +11,14 @@ use windows::Win32::Media::MediaFoundation::{
   IMFAttributes, IMFMediaType, IMFSinkWriter, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
   MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
   MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-  MF_MT_INTERLACE_MODE, MF_MT_PIXEL_ASPECT_RATIO, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
-  MF_SINK_WRITER_D3D_MANAGER, MFAudioFormat_AAC, MFAudioFormat_MP3, MFAudioFormat_PCM,
-  MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
-  MFCreateSinkWriterFromURL, MFMediaType_Audio, MFMediaType_Video, MFVideoFormat_H264,
-  MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+  MF_MT_INTERLACE_MODE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_TRANSFER_FUNCTION,
+  MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+  MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_D3D_MANAGER, MFAudioFormat_AAC,
+  MFAudioFormat_MP3, MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType,
+  MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Audio,
+  MFMediaType_Video, MFNominalRange_16_235, MFVideoFormat_H264, MFVideoFormat_HEVC,
+  MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+  MFVideoTransferMatrix_BT709,
 };
 use windows::core::{GUID, HSTRING, Result};
 
@@ -65,6 +68,12 @@ fn video_types(e: &Export, frame: Frame, bits: u32) -> Result<(IMFMediaType, IMF
       t.SetUINT64(&MF_MT_FRAME_RATE, rate)?;
       t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)?;
       t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+      // Every picture is BT.709 in video's range (`colors`), and the file
+      // says so: players would take a small one for BT.601.
+      t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+      t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+      t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+      t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
     }
     out.SetUINT32(&MF_MT_AVG_BITRATE, bits)?;
     Ok((out, input))
