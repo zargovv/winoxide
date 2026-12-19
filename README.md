@@ -57,8 +57,8 @@ Winoxide itself, it has the same tabs, as far down, in the same place.
 **Viewer** shows photos and videos. Explorer opens them in it, which can be switched off under
 Explorer in the menu; Windows' default apps stay as they are. It reads what Windows has codecs for, the graphics
 card does the work where it can, and deleting puts a file into the Recycle Bin.
-The wheel goes through the folder, `Ctrl`+wheel zooms, and over the sound it changes the volume. While a
-picture is zoomed in and larger than the window, the wheel moves it instead (`Shift`+wheel sideways). A double
+The wheel zooms where the pointer is, `Shift`+wheel (or a sideways swipe) goes through the folder, and over
+the sound the wheel changes the volume. A picture larger than the window is moved by dragging it. A double
 click fills the screen. A right click opens a menu: copy the picture or the file, save a video's frame beside
 it, open with another program, show in Explorer.
 Keys: `←`/`→` go through the folder (in a video they skip, `Page Up`/`Page Down` always go through), `Space`
@@ -114,8 +114,9 @@ written, which are shown, and which one a click copies. The screen is frozen mea
 can be picked from.
 
 **Alt+Tab** shows the open windows live, the last used first. Tab, the arrows or the mouse choose, Esc
-leaves it, Delete closes a window. It can be switched off under Taskbar; then, and under a
-full-screen app or over an administrator's program, it is Windows' own.
+leaves it, Delete closes a window. It can be switched off under Taskbar; then, in a game that has the
+screen to itself (exclusive full screen; a borderless one gets ours) or over an administrator's program, it is
+Windows' own.
 
 **Shortcuts** in the menu has all of them in one window, each to be changed there.
 

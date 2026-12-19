@@ -304,11 +304,9 @@ mod tests {
       filled: Some(0),
       ..seen(&[3, 1], Some(3))
     };
-    assert!(full.plays());
-    full.windows[0].maximized = true;
-    assert!(!full.plays(), "it only is as large as the screen");
-    full.front = Some(9);
-    assert!(!full.plays(), "it isn't the user's");
+    assert!(!full.plays(), "a borderless game is a window");
+    full.sole = Some(0);
+    assert!(full.plays(), "one in exclusive full screen is Windows'");
   }
 
   #[test]

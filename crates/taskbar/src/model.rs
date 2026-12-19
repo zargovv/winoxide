@@ -36,16 +36,18 @@ pub struct Seen {
   pub moving: bool,
   /// The monitor that something in front fills, such as a game or a video.
   pub filled: Option<usize>,
+  /// The one that a game in front has to itself, in Direct3D's exclusive full
+  /// screen. A borderless one only fills it.
+  pub sole: Option<usize>,
 }
 
 impl Seen {
-  /// A game or a video fills the screen, and has Alt+Tab as it always was. A
-  /// maximized window may fill it too, and so do some that Windows shows
-  /// for a moment while one window hands over to the next.
+  /// A game has the screen to itself, and Alt+Tab as it always was: Windows'
+  /// own switcher knows how to take it out of that. Over a borderless one,
+  /// which only fills it, ours opens as over any window.
   #[must_use]
   pub fn plays(&self) -> bool {
-    let front = self.windows.iter().find(|w| Some(w.id) == self.front);
-    self.filled.is_some() && front.is_some_and(|w| !w.maximized)
+    self.sole.is_some()
   }
 }
 

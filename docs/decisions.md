@@ -351,3 +351,10 @@ still hold us.
     each time, as at logon it is still starting. Later, when it keeps bringing its bar back, it may have it for
     a few seconds before it is put aside again; only if that goes on for minutes does the taskbar stop, and it
     says which of the two it was. Only Explorer's bars count: one of our windows has their class.
+118. **Alt+Tab is ours in a borderless game.** It was left to Windows over anything that filled a screen,
+    and most games today are borderless windows. Now only Direct3D's exclusive full screen keeps Windows' own
+    switcher, which knows how to take a game out of it (`SHQueryUserNotificationState`).
+119. **The Viewer's wheel zooms**, about the pointer; `Shift`+wheel, which Windows makes sideways, and a
+    sideways swipe go through the folder. A zoomed picture is moved by dragging. Leaving full screen, the
+    window's own color covers it until Windows has put its backdrop back, a few frames later: what was
+    behind the window showed through for a frame.

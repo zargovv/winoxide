@@ -201,6 +201,7 @@ impl Viewer {
         share: 0.0,
         frame: Bounds::default(),
         flying: false,
+        cover: 0.0,
       },
       moved: Instant::now(),
       notice: None,
@@ -493,7 +494,7 @@ impl Viewer {
     Some((wide as f32, tall as f32))
   }
 
-  fn can_zoom(&self) -> bool {
+  pub fn can_zoom(&self) -> bool {
     self.state == State::Shown && self.full().is_some()
   }
 
@@ -518,18 +519,6 @@ impl Viewer {
       self.zoom = self.zoom.moved(by, full, self.room);
       cx.notify();
     }
-  }
-
-  /// Moves a picture that is larger than the room. False if there is nothing
-  /// more to see of it.
-  pub fn wheel_by(&mut self, by: Pair, cx: &mut Context<Self>) -> bool {
-    let full = self.full().filter(|_| self.can_zoom());
-    let moved = full.and_then(|full| self.zoom.wheeled(by, full, self.room));
-    if let Some(zoom) = moved {
-      self.zoom = zoom;
-      cx.notify();
-    }
-    moved.is_some()
   }
 
   /// Has it read as large as it is, once that shows.
@@ -840,9 +829,8 @@ impl Viewer {
       "recycle" => self.recycle(cx),
       "full" => self.toggle_full(cx),
       "menu" => self.ask(gpui::point(px(n), px(n * 0.6)), cx),
-      "wheel" => {
-        self.wheel_by((0.0, n), cx);
-      }
+      // Notches away from the user (more than 0) zoom in, as the wheel does.
+      "wheel" => self.zoom_by(1.2_f32.powf(n), (0.0, 0.0), cx),
       "copy" => self.act(Do::Copy, cx),
       "saveframe" => self.act(Do::Save, cx),
       "louder" => self.louder(n, cx),

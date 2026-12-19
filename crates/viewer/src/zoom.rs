@@ -109,20 +109,6 @@ impl Zoom {
     Self { off, ..self }.within(full, room)
   }
 
-  /// Where the wheel takes it, if there is more of it than is seen. Where that
-  /// is only so across, an ordinary wheel goes across too.
-  pub fn wheeled(self, by: Pair, full: Pair, room: Pair) -> Option<Self> {
-    let scale = self.scale(full, room);
-    let hides = |full: f32, room: f32| full * scale > room + 1.0;
-    let by = match (hides(full.0, room.0), hides(full.1, room.1)) {
-      _ if self.is_fit() => return None,
-      (false, false) => return None,
-      (true, false) if by.0.abs() < by.1.abs() => (by.1, 0.0),
-      _ => by,
-    };
-    Some(self.moved(by, full, room))
-  }
-
   /// No farther than to its edges, and in the middle where all of it is seen.
   pub fn within(self, full: Pair, room: Pair) -> Self {
     let scale = self.scale(full, room);
@@ -189,23 +175,6 @@ mod tests {
     let closer = close.by(1.5, about, FULL, ROOM);
     let (a, b) = (on_picture(close), on_picture(closer));
     assert!((a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1);
-  }
-
-  #[test]
-  fn the_wheel_moves_what_is_larger_than_the_room() {
-    let close = Zoom::default().by(2.0, (0.0, 0.0), FULL, ROOM);
-    let down = close.wheeled((0.0, -50.0), FULL, ROOM);
-    assert_eq!(down.map(|z| z.off()), Some((0.0, -50.0)));
-    assert!(Zoom::default().wheeled((0.0, -50.0), FULL, ROOM).is_none());
-    // Wide, and still less high than the room.
-    let wide = (8000.0, 400.0);
-    let close = Zoom::default().by(2.0, (0.0, 0.0), wide, ROOM);
-    let across = close.wheeled((0.0, -50.0), wide, ROOM);
-    assert_eq!(across.map(|z| z.off()), Some((-50.0, 0.0)));
-    // A small one that is looked at closely is still seen whole.
-    let small = (100.0, 50.0);
-    let close = Zoom::default().by(2.0, (0.0, 0.0), small, ROOM);
-    assert!(!close.is_fit() && close.wheeled((0.0, 9.0), small, ROOM).is_none());
   }
 
   #[test]

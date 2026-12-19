@@ -28,6 +28,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::{
   CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, DispatchMessageW,
   EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
@@ -379,6 +380,12 @@ impl Watcher {
     let program = if ours { String::new() } else { program(owner) };
     let name = program.rsplit('\\').next().unwrap_or_default();
     let start = ["StartMenuExperienceHost.exe", "SearchHost.exe"];
+    let (filled, sole) = if keeps {
+      (self.last.filled, self.last.sole)
+    } else {
+      let filled = filled(front, &screens);
+      (filled, filled.filter(|_| exclusive()))
+    };
     Seen {
       ours: ours || between && self.last.ours,
       moving: self.moving.is_some(),
@@ -388,11 +395,8 @@ impl Watcher {
         Some(front_id)
       },
       start: between && self.last.start || start.iter().any(|s| name.eq_ignore_ascii_case(s)),
-      filled: if keeps {
-        self.last.filled
-      } else {
-        filled(front, &screens)
-      },
+      filled,
+      sole,
       windows,
     }
   }
@@ -550,6 +554,12 @@ fn monitor(h: HWND) -> Option<Bounds<f32>> {
     GetMonitorInfoW(monitor, &raw mut info).as_bool()
   };
   known.then(|| bounds(info.rcMonitor))
+}
+
+/// Direct3D has a screen to itself, as a game in exclusive full screen.
+fn exclusive() -> bool {
+  // SAFETY: a plain query of the shell.
+  unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
 }
 
 /// The monitor a window fills to the last pixel, which a maximized one with a

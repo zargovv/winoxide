@@ -27,7 +27,7 @@ const QUICK: Duration = Duration::from_millis(500);
 const RADIUS: f32 = 6.0;
 /// What a notch of the wheel does.
 const NOTCH: f32 = 1.2;
-/// How far a line of the wheel moves a picture that is looked at closely.
+/// A line of the wheel, in pixels, for wheels that give pixels.
 const LINE: f32 = 40.0;
 
 impl Viewer {
@@ -115,19 +115,18 @@ impl Viewer {
         cx.listener(|this, e: &MouseDownEvent, _, cx| this.ask(e.position, cx)),
       )
       .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
-        if e.modifiers.control {
+        // The wheel zooms; Shift+wheel (Windows makes it sideways) and a
+        // sideways swipe go through the folder.
+        let by = lines_of(e);
+        let across = by.x.abs() > by.y.abs();
+        if (e.modifiers.control || !across) && this.can_zoom() {
           let from = e.position - middle;
           let about = (f32::from(from.x) * scale, f32::from(from.y) * scale);
           this.zoom_by(NOTCH.powf(turn_of(e)), about, cx);
           this.read_out(What::Zoom, cx);
           return;
         }
-        let by = lines_of(e);
-        let far = LINE * scale;
-        if this.wheel_by((by.x * far, by.y * far), cx) {
-          return;
-        }
-        let lines = if by.x.abs() > by.y.abs() { by.x } else { by.y };
+        let lines = if across { by.x } else { by.y };
         let smooth = matches!(e.delta, ScrollDelta::Pixels(_));
         let on = this.wheel.turn(lines, smooth, Instant::now());
         if on != 0 {
