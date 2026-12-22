@@ -213,7 +213,15 @@ impl Theme {
       max_lines: 1,
       padding_x: 0.0,
       padding_y: 5.0,
-      scrollbar: self.bars(),
+      // It would run across the only line there is.
+      scrollbar: ScrollbarStyle {
+        thickness: 0.0,
+        thickness_hover: 0.0,
+        thickness_active: 0.0,
+        inset: 0.0,
+        reveal_distance: 0.0,
+        ..self.bars()
+      },
     }
   }
 }

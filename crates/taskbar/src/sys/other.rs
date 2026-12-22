@@ -90,6 +90,10 @@ pub fn forward(_id: isize) -> bool {
   true
 }
 pub fn minimize(_id: isize) {}
+#[must_use]
+pub fn exclusive() -> bool {
+  false
+}
 
 pub fn type_with(_window: isize, _layout: isize) -> Result<(), String> {
   Ok(())
@@ -215,7 +219,7 @@ impl TabKey {
   pub fn start(_events: Events<Event>) -> std::io::Result<Self> {
     Ok(Self)
   }
-  pub fn ask(_on: bool) {}
+  pub fn ask(_on: bool, _game: bool) {}
   pub fn answer() {}
   pub fn done(_time: u32) {}
 }

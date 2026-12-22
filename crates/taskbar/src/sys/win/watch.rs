@@ -380,11 +380,10 @@ impl Watcher {
     let program = if ours { String::new() } else { program(owner) };
     let name = program.rsplit('\\').next().unwrap_or_default();
     let start = ["StartMenuExperienceHost.exe", "SearchHost.exe"];
-    let (filled, sole) = if keeps {
-      (self.last.filled, self.last.sole)
+    let filled = if keeps {
+      self.last.filled
     } else {
-      let filled = filled(front, &screens);
-      (filled, filled.filter(|_| exclusive()))
+      filled(front, &screens)
     };
     Seen {
       ours: ours || between && self.last.ours,
@@ -396,7 +395,6 @@ impl Watcher {
       },
       start: between && self.last.start || start.iter().any(|s| name.eq_ignore_ascii_case(s)),
       filled,
-      sole,
       windows,
     }
   }
@@ -567,8 +565,10 @@ fn monitor(h: HWND) -> Option<Bounds<f32>> {
   known.then(|| bounds(info.rcMonitor))
 }
 
-/// Direct3D has a screen to itself, as a game in exclusive full screen.
-fn exclusive() -> bool {
+/// Direct3D has a screen to itself, as a game in exclusive full screen. Some
+/// borderless ones count too, and Windows tells of neither beginning nor end.
+#[must_use]
+pub fn exclusive() -> bool {
   // SAFETY: a plain query of the shell.
   unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
 }

@@ -148,9 +148,9 @@ written, which are shown, and which one a click copies. The screen is frozen mea
 can be picked from.
 
 **Alt+Tab** shows the open windows live, the last used first. Tab, the arrows or the mouse choose, Esc
-leaves it, Delete closes a window. It can be switched off under Taskbar; then, in a game that has the
-screen to itself (exclusive full screen; a borderless one gets ours) or over an administrator's program, it is
-Windows' own.
+leaves it, Delete closes a window. A game that has the screen to itself (exclusive full screen) is taken out
+of that first, as nothing can be shown over it; Esc goes back to it. It can be switched off under Taskbar; then,
+or over an administrator's program, it is Windows' own.
 
 **Shortcuts** in the menu has all of them in one window, each to be changed there.
 

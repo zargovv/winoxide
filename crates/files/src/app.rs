@@ -30,7 +30,7 @@ use lithe::{Anchors, Host, Motion, Pointer, Scrollbars, TextField, TextFieldEven
 use look::{AskHost as _, Asked, FONT, Menus, Pressed, Reply, Theme, Wave};
 use plugin::{At, More};
 
-use crate::address::Address;
+use crate::address::{Address, Typed};
 use crate::drag::{Aim, describe, title};
 use crate::menu::{Do, MenuOf, Offered};
 use crate::pictures::{Fetched, Pictures};
@@ -115,6 +115,7 @@ pub struct Explorer {
   pub focus: FocusHandle,
   pub search: Entity<TextField>,
   pub address: Option<Address>,
+  pub was_typed: Option<Typed>,
   pub query: String,
 
   pub path: PathBuf,
@@ -265,6 +266,7 @@ impl Explorer {
       focus,
       search,
       address: None,
+      was_typed: None,
       query: String::new(),
       path: PathBuf::new(),
       back: Vec::new(),
@@ -515,7 +517,7 @@ impl Explorer {
     self.close_menu();
     self.fresh = true;
     self.renaming = None;
-    self.address = None;
+    self.close_address(cx);
     self.sorter = Task::ready(());
     if !self.query.is_empty() {
       self.query.clear();
@@ -1243,7 +1245,7 @@ impl Explorer {
   fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if self.renaming.is_some() {
       self.finish_rename(false, window, cx);
-    } else if self.address.take().is_some() {
+    } else if self.close_address(cx) {
       window.focus(&self.focus, cx);
     } else if !self.undo_grab() && !self.undo_sweep() {
       if self.query.is_empty() {
@@ -1551,7 +1553,7 @@ impl Render for Explorer {
       Some(Wish::Address) => self.edit_address(window, cx),
       Some(Wish::Settle) => {
         self.finish_rename(true, window, cx);
-        if self.address.take().is_some() {
+        if self.close_address(cx) {
           window.focus(&self.focus, cx);
         }
       }

@@ -7,6 +7,7 @@ mod chrome;
 mod drag;
 mod erase;
 mod folding;
+mod into_text;
 mod kept;
 mod list;
 mod menu;

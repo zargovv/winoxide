@@ -127,7 +127,8 @@ leads somewhere by itself.
   a window of its own. Over another Explorer window's bar, the tabs there make room and it is shown
   there under the pointer, lifted; let go, it lands there with all it had, and that window comes forward.
 - Typing a path, the parts fold into its text: each name glides to where it is written, each
-  chevron turns into a backslash, all of it chosen. Leaving, the text comes apart into the parts.
+  chevron straightens into a backslash, and the choice runs along under them. Leaving, all of it goes back
+  the same way. Something else typed blurs out instead, and typing on shows the field at once.
   The field has an accent edge while it is typed in.
 - Names come before syntax: a place is typed by its name, and what a name means is listed under the
   field with the folder it is, before going there. Variables are offered by the names people call

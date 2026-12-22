@@ -431,4 +431,19 @@ still hold us.
     never changed its title stayed Winoxide's. A window of our own process that has no id yet
     is asked again each time it is looked at, and the Editor's title carries the project's
     name.
-
+137. **Exclusive full screen is left, not drawn over.** There Windows hands the screen to the game and
+    composes nothing on it: only what is drawn from inside the game shows, as Steam's overlay does. That
+    means loading code into other programs, which anti-cheats rightly take for cheating, so we don't. What
+    works is what Windows' own Start relies on: a game that loses the keyboard lets go of the screen by
+    itself. Start and the Task Manager take it as they open. Alt+Tab, left to Windows there until now (118),
+    takes it with the first press, waits for the game to let go (measured: up to 1.6 s; 3 s at most), and
+    gives it back if nothing is chosen. Whether a game has the screen is asked at the press: Windows tells
+    of no change, and a game may take it long after its window came up. It says so of some borderless ones
+    too, which then only lose the keyboard while the switcher is open. Most games run borderless now, also
+    many that say "full screen", and there ours are simply over them.
+138. **The path has one drawing on its way.** Folding into its text, the parts were faded against a
+    moving copy, and that against the field: it dimmed at both ends, sank by two pixels and smeared as the
+    two copies crossed. Now only the moving one is drawn (`into_text.rs`), from exactly where the parts are
+    to exactly where the field writes, and the real one takes over when they differ by less than a fifth of
+    a pixel. It is painted at fractions of a pixel, as the text is. Folders behind the "…" slide in
+    from beyond the field's edge, and a text wider than the field goes to where the field has scrolled it.

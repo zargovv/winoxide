@@ -39,7 +39,7 @@ pub use status::{month, now, week};
 pub use tabkey::{TabKey, alt_held};
 pub use tray::Tray;
 pub use typing::type_with;
-pub use watch::{Watch, watch_tray};
+pub use watch::{Watch, exclusive, watch_tray};
 pub use winkey::WinKey;
 
 use windows::Win32::Foundation::HWND;

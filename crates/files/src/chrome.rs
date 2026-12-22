@@ -1,6 +1,6 @@
 //! What surrounds the folder: the path, the places, the footer.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use files_core::format;
 use files_core::path::crumbs;
@@ -22,9 +22,9 @@ const SEARCH: f32 = 230.0;
 /// What a part of the path adds to its name, the widest it gets, and what is
 /// between two.
 pub const CRUMB: f32 = 14.0;
-const CRUMB_MAX: f32 = 180.0;
+pub const CRUMB_MAX: f32 = 180.0;
 /// The "…" for those that don't fit.
-const ABOVE: f32 = 28.0;
+pub const ABOVE: f32 = 28.0;
 pub const BETWEEN: f32 = 12.0;
 /// Of the path's field, always left to click on to type.
 const TYPING: f32 = 40.0;
@@ -103,27 +103,35 @@ impl Explorer {
   }
 
   /// The path: every part opens and takes files; the rest of the field is
-  /// for typing one. Typing, the parts fold into the text of the path.
+  /// for typing one. Typing, the parts fold into the text of the path
+  /// (`into_text`), and until they are there nothing else is drawn.
   fn address(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
     let t = self.theme;
     let typing = self.address.is_some();
-    let p = self.m.spring(
-      "address:edit",
-      f32::from(u8::from(typing)),
-      SpringCfg::DEFAULT,
-    );
+    let to = f32::from(u8::from(typing));
+    let p = self.m.spring("address:edit", to, SpringCfg::DEFAULT);
     let mut parts = crumbs(&self.path);
     let widths: Vec<f32> = parts.iter().map(|(name, _)| wide(name, window)).collect();
     let around = SIDEBAR + 16.0 + 10.0 + SEARCH + 8.0 + TYPING;
     let room = f32::from(window.viewport_size().width) - around;
     self.folded = folded(&widths, room);
-    let segs = self.segments(&widths, window);
-    // How far the field, or the parts, have taken over from the folding.
-    let (text, shown) = if segs.is_some() {
-      (ramp(p, 0.8, 1.0), ramp(1.0 - p, 0.8, 1.0))
+    let fold = self.fold(&parts, &widths, window, cx);
+    let matched = fold.is_some();
+    let fold = fold.filter(|(f, _)| !f.is_there(p, typing));
+    // How much there is of the field, and of the parts.
+    let (text, shown) = if fold.is_some() {
+      (0.0, 0.0)
+    } else if matched || typing && self.is_typed(cx) {
+      (1.0, 1.0)
     } else {
-      (p, 1.0 - p)
+      (ramp(p, 0.3, 1.0), ramp(1.0 - p, 0.3, 1.0))
     };
+    // A part under the pointer lights up only once it is one again.
+    let lit = f32::from(u8::from(!typing && fold.is_none()));
+    let lit = self.m.spring("address:lit", lit, SpringCfg::SNAPPY);
+    if !typing && p < 0.002 {
+      self.was_typed = None;
+    }
     let mut field = div()
       .id("address")
       .relative()
@@ -173,20 +181,7 @@ impl Explorer {
         );
     } else {
       parts.drain(..self.folded);
-      let last = parts.len().saturating_sub(1);
-      let mut row = div().flex().items_center().min_w_0().overflow_hidden();
-      if self.folded > 0 {
-        row = row
-          .child(self.above(cx))
-          .child(icon("chevron", 12.0, t.faint).flex_none());
-      }
-      for (i, (name, path)) in parts.into_iter().enumerate() {
-        row = row
-          .when(i > 0, |d| {
-            d.child(icon("chevron", 12.0, t.faint).flex_none())
-          })
-          .child(self.crumb(name, &path, i == last, cx));
-      }
+      let row = self.crumbs(parts, lit, cx);
       let row = div()
         .absolute()
         .inset_0()
@@ -197,13 +192,44 @@ impl Explorer {
       field = field
         .on_click(cx.listener(|this, _, window, cx| this.edit_address(window, cx)))
         .child(layer(row).opacity(shown).blur((1.0 - shown) * 4.0));
+      // Something else was typed: it makes room for the parts.
+      let old = self.was_typed.as_ref().filter(|_| !matched && text > 0.01);
+      field = field.children(old.map(|l| {
+        let was = div()
+          .absolute()
+          .inset_0()
+          .px(px(crate::into_text::TEXT))
+          .flex()
+          .items_center()
+          .child(div().min_w_0().truncate().child(l.text.clone()));
+        layer(was).opacity(text).blur((1.0 - text) * 4.0)
+      }));
     }
-    if let Some((segs, whole)) = segs.filter(|_| p > 0.01 && p < 0.99) {
-      let between = 1.0 - text.max(shown);
-      let folding = self.fold_parts(&segs, whole, p, typing);
-      field = field.child(layer(folding).opacity(between));
-    }
+    field = field.children(fold.map(|(f, chosen)| f.draw(p, chosen, &t)));
     field.children(self.address_list(cx)).into_any_element()
+  }
+
+  /// The parts there is room for, one after the other.
+  fn crumbs(
+    &mut self,
+    parts: Vec<(String, PathBuf)>,
+    lit: f32,
+    cx: &Context<Self>,
+  ) -> impl IntoElement + use<> {
+    let faint = self.theme.faint;
+    let chevron = move || icon("chevron", 12.0, faint).flex_none();
+    let last = parts.len().saturating_sub(1);
+    let mut row = div().flex().items_center().min_w_0().overflow_hidden();
+    if self.folded > 0 {
+      row = row.child(self.above(cx)).child(chevron());
+    }
+    for (i, (name, path)) in parts.into_iter().enumerate() {
+      row =
+        row
+          .when(i > 0, |d| d.child(chevron()))
+          .child(self.crumb(name, &path, i == last, lit, cx));
+    }
+    row
   }
 
   /// What stands for the folders the path has no room for, and shows them.
@@ -237,13 +263,20 @@ impl Explorer {
       this.toggle_above(cx);
     }))
     .child(self.anchors.track("above"))
-    .child(layer(div().child("…")).scale(press_scale(press, 0.1)))
+    .child(layer(div().line_height(px(18.)).child("…")).scale(press_scale(press, 0.1)))
   }
 
-  fn crumb(&mut self, name: String, path: &Path, here: bool, cx: &Context<Self>) -> AnyElement {
+  fn crumb(
+    &mut self,
+    name: String,
+    path: &Path,
+    here: bool,
+    lit: f32,
+    cx: &Context<Self>,
+  ) -> AnyElement {
     let t = self.theme;
     let key = format!("crumb:{}", path.display());
-    let (hover, _) = hp(self, &key);
+    let hover = hp(self, &key).0 * lit.clamp(0.0, 1.0);
     let aimed = self.aim.as_ref().is_some_and(|a| a.to == *path);
     let to = path.to_path_buf();
     Self::takes(
@@ -278,7 +311,8 @@ impl Explorer {
       cx.stop_propagation();
       this.go(&to, cx);
     }))
-    .child(div().min_w_0().truncate().child(name))
+    // As tall as the field's line, which it turns into.
+    .child(div().min_w_0().truncate().line_height(px(18.)).child(name))
     .into_any_element()
   }
 

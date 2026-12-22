@@ -300,13 +300,6 @@ mod tests {
     assert_eq!(recent.all(), [3, 2, 1, 4]);
     recent.note(&seen(&[1, 4], None));
     assert_eq!(recent.all(), [1, 4]);
-    let mut full = Seen {
-      filled: Some(0),
-      ..seen(&[3, 1], Some(3))
-    };
-    assert!(!full.plays(), "a borderless game is a window");
-    full.sole = Some(0);
-    assert!(full.plays(), "one in exclusive full screen is Windows'");
   }
 
   #[test]

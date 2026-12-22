@@ -42,6 +42,10 @@ const TOLD: u32 = 50;
 
 /// A press is for us now.
 static ASKED: AtomicBool = AtomicBool::new(false);
+/// Something fills a screen, maybe a game that has it to itself: then our window
+/// has to come forward with the first press, not only what is chosen with the
+/// last.
+static GAME: AtomicBool = AtomicBool::new(false);
 /// Each time Alt+Tab is pressed anew has a number. Our window ends one of
 /// them, and not the next, which may have begun meanwhile.
 static ENDED: AtomicU32 = AtomicU32::new(0);
@@ -90,8 +94,10 @@ impl TabKey {
     })
   }
 
-  /// Whether a new press is for us now.
-  pub fn ask(on: bool) {
+  /// Whether a new press is for us now, and is over what may be a game
+  /// that has the screen to itself.
+  pub fn ask(on: bool, game: bool) {
+    GAME.store(game, Ordering::Relaxed);
     ASKED.store(on, Ordering::Relaxed);
   }
 
@@ -253,6 +259,9 @@ unsafe extern "system" fn heard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         // With each: let go of after Shift, Alt would change the layout.
         if matches!(turn, Some(Turn::Next { .. })) {
           send(&pressed(OTHER));
+          if GAME.load(Ordering::Relaxed) {
+            send(&pressed(HOT));
+          }
         }
         return LRESULT(1);
       }

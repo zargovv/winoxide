@@ -36,19 +36,6 @@ pub struct Seen {
   pub moving: bool,
   /// The monitor that something in front fills, such as a game or a video.
   pub filled: Option<usize>,
-  /// The one that a game in front has to itself, in Direct3D's exclusive full
-  /// screen. A borderless one only fills it.
-  pub sole: Option<usize>,
-}
-
-impl Seen {
-  /// A game has the screen to itself, and Alt+Tab as it always was: Windows'
-  /// own switcher knows how to take it out of that. Over a borderless one,
-  /// which only fills it, ours opens as over any window.
-  #[must_use]
-  pub fn plays(&self) -> bool {
-    self.sole.is_some()
-  }
 }
 
 /// An app that stays on the bar.

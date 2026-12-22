@@ -4,25 +4,23 @@
 //! instead of written out: what a name means is listed under the field as it
 //! is typed.
 
+use std::path::PathBuf;
+
 use files_core::names::{Kind, Name, known, reach, suggest};
-use files_core::path::crumbs;
 use gpui::{
   AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
   IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
   Subscription, TextRun, Window, deferred, div, font, px,
 };
 use lithe::widgets::icon;
-use lithe::{SpringCfg, TextField, TextFieldEvent, hp, interactive, layer, mix};
+use lithe::{SpringCfg, TextField, TextFieldEvent, hp, interactive, mix};
 use look::FONT;
 
 use crate::app::Explorer;
+use crate::into_text::Fold;
 
 /// A line of the list under the field.
 const ROW: f32 = 30.0;
-/// Where the field's text begins, and where the parts do.
-const TEXT: f32 = 10.0;
-const PARTS: f32 = 4.0;
-
 pub struct Address {
   pub field: Entity<TextField>,
   _sub: Subscription,
@@ -34,13 +32,15 @@ pub struct Address {
   at: usize,
 }
 
-/// A part of the path, where it is as a part and where in the text.
-pub struct Seg {
-  name: String,
-  part: f32,
-  text: f32,
-  /// The chevron before it, as a part and as a backslash.
-  slash: Option<(f32, f32)>,
+/// What was in the field when it was left, until the parts are back.
+pub struct Typed {
+  pub text: String,
+  chosen: bool,
+  scrolled: f32,
+}
+
+fn is_chosen(field: &TextField) -> bool {
+  field.selection() == (0..field.text().len())
 }
 
 /// How wide a text is in the field.
@@ -153,7 +153,7 @@ impl Explorer {
   }
 
   fn submit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-    let Some(a) = self.address.take() else {
+    let Some(a) = &self.address else {
       return;
     };
     let text = a.field.read(cx).text().to_string();
@@ -162,6 +162,7 @@ impl Explorer {
       .get(a.at)
       .map(|n| n.path.clone())
       .or_else(|| reach(&text, &self.path, &a.folders, &a.names, var));
+    self.close_address(cx);
     window.focus(&self.focus, cx);
     match to {
       Some(to) => self.go(&to, cx),
@@ -198,110 +199,56 @@ impl Explorer {
     true
   }
 
-  /// The parts of the path and where each goes in its text, or nothing
-  /// where they can't be matched: some are folded away, or the text is
-  /// wider than the field.
-  pub fn segments(&self, widths: &[f32], window: &Window) -> Option<(Vec<Seg>, f32)> {
-    if self.folded > 0 {
-      return None;
-    }
-    let text = self.path.display().to_string();
-    let whole = span(&text, window);
-    let room = self
-      .anchors
-      .get("address")
-      .map(|b| f32::from(b.size.width))?;
-    if TEXT * 2.0 + whole > room {
-      return None;
-    }
-    let mut out = Vec::new();
-    let (mut part, mut from) = (PARTS, 0);
-    for (i, ((name, _), w)) in crumbs(&self.path).into_iter().zip(widths).enumerate() {
-      let start = from + text.get(from..)?.find(name.as_str())?;
-      let slash = (i > 0 && start > 0).then(|| {
-        let before = span(&text[..start - 1], window);
-        let wide = span(&text[start - 1..start], window);
-        (
-          part - super::chrome::BETWEEN,
-          TEXT + before + wide / 2.0 - 6.0,
-        )
-      });
-      out.push(Seg {
-        text: TEXT + span(&text[..start], window),
-        part: part + super::chrome::CRUMB / 2.0,
-        slash,
-        name: name.clone(),
-      });
-      part += w + super::chrome::BETWEEN;
-      from = start + name.len();
-    }
-    Some((out, whole))
+  /// The field says something else than the path, or none of it is chosen.
+  pub fn is_typed(&self, cx: &gpui::App) -> bool {
+    self.address.as_ref().is_some_and(|a| {
+      let field = a.field.read(cx);
+      field.text() != self.path.display().to_string() || !is_chosen(field)
+    })
   }
 
-  /// The parts on their way into the text, or out of it. `p` is 0 as parts
-  /// and 1 as text.
-  pub fn fold_parts(&self, segs: &[Seg], whole: f32, p: f32, typing: bool) -> AnyElement {
-    let t = self.theme;
-    let last = segs.len().saturating_sub(1);
-    let mut el = div().absolute().inset_0();
-    if typing {
-      // All of it is chosen as typing begins: the choice spreads under it.
-      el = el.child(
-        div()
-          .absolute()
-          .left(px(TEXT))
-          .top(px(6.))
-          .h(px(18.))
-          .w(px(whole * p))
-          .bg(t.accent.opacity(0.35 * p)),
-      );
-    }
-    for (i, s) in segs.iter().enumerate() {
-      let x = s.part + (s.text - s.part) * p;
-      let ink = if i == last {
-        t.text
-      } else {
-        mix(t.dim, t.text, p)
-      };
-      el = el.child(
-        layer(
-          div()
-            .absolute()
-            .left(px(x.round()))
-            .top(px(6.))
-            .h(px(18.))
-            .text_color(ink)
-            .whitespace_nowrap()
-            .child(s.name.clone()),
-        )
-        .offset(x - x.round(), 0.0),
-      );
-      if let Some((chevron, slash)) = s.slash {
-        let x = chevron + (slash - chevron) * p;
-        let mark =
-          |el: gpui::Div, opacity: f32| layer(el).offset(x - x.round(), 0.0).opacity(opacity);
-        el = el
-          .child(mark(
-            div()
-              .absolute()
-              .left(px(x.round()))
-              .top(px(9.))
-              .child(icon("chevron", 12.0, t.faint)),
-            1.0 - ramp(p, 0.1, 0.6),
-          ))
-          .child(mark(
-            div()
-              .absolute()
-              .left(px(x.round() + 3.0))
-              .top(px(6.))
-              .h(px(18.))
-              .text_color(t.text)
-              .child("\\"),
-            ramp(p, 0.4, 0.9),
-          ));
+  /// Typing is over. What was typed goes back into the parts, if it is them.
+  pub fn close_address(&mut self, cx: &gpui::App) -> bool {
+    let Some(a) = self.address.take() else {
+      return false;
+    };
+    let field = a.field.read(cx);
+    self.was_typed = Some(Typed {
+      text: field.text().to_string(),
+      chosen: is_chosen(field),
+      scrolled: field.scrolled(),
+    });
+    true
+  }
+
+  /// How the parts go into the text just now, and whether that is chosen: for
+  /// as long as the field says nothing else than the path, or did when it was
+  /// left.
+  pub fn fold(
+    &self,
+    parts: &[(String, PathBuf)],
+    widths: &[f32],
+    window: &Window,
+    cx: &gpui::App,
+  ) -> Option<(Fold, bool)> {
+    let text = self.path.display().to_string();
+    let (chosen, scrolled) = match (&self.address, &self.was_typed) {
+      (Some(a), _) => {
+        let field = a.field.read(cx);
+        (field.text() == text && is_chosen(field)).then(|| (true, field.scrolled()))?
       }
-    }
-    el.into_any_element()
+      (None, Some(l)) => {
+        let end = |s: &str| s.trim().trim_end_matches('\\').to_lowercase();
+        (end(&l.text) == end(&text)).then_some((l.chosen, l.scrolled))?
+      }
+      (None, None) => return None,
+    };
+    let names: Vec<String> = parts.iter().map(|(name, _)| name.clone()).collect();
+    let wide = |s: &str| span(s, window);
+    Some((
+      Fold::new(&names, widths, &text, self.folded, scrolled, wide)?,
+      chosen,
+    ))
   }
 
   /// What the typed name means, under the field: the ones it may be, or
@@ -408,7 +355,7 @@ impl Explorer {
       );
     interactive(&key, row, cx)
       .on_click(cx.listener(move |this, _, window, cx| {
-        this.address = None;
+        this.close_address(cx);
         window.focus(&this.focus, cx);
         this.go(&to, cx);
       }))

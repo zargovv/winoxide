@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext as _, Bounds, Context, Task, WindowHandle, point, size};
+use gpui::{
+  AppContext as _, AsyncApp, Bounds, Context, Task, WeakEntity, WindowHandle, point, size,
+};
 use lithe::platform::desktop::{self, Monitor};
 
 use crate::state::{State, options};
@@ -17,6 +19,11 @@ const SOON: Duration = Duration::from_millis(110);
 const LOOK: Duration = Duration::from_millis(150);
 /// Its window is gone after so long, faded by then.
 const FADED: Duration = Duration::from_millis(260);
+/// A game that has the screen to itself is given so long to let go of it,
+/// looked at so often, and the screen so long to settle.
+const LETS_GO: Duration = Duration::from_millis(3000);
+const ASKS: Duration = Duration::from_millis(40);
+const SETTLES: Duration = Duration::from_millis(120);
 
 pub struct Switching {
   /// The last used first.
@@ -25,6 +32,9 @@ pub struct Switching {
   /// Where each is, once they are shown.
   places: Vec<Bounds<f32>>,
   shown: Option<WindowHandle<Switcher>>,
+  /// The game that has the screen to itself. Losing the keyboard to our
+  /// window makes it let go of that; it has it back if nothing is chosen.
+  game: Option<isize>,
   _opening: Task<()>,
   _watching: Task<()>,
 }
@@ -78,9 +88,8 @@ impl State {
     self.ask_tab();
   }
 
-  /// A game has Alt+Tab as it always was.
   pub(crate) fn ask_tab(&self) {
-    TabKey::ask(self.tabs.key.is_some() && !self.seen.plays());
+    TabKey::ask(self.tabs.key.is_some(), self.seen.filled.is_some());
   }
 
   #[must_use]
@@ -140,6 +149,7 @@ impl State {
     let next = usize::from(self.seen.front == windows.first().copied());
     let last = windows.len() - 1;
     let at = if back { last } else { next.min(last) };
+    let game = self.seen.front.filter(|_| self.seen.filled.is_some());
     let watching = cx.spawn(async move |this, cx| {
       let mut up = 0;
       while up < 2 {
@@ -153,57 +163,98 @@ impl State {
       at,
       places: Vec::new(),
       shown: None,
-      _opening: Self::show_switch(cx),
+      game,
+      _opening: Self::show_switch(game.is_some(), cx),
       _watching: watching,
     });
     cx.notify();
   }
 
-  /// Opens its window on the screen with the pointer.
-  fn show_switch(cx: &Context<Self>) -> Task<()> {
+  /// Opens its window on the screen with the pointer. Over what may be a `game`
+  /// and has the screen to itself it takes the keyboard, which makes the game let go.
+  fn show_switch(game: bool, cx: &Context<Self>) -> Task<()> {
     let asked = Instant::now();
     cx.spawn(async move |this, cx| {
       cx.background_executor().timer(SOON).await;
-      let at = desktop::cursor().unwrap_or_default();
-      let mut all = desktop::monitors();
-      all.sort_by_key(|m| !m.rect.contains(&at));
-      let Some(monitor) = all.into_iter().next() else {
-        return;
-      };
-      let (inside, rect) = (area(&monitor), on_screen(&monitor));
-      let made = this.update(cx, |_, cx| {
-        let state = cx.entity();
-        let origin = monitor.logical().origin + inside.origin.map(gpui::px);
-        let place = Bounds::new(origin, inside.size.map(gpui::px));
-        let options = options(&monitor, place, cx);
-        cx.open_window(options, move |_, cx| {
-          cx.new(|cx| Switcher::new(state, monitor, inside.origin, cx))
-        })
-      });
-      let Ok(made) = made else { return };
-      let Ok(window) = made.await else { return };
-      let id = window.update(cx, |_, w, _| desktop::window_id(w));
-      // It may be over by now: then nothing is to be seen of it.
-      let kept = this.update(cx, |s, _| {
-        s.tabs
-          .now
-          .as_mut()
-          .map(|s| s.shown = Some(window))
-          .is_some()
-      });
-      if !kept.unwrap_or_default() {
-        window.update(cx, |_, w, _| w.remove_window()).ok();
-        return;
+      // Asked now: a game may take the screen long after its window came up.
+      let mut game = game && cx.background_spawn(async { sys::exclusive() }).await;
+      if !game {
+        let none = |s: &mut Self, _: &mut Context<Self>| {
+          if let Some(now) = &mut s.tabs.now {
+            now.game = None;
+          }
+        };
+        this.update(cx, none).ok();
       }
-      if let Ok(Some(id)) = id {
-        sys::keep_out_of_focus(id);
-        // Placed outside any update (`desktop::place_popup`).
-        desktop::place_popup(id, rect);
+      loop {
+        let Some(monitor) = pointed() else { return };
+        let Some((window, id)) = Self::open_switch(&this, monitor.clone(), cx).await else {
+          return;
+        };
         if lithe::platform::env_flag("TASKBAR_TRACE") {
           eprintln!("switcher after {} ms", asked.elapsed().as_millis());
         }
+        if !std::mem::take(&mut game) {
+          return;
+        }
+        let since = Instant::now();
+        loop {
+          let ours = sys::forward(id);
+          cx.background_executor().timer(ASKS).await;
+          let holds = cx.background_spawn(async { sys::exclusive() }).await;
+          if !holds || since.elapsed() > LETS_GO {
+            if lithe::platform::env_flag("TASKBAR_TRACE") {
+              let ms = since.elapsed().as_millis();
+              eprintln!("game: ours in front {ours}, still holds {holds}, {ms} ms");
+            }
+            break;
+          }
+        }
+        cx.background_executor().timer(SETTLES).await;
+        // The game may have had the screen at another size.
+        if pointed().is_none_or(|now| now == monitor) {
+          return;
+        }
+        window.update(cx, |_, w, _| w.remove_window()).ok();
       }
     })
+  }
+
+  /// Its window on a screen, or nothing where the choice is over by now.
+  async fn open_switch(
+    this: &WeakEntity<Self>,
+    monitor: Monitor,
+    cx: &mut AsyncApp,
+  ) -> Option<(WindowHandle<Switcher>, isize)> {
+    let (inside, rect) = (area(&monitor), on_screen(&monitor));
+    let made = this.update(cx, |_, cx| {
+      let state = cx.entity();
+      let origin = monitor.logical().origin + inside.origin.map(gpui::px);
+      let place = Bounds::new(origin, inside.size.map(gpui::px));
+      let options = options(&monitor, place, cx);
+      cx.open_window(options, move |_, cx| {
+        cx.new(|cx| Switcher::new(state, monitor, inside.origin, cx))
+      })
+    });
+    let window = made.ok()?.await.ok()?;
+    let id = window.update(cx, |_, w, _| desktop::window_id(w));
+    // It may be over by now: then nothing is to be seen of it.
+    let kept = this.update(cx, |s, _| {
+      s.tabs
+        .now
+        .as_mut()
+        .map(|s| s.shown = Some(window))
+        .is_some()
+    });
+    if !kept.unwrap_or_default() {
+      window.update(cx, |_, w, _| w.remove_window()).ok();
+      return None;
+    }
+    let id = id.ok()??;
+    sys::keep_out_of_focus(id);
+    // Placed outside any update (`desktop::place_popup`).
+    desktop::place_popup(id, rect);
+    Some((window, id))
   }
 
   /// This one comes to the front, and it is over.
@@ -212,6 +263,9 @@ impl State {
       // The next press may come before we are told.
       self.seen.front = Some(id);
       self.tabs.recent.note(&self.seen);
+      if let Some(now) = &mut self.tabs.now {
+        now.game = None;
+      }
     }
     self.end_switch(cx);
   }
@@ -233,6 +287,13 @@ impl State {
     };
     cx.notify();
     let Some(window) = over.shown else { return };
+    // Nothing was chosen: the game goes on.
+    if let Some(game) = over.game {
+      let back = sys::forward(game);
+      if lithe::platform::env_flag("TASKBAR_TRACE") {
+        eprintln!("game: in front again {back}");
+      }
+    }
     cx.spawn(async move |_, cx| {
       window.update(cx, |v, w, cx| v.close(w, cx)).ok();
       cx.background_executor().timer(FADED).await;
@@ -276,6 +337,14 @@ impl State {
     };
     self.turn_switch(turn, cx);
   }
+}
+
+/// The screen with the pointer.
+fn pointed() -> Option<Monitor> {
+  let at = desktop::cursor().unwrap_or_default();
+  let mut all = desktop::monitors();
+  all.sort_by_key(|m| !m.rect.contains(&at));
+  all.into_iter().next()
 }
 
 /// [`area`], in physical pixels of all screens.
