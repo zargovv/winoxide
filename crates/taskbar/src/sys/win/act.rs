@@ -1,6 +1,7 @@
 //! What a click does to windows and programs. None of it waits for the
 //! window it is about, but starting a program may take its time.
 
+use lithe::platform::desktop;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -75,8 +76,12 @@ pub fn forward(id: isize) -> bool {
     if IsIconic(hwnd(id)).as_bool() {
       let _ = ShowWindowAsync(hwnd(id), SW_RESTORE);
     }
-    SetForegroundWindow(hwnd(id)).as_bool()
+    if !SetForegroundWindow(hwnd(id)).as_bool() {
+      return false;
+    }
   }
+  desktop::stay_over(id);
+  true
 }
 
 pub fn minimize(id: isize) {

@@ -90,10 +90,6 @@ pub fn forward(_id: isize) -> bool {
   true
 }
 pub fn minimize(_id: isize) {}
-#[must_use]
-pub fn exclusive() -> bool {
-  false
-}
 
 pub fn type_with(_window: isize, _layout: isize) -> Result<(), String> {
   Ok(())

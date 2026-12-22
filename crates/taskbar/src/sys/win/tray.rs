@@ -12,7 +12,7 @@
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_channel::Sender as Events;
 use gpui::{Bounds, Point};
@@ -32,11 +32,14 @@ use windows::core::{PCWSTR, w};
 use super::aside;
 use super::band::Band;
 use crate::buttons::Buttons;
-use crate::notice::{Press, Table, Wire};
+use crate::notice::{Lost, Press, Table, Verb, Wire};
 use crate::sys::Event;
 
 /// Look whether we are still first, and which programs are gone.
 const CHECK: u32 = WM_APP + 61;
+/// After programs were asked for their icons, it is looked for those that
+/// didn't answer: once most have, and once Windows has settled after a start.
+const LOOKS: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(30)];
 /// So long Explorer may take for its part, while a program waits.
 const EXPLORER: u32 = 1000;
 
@@ -103,6 +106,12 @@ impl Tray {
       .name("taskbar-tray".into())
       .spawn(move || serve(&tx))?;
     let window = rx.recv().ok().flatten();
+    if window.is_some() {
+      let looked = shared.clone();
+      std::thread::Builder::new()
+        .name("taskbar-lost".into())
+        .spawn(move || look_for_lost(&looked))?;
+    }
     Ok(Self {
       shared,
       window: window.ok_or(std::io::ErrorKind::Other)?,
@@ -139,7 +148,11 @@ impl Tray {
       .unwrap_or_else(PoisonError::into_inner) = place;
     let window = HWND(entry.window as usize as *mut core::ffi::c_void);
     if entry.callback == 0 {
-      return Ok(());
+      if !entry.early || press == Press::Over {
+        return Ok(());
+      }
+      drop(table);
+      return press_early(window, press);
     }
     // SAFETY: only leaves messages; a window that is gone is an error.
     unsafe {
@@ -182,6 +195,53 @@ impl Drop for Tray {
     let mut one = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
     // Switched on again meanwhile, it is the next one's.
     one.take_if(|s| Arc::ptr_eq(s, &self.shared));
+  }
+}
+
+/// Its program is all that is known of it.
+fn press_early(window: HWND, press: Press) -> Result<(), String> {
+  if matches!(press, Press::Left | Press::Double)
+    && let Some(seen) = super::found::seen_of(super::watch::process_of(window))
+    && super::forward(seen.0 as isize)
+  {
+    return Ok(());
+  }
+  Err(
+    "It was running before Winoxide and hasn't said how its icon is pressed. Restart it, or use \
+     its icon in Windows' own taskbar."
+      .into(),
+  )
+}
+
+/// Those that programs added before we were there, and didn't add again.
+fn look_for_lost(tray: &Arc<Shared>) {
+  let begun = Instant::now();
+  for after in LOOKS {
+    std::thread::sleep(after.saturating_sub(begun.elapsed()));
+    // Switched off meanwhile, or another one's turn.
+    if shared().is_none_or(|now| !Arc::ptr_eq(&now, tray)) {
+      return;
+    }
+    // Not locked while Explorer is asked: that goes through our own window.
+    let table = || tray.table.lock().unwrap_or_else(PoisonError::into_inner);
+    let lost = super::found::lost(|window, uid, guid| table().knows(window, uid, guid));
+    if lithe::platform::env_flag("TASKBAR_TRACE") {
+      let name = |l: &Lost| format!("{} {}", l.program.rsplit('\\').next().unwrap_or(""), l.uid);
+      let names: Vec<_> = lost.iter().map(name).collect();
+      eprintln!(
+        "tray: {} known, there before us {names:?}",
+        table().all.len()
+      );
+    }
+    let mut table = table();
+    let before = table.shown();
+    for l in lost {
+      table.find(l);
+    }
+    let now = table.shown();
+    if now != before {
+      let _ = tray.events.try_send(Event::Tray(now));
+    }
   }
 }
 
@@ -353,14 +413,12 @@ unsafe fn sent(wp: WPARAM, lp: LPARAM) -> LRESULT {
       if super::watch::process_of(handle(wire.window)) == std::process::id() {
         return pass_on(WM_COPYDATA, wp, lp);
       }
+      let picture = |icon: u32| icons::of_handle(icon as usize as isize);
+      let program = |window: u32| super::watch::program(super::watch::process_of(handle(window)));
       let taken = {
         let mut table = shared.table.lock().unwrap_or_else(PoisonError::into_inner);
         let before = table.shown();
-        let taken = table.heard(
-          &wire,
-          |icon| icons::of_handle(icon as usize as isize),
-          |window| super::watch::program(super::watch::process_of(handle(window))),
-        );
+        let taken = table.heard(&wire, picture, program);
         let now = table.shown();
         if now != before {
           let _ = shared.events.try_send(Event::Tray(now));
@@ -368,7 +426,16 @@ unsafe fn sent(wp: WPARAM, lp: LPARAM) -> LRESULT {
         taken
       };
       // Its own list stays complete, and it shows the notifications.
-      pass_on(WM_COPYDATA, wp, lp);
+      let theirs = pass_on(WM_COPYDATA, wp, lp);
+      if !taken && theirs.0 == 1 {
+        // It was there before us. Told that it isn't, most programs add it
+        // anew; for the others, this is what we know.
+        let mut table = shared.table.lock().unwrap_or_else(PoisonError::into_inner);
+        table.adopt(&wire, picture, program);
+        if wire.verb == Verb::Modify {
+          let _ = shared.events.try_send(Event::Tray(table.shown()));
+        }
+      }
       LRESULT(isize::from(taken))
     }
     // Where an icon is: its corners, in two questions.

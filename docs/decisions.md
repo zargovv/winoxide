@@ -435,15 +435,30 @@ still hold us.
     composes nothing on it: only what is drawn from inside the game shows, as Steam's overlay does. That
     means loading code into other programs, which anti-cheats rightly take for cheating, so we don't. What
     works is what Windows' own Start relies on: a game that loses the keyboard lets go of the screen by
-    itself. Start and the Task Manager take it as they open. Alt+Tab, left to Windows there until now (118),
-    takes it with the first press, waits for the game to let go (measured: up to 1.6 s; 3 s at most), and
-    gives it back if nothing is chosen. Whether a game has the screen is asked at the press: Windows tells
-    of no change, and a game may take it long after its window came up. It says so of some borderless ones
-    too, which then only lose the keyboard while the switcher is open. Most games run borderless now, also
-    many that say "full screen", and there ours are simply over them.
+    itself. Start and the Task Manager take it as they open (all three were tried over a Direct3D 11
+    program). Alt+Tab, left to Windows there until now (118), takes it with the first press, waits for the
+    game to let go (measured: up to 1.6 s; 3 s at most), and gives it back if nothing is chosen. Whether a
+    game has the screen is asked at the press: Windows tells of no change, and a game may take it long
+    after its window came up. It says so of some borderless ones too, which then only lose the keyboard
+    while the switcher is open. Most games run borderless now, also many that say "full screen", and there
+    ours are simply over them.
 138. **The path has one drawing on its way.** Folding into its text, the parts were faded against a
     moving copy, and that against the field: it dimmed at both ends, sank by two pixels and smeared as the
     two copies crossed. Now only the moving one is drawn (`into_text.rs`), from exactly where the parts are
     to exactly where the field writes, and the real one takes over when they differ by less than a fifth of
     a pixel. It is painted at fractions of a pixel, as the text is. Folders behind the "…" slide in
     from beyond the field's edge, and a text wider than the field goes to where the field has scrolled it.
+139. **A window that came forward over a game is lifted once more.** A game lets go of the screen a moment
+    after it lost the keyboard, and then lies over the very window that took it: our Task Manager had the
+    keyboard and was not to be seen. So `come_forward` and the taskbar's `forward` look for up to 4 s
+    until the game has let go, and lift the window over it, as long as it is still the one in front
+    (lithe's `desktop::stay_over`).
+140. **Tray icons that were there before us are looked for.** Programs are asked to add theirs again (33),
+    but not all listen: Spotify and NVIDIA's helper were missing here, having started before Winoxide, and
+    others answer only after a while. Windows keeps a list of every icon it has ever shown, for its
+    settings (`NotifyIconSettings`: program, number, words, picture), and says of a given one whether it
+    is there now. 3 s and 30 s after the start we show what is there and never reached us. Both are only
+    read; if Windows changes the list, we are where we were. One its program keeps hidden is in the list
+    only if it was ever shown. What isn't known is how such an icon is pressed: a left click brings up its
+    program's window, and otherwise we say so. As soon as the program changes its icon, it is told that we
+    don't have it, and most add it anew then, with everything.

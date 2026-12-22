@@ -222,7 +222,7 @@ impl Heard {
       {
         return Some(cover.clone());
       }
-      let cover = Arc::new(decoded(&bytes).ok()?);
+      let cover = Arc::new(decoded(&bytes, SIDE).ok()?);
       covers.insert(self.source.clone(), (id, cover.clone()));
       Some(cover)
     });
@@ -326,7 +326,7 @@ fn all_of(there: &IRandomAccessStreamReference) -> Result<Vec<u8>> {
 }
 
 /// The middle of it, small.
-fn decoded(bytes: &[u8]) -> Result<Cover> {
+pub(super) fn decoded(bytes: &[u8], side: u32) -> Result<Cover> {
   // SAFETY: plain COM calls on a thread with COM. The bytes are there for as
   // long as they are read, and the buffer is as large as the part asked for.
   unsafe {
@@ -339,8 +339,8 @@ fn decoded(bytes: &[u8]) -> Result<Cover> {
       .GetFrame(0)?;
     let (mut w, mut h) = (0, 0);
     picture.GetSize(&raw mut w, &raw mut h)?;
-    let by = SIDE as f32 / w.min(h).max(1) as f32;
-    let small = |v: u32| ((v as f32 * by).round() as u32).max(SIDE);
+    let by = side as f32 / w.min(h).max(1) as f32;
+    let small = |v: u32| ((v as f32 * by).round() as u32).max(side);
     let (w, h) = (small(w), small(h));
     let scaled = wic.CreateBitmapScaler()?;
     scaled.Initialize(&picture, w, h, WICBitmapInterpolationModeFant)?;
@@ -354,14 +354,14 @@ fn decoded(bytes: &[u8]) -> Result<Cover> {
       WICBitmapPaletteTypeCustom,
     )?;
     let part = WICRect {
-      X: ((w - SIDE) / 2) as i32,
-      Y: ((h - SIDE) / 2) as i32,
-      Width: SIDE as i32,
-      Height: SIDE as i32,
+      X: ((w - side) / 2) as i32,
+      Y: ((h - side) / 2) as i32,
+      Width: side as i32,
+      Height: side as i32,
     };
-    let mut bgra = vec![0u8; (SIDE * SIDE * 4) as usize];
-    plain.CopyPixels(&raw const part, SIDE * 4, &mut bgra)?;
-    Ok(Cover { side: SIDE, bgra })
+    let mut bgra = vec![0u8; (side * side * 4) as usize];
+    plain.CopyPixels(&raw const part, side * 4, &mut bgra)?;
+    Ok(Cover { side, bgra })
   }
 }
 

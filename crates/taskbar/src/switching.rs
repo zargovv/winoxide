@@ -177,7 +177,7 @@ impl State {
     cx.spawn(async move |this, cx| {
       cx.background_executor().timer(SOON).await;
       // Asked now: a game may take the screen long after its window came up.
-      let mut game = game && cx.background_spawn(async { sys::exclusive() }).await;
+      let mut game = game && cx.background_spawn(async { desktop::exclusive() }).await;
       if !game {
         let none = |s: &mut Self, _: &mut Context<Self>| {
           if let Some(now) = &mut s.tabs.now {
@@ -201,7 +201,7 @@ impl State {
         loop {
           let ours = sys::forward(id);
           cx.background_executor().timer(ASKS).await;
-          let holds = cx.background_spawn(async { sys::exclusive() }).await;
+          let holds = cx.background_spawn(async { desktop::exclusive() }).await;
           if !holds || since.elapsed() > LETS_GO {
             if lithe::platform::env_flag("TASKBAR_TRACE") {
               let ms = since.elapsed().as_millis();

@@ -103,10 +103,7 @@ impl Wire {
   }
 
   fn is(&self, e: &Entry) -> bool {
-    match (self.guid, e.guid) {
-      (Some(a), Some(b)) => a == b,
-      _ => self.window == e.window && self.uid == e.uid,
-    }
+    e.is(self.window, self.uid, self.guid)
   }
 }
 
@@ -123,6 +120,21 @@ pub struct Entry {
   pub tip: String,
   pub hidden: bool,
   pub icon: Option<Arc<icons::Icon>>,
+  /// Its program added it before we were there, so not all of it is known. It
+  /// may still add it again.
+  pub early: bool,
+}
+
+/// An icon that was there before us, as far as it can be known.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lost {
+  pub window: u32,
+  pub uid: u32,
+  pub guid: Option<[u8; 16]>,
+  /// The file of its program.
+  pub program: String,
+  pub tip: String,
+  pub icon: Option<icons::Icon>,
 }
 
 /// All of them.
@@ -145,26 +157,13 @@ impl Table {
     let at = self.all.iter().position(|e| wire.is(e));
     match (wire.verb, at) {
       (Verb::Add, None) => {
-        self.next += 1;
-        let key = match wire.guid {
-          Some(guid) => format!("{:032x}", u128::from_be_bytes(guid)),
-          None => format!("{}|{}", program(wire.window).to_lowercase(), wire.uid),
-        };
-        self.all.push(Entry {
-          id: self.next,
-          key,
-          window: wire.window,
-          uid: wire.uid,
-          guid: wire.guid,
-          callback: 0,
-          version: 0,
-          tip: String::new(),
-          hidden: false,
-          icon: None,
-        });
-        if let Some(e) = self.all.last_mut() {
-          e.take(wire, picture);
-        }
+        let which = (wire.window, wire.uid, wire.guid);
+        self.add(which, || program(wire.window)).take(wire, picture);
+        true
+      }
+      (Verb::Add, Some(at)) if self.all[at].early => {
+        self.all[at].early = false;
+        self.all[at].take(wire, picture);
         true
       }
       (Verb::Modify, Some(at)) => {
@@ -184,9 +183,81 @@ impl Table {
     }
   }
 
+  fn add(
+    &mut self,
+    (window, uid, guid): (u32, u32, Option<[u8; 16]>),
+    program: impl FnOnce() -> String,
+  ) -> &mut Entry {
+    self.next += 1;
+    let key = match guid {
+      Some(guid) => format!("{:032x}", u128::from_be_bytes(guid)),
+      None => format!("{}|{uid}", program().to_lowercase()),
+    };
+    self.all.push(Entry {
+      id: self.next,
+      key,
+      window,
+      uid,
+      guid,
+      callback: 0,
+      version: 0,
+      tip: String::new(),
+      hidden: false,
+      icon: None,
+      early: false,
+    });
+    let last = self.all.len() - 1;
+    &mut self.all[last]
+  }
+
+  /// Takes over a change of an icon that isn't known, but that Explorer has.
+  pub fn adopt(
+    &mut self,
+    wire: &Wire,
+    picture: impl Fn(u32) -> Option<icons::Icon>,
+    program: impl Fn(u32) -> String,
+  ) {
+    if wire.verb == Verb::Modify && !self.all.iter().any(|e| wire.is(e)) {
+      let which = (wire.window, wire.uid, wire.guid);
+      let e = self.add(which, || program(wire.window));
+      e.early = true;
+      e.take(wire, picture);
+    }
+  }
+
+  /// Whether nothing of it has to be looked for.
+  #[must_use]
+  pub fn knows(&self, window: u32, uid: u32, guid: Option<[u8; 16]>) -> bool {
+    let known = self.place(window, uid, guid).map(|at| &self.all[at]);
+    known.is_some_and(|e| !e.early || e.icon.is_some())
+  }
+
+  fn place(&self, window: u32, uid: u32, guid: Option<[u8; 16]>) -> Option<usize> {
+    self.all.iter().position(|e| e.is(window, uid, guid))
+  }
+
+  /// Takes over one that was found. What its program said meanwhile is newer.
+  pub fn find(&mut self, lost: Lost) {
+    if self.knows(lost.window, lost.uid, lost.guid) {
+      return;
+    }
+    let e = if let Some(at) = self.place(lost.window, lost.uid, lost.guid) {
+      &mut self.all[at]
+    } else {
+      self.add((lost.window, lost.uid, lost.guid), || lost.program)
+    };
+    e.early = true;
+    e.icon = lost.icon.map(Arc::new);
+    if e.tip.is_empty() {
+      e.tip = lost.tip;
+    }
+  }
+
   #[must_use]
   pub fn shown(&self) -> Vec<Notice> {
-    let shown = self.all.iter().filter(|e| !e.hidden);
+    // One without a picture is looked for first.
+    let shown = |e: &&Entry| !e.hidden && (!e.early || e.icon.is_some());
+    let shown = self.all.iter().filter(shown);
     let shown = shown.map(|e| Notice {
       id: e.id,
       key: e.key.clone(),
@@ -198,6 +269,13 @@ impl Table {
 }
 
 impl Entry {
+  fn is(&self, window: u32, uid: u32, guid: Option<[u8; 16]>) -> bool {
+    match (guid, self.guid) {
+      (Some(a), Some(b)) => a == b,
+      _ => self.window == window && self.uid == uid,
+    }
+  }
+
   fn take(&mut self, wire: &Wire, picture: impl Fn(u32) -> Option<icons::Icon>) {
     self.callback = wire.callback.unwrap_or(self.callback);
     self.hidden = wire.hidden.unwrap_or(self.hidden);
@@ -371,6 +449,37 @@ mod tests {
     assert_eq!(tips, ["c"]);
     assert_eq!(t.all[0].key, "c:\\a.exe|1");
     assert_eq!(t.all[0].callback, 0x8001);
+  }
+
+  #[test]
+  fn one_that_was_there_before_us_is_found() {
+    let lost = |tip: &str| Lost {
+      window: 77,
+      uid: 1,
+      guid: None,
+      program: "C:\\A.exe".into(),
+      tip: tip.into(),
+      icon: Some(icons::Icon {
+        side: 1,
+        bgra: vec![0; 4],
+      }),
+    };
+    let mut t = Table::default();
+    let change = Wire::read(&sent(1, 1, TIP, "new")).expect("it is whole");
+    assert!(!t.heard(&change, |_| None, |_| String::new()));
+    t.adopt(&change, |_| None, |_| "C:\\A.exe".into());
+    assert_eq!(t.shown(), [], "nothing to be seen of it yet");
+    assert!(!t.knows(77, 1, None));
+    t.find(lost("old"));
+    t.find(lost("again"));
+    let shown = t.shown();
+    assert_eq!((shown.len(), shown[0].tip.as_str()), (1, "new"));
+    assert_eq!(shown[0].key, "c:\\a.exe|1");
+    // Its program adds it after all, and now it can be pressed.
+    let add = Wire::read(&sent(0, 1, MESSAGE, "")).expect("it is whole");
+    assert!(t.heard(&add, |_| None, |_| String::new()));
+    assert!(!t.heard(&add, |_| None, |_| String::new()));
+    assert_eq!((t.all.len(), t.all[0].callback), (1, 0x8001));
   }
 
   #[test]

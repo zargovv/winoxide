@@ -28,7 +28,6 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
-use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows::Win32::UI::WindowsAndMessaging::{
   CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, DispatchMessageW,
   EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
@@ -563,14 +562,6 @@ fn monitor(h: HWND) -> Option<Bounds<f32>> {
     GetMonitorInfoW(monitor, &raw mut info).as_bool()
   };
   known.then(|| bounds(info.rcMonitor))
-}
-
-/// Direct3D has a screen to itself, as a game in exclusive full screen. Some
-/// borderless ones count too, and Windows tells of neither beginning nor end.
-#[must_use]
-pub fn exclusive() -> bool {
-  // SAFETY: a plain query of the shell.
-  unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
 }
 
 /// The monitor a window fills to the last pixel, which a maximized one with a
