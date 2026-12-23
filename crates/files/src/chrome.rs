@@ -325,7 +325,10 @@ impl Explorer {
         .as_ref()
         .map(|who| (who.clone(), j.running.clone()))
     });
-    let line = if let Some(aim) = &self.aim {
+    let several = self.several_line(cx);
+    let line = if let Some(line) = several {
+      div().flex_1().h_full().child(line)
+    } else if let Some(aim) = &self.aim {
       div().text_color(t.text).child(aim.sentence.clone())
     } else if let Some((who, running)) = waiting {
       let who = if who.is_empty() {
@@ -380,10 +383,27 @@ impl Explorer {
     }
   }
 
+  /// The folder that what is selected was found in, further down.
+  fn found_in(&self) -> Option<String> {
+    let name = self.picked.lead()?;
+    let picked = |e: &&files_core::Entry| e.name == name;
+    let found = self.entries.get(self.deep.own..)?.iter().find(picked)?;
+    found.place().map(std::borrow::Cow::into_owned)
+  }
+
   fn summary(&self) -> String {
-    let all = format::count(self.shown.len(), "item");
+    let mut all = format::count(self.shown.len(), "item");
+    if let Some(told) = self.deep.told() {
+      all = format!("{all}  ·  {told}");
+    }
     if self.picked.is_empty() {
       return all;
+    }
+    // Tiles have no room for where a search found them.
+    if self.picked.len() == 1
+      && let Some(place) = self.found_in()
+    {
+      all = format!("{all}  ·  in {place}");
     }
     let mut folders = false;
     let mut size = 0;

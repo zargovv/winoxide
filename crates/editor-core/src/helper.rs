@@ -41,6 +41,7 @@ pub fn serve() -> ! {
   while let Ok(tell) = Tell::receive(&mut input) {
     work.take(tell);
   }
+  work.end();
   std::process::exit(0);
 }
 
@@ -78,29 +79,31 @@ fn newest(first: Tell, rest: &Receiver<Tell>) -> Vec<Tell> {
 
 #[cfg(target_os = "windows")]
 mod sys {
-  use std::collections::HashMap;
-  use std::collections::hash_map::Entry;
   use std::sync::atomic::{AtomicBool, Ordering};
   use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
   use std::sync::{Arc, PoisonError};
-  use std::time::Duration;
+  use std::time::{Duration, Instant};
 
+  use photos::Reader;
   use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
   use super::{newest, route};
   use crate::loudness::Meter;
-  use crate::model::{Project, Us};
+  use crate::model::{Facts, Project, Us};
   use crate::plan;
+  use crate::sys::win::layers::{self, Care, Layers};
   use crate::sys::win::play::{Playing, Shared};
-  use crate::sys::win::reader::{self, Pictures, Pixels, Sound};
+  use crate::sys::win::reader::{self, Pictures, Sound};
   use crate::sys::win::{explain, write};
-  use crate::wire::{Said, Tell};
+  use crate::wire::{Export, Said, Tell};
 
   pub struct Work {
     say: Sender<Said>,
     preview: Sender<Tell>,
     export: Sender<Tell>,
     cancel: Arc<AtomicBool>,
+    /// A file is being written.
+    writing: Arc<AtomicBool>,
   }
 
   fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
@@ -122,22 +125,42 @@ mod sys {
       let cancel = Arc::new(AtomicBool::new(false));
       let (s, p) = (say.clone(), project.clone());
       thread("editor-preview", move || show(&shown, &p, &s));
-      let (s, c) = (say.clone(), cancel.clone());
+      let writing = Arc::new(AtomicBool::new(false));
+      let (s, c, w) = (say.clone(), cancel.clone(), writing.clone());
       thread("editor-export", move || {
-        exporting(&exports, &project, &s, &c);
+        while let Ok(tell) = exports.recv() {
+          if let Tell::Export(e) = tell {
+            w.store(true, Ordering::SeqCst);
+            let _ = s.send(exporting(&e, &project, &s, &c));
+            w.store(false, Ordering::SeqCst);
+          }
+        }
       });
       Self {
         say,
         preview,
         export,
         cancel,
+        writing,
+      }
+    }
+
+    /// The window is gone: a file half written goes too, if it can be had in
+    /// a while.
+    pub fn end(&self) {
+      self.cancel.store(true, Ordering::SeqCst);
+      let began = Instant::now();
+      while self.writing.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
       }
     }
 
     pub fn take(&self, tell: Tell) {
-      if tell == Tell::Cancel {
-        self.cancel.store(true, Ordering::Relaxed);
-        return;
+      match tell {
+        Tell::Cancel => return self.cancel.store(true, Ordering::SeqCst),
+        // Here, not where it is written: canceled before it began counts.
+        Tell::Export(_) => self.cancel.store(false, Ordering::SeqCst),
+        _ => {}
       }
       let say = self.say.clone();
       route(tell, &self.preview, &self.export, move |t| {
@@ -147,11 +170,19 @@ mod sys {
     }
   }
 
+  /// What a file holds.
+  fn holds(path: &std::path::Path) -> windows::core::Result<Facts> {
+    if photos::is_photo(path) {
+      return Reader::new()?.size(path).map(Facts::photo);
+    }
+    reader::facts(path)
+  }
+
   /// Looks into a file.
   fn look(tell: Tell, say: &Sender<Said>) {
     match tell {
       Tell::Probe { n, path } => {
-        let said = match reader::facts(&path) {
+        let said = match holds(&path) {
           Ok(facts) => Said::Facts { n, facts },
           Err(e) => Said::Failed {
             n,
@@ -171,12 +202,20 @@ mod sys {
         times,
         height,
       } => {
-        let Ok(facts) = reader::facts(&path) else {
+        let Ok(facts) = holds(&path) else {
           return;
         };
         let Some((w, h, _)) = facts.video else { return };
         let size = plan::fit((w, h), (height * 4, height));
-        let Ok(mut p) = Pictures::open(&path, size, Pixels::Nv12) else {
+        if facts.is_photo() {
+          let small = Reader::new().and_then(|r| layers::photo(&r, &path, size));
+          if let (Ok(s), Some(at)) = (small, times.first().copied()) {
+            let (size, nv12) = (s.size, s.nv12);
+            let _ = say.send(Said::Thumb { n, at, size, nv12 });
+          }
+          return;
+        }
+        let Ok(mut p) = Pictures::open(&path, size) else {
           return;
         };
         for at in times {
@@ -234,7 +273,7 @@ mod sys {
 
   /// Pictures for the window: where it asks, or where playing is.
   fn show(told: &Receiver<Tell>, project: &Shared, say: &Sender<Said>) {
-    let mut pictures: HashMap<u32, Pictures> = HashMap::new();
+    let mut layers = Layers::new(Care::Quick);
     let mut room = (640, 360);
     let mut playing: Option<Playing> = None;
     let mut last: Option<Us> = None;
@@ -258,10 +297,7 @@ mod sys {
             wanted = wanted.or(last);
           }
           Tell::Show { at, room: r } => {
-            if r != room {
-              pictures.clear();
-              room = r;
-            }
+            room = r;
             wanted = Some(at);
           }
           Tell::Play(Some(from)) => {
@@ -288,7 +324,7 @@ mod sys {
       }
       if let Some(at) = wanted {
         last = Some(at);
-        let frame = frame(&p, at, room, &mut pictures);
+        let frame = frame(&p, at, room, &mut layers);
         if say.send(frame).is_err() {
           return;
         }
@@ -296,69 +332,50 @@ mod sys {
     }
   }
 
-  /// The picture at a time, as large as fits the room.
-  fn frame(p: &Project, at: Us, room: (u32, u32), pictures: &mut HashMap<u32, Pictures>) -> Said {
-    let none = Said::Frame {
-      at,
-      size: (0, 0),
-      nv12: Vec::new(),
-    };
-    let Some(clip) = p.seen_at(at) else {
-      return none;
-    };
-    pictures.retain(|id, _| p.clip(*id).is_some());
-    if let Entry::Vacant(slot) = pictures.entry(clip.id) {
-      let Some(source) = p.source(clip.source) else {
-        return none;
+  /// The whole frame at a time, as large as fits the room.
+  fn frame(p: &Project, at: Us, room: (u32, u32), layers: &mut Layers) -> Said {
+    if !p.has_pictures() {
+      return Said::Frame {
+        at,
+        size: (0, 0),
+        nv12: Vec::new(),
+        titles: Vec::new(),
       };
-      let full = source.facts.video.map_or(room, |(w, h, _)| (w, h));
-      let size = plan::fit(full, room);
-      let Ok(pics) = Pictures::open(&source.path, size, Pixels::Nv12) else {
-        return none;
-      };
-      slot.insert(pics);
     }
-    let Some(pics) = pictures.get_mut(&clip.id) else {
-      return none;
-    };
-    match pics.at(clip.source_time(at)) {
-      Ok(Some(mut nv12)) => {
-        plan::dim(&mut nv12, pics.size, clip.level(at));
-        Said::Frame {
-          at,
-          size: pics.size,
-          nv12,
-        }
-      }
-      _ => none,
+    let size = plan::fit(plan::frame(p, 0).size, room);
+    // Even: color comes at half size.
+    let size = ((size.0 & !1).max(2), (size.1 & !1).max(2));
+    let nv12 = layers.frame(p, at, size, |_| {});
+    Said::Frame {
+      at,
+      size,
+      nv12,
+      titles: layers.titles(size),
     }
   }
 
-  fn exporting(told: &Receiver<Tell>, project: &Shared, say: &Sender<Said>, cancel: &AtomicBool) {
-    while let Ok(tell) = told.recv() {
-      let Tell::Export(e) = tell else { continue };
-      cancel.store(false, Ordering::Relaxed);
-      let p = project
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-      let mut last = 0.0;
-      let mut tell = |share: f32| {
-        // Often enough to move smoothly, seldom enough not to flood.
-        if share - last >= 0.002 || share >= 1.0 {
-          last = share;
-          let _ = say.send(Said::Progress(share));
-        }
-      };
-      let progress = write::Progress {
-        tell: &mut tell,
-        cancel,
-      };
-      let said = match write::export(&p, &e, progress) {
-        Ok(()) => Said::Exported(e.to.clone()),
-        Err(why) => Said::NotExported(why),
-      };
-      let _ = say.send(said);
+  /// Writes a file, telling how far it is.
+  fn exporting(e: &Export, project: &Shared, say: &Sender<Said>, cancel: &AtomicBool) -> Said {
+    let p = project
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .clone();
+    let mut last = 0.0;
+    let mut tell = |share: f32| {
+      // Often enough to move smoothly, seldom enough not to flood. It may
+      // start over, to get smaller.
+      if share - last >= 0.002 || share >= 1.0 || share < last {
+        last = share;
+        let _ = say.send(Said::Progress(share));
+      }
+    };
+    let progress = write::Progress {
+      tell: &mut tell,
+      cancel,
+    };
+    match write::export(&p, e, progress) {
+      Ok((to, missed)) => Said::Exported(to, missed),
+      Err(why) => Said::NotExported(why),
     }
   }
 }
@@ -376,6 +393,9 @@ mod sys {
     pub fn start(say: Sender<Said>) -> Self {
       Self(say)
     }
+
+    #[expect(clippy::unused_self, reason = "the same as on Windows")]
+    pub fn end(&self) {}
 
     #[expect(
       clippy::needless_pass_by_value,

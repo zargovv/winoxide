@@ -6,12 +6,14 @@ mod win;
 
 #[cfg(target_os = "windows")]
 pub use win::{
-  Summon, carry_startup_over, claim_single_run, set_startup, start_ourselves, startup, wait_for,
+  Summon, carry_startup_over, claim_single_run, ending, now, set_startup, start_ourselves, startup,
+  wait_for,
 };
 
 #[cfg(not(target_os = "windows"))]
 pub use other::{
-  Summon, carry_startup_over, claim_single_run, set_startup, start_ourselves, startup, wait_for,
+  Summon, carry_startup_over, claim_single_run, ending, now, set_startup, start_ourselves, startup,
+  wait_for,
 };
 
 /// Whether a command in the registry's `Run` key starts this program.
@@ -49,6 +51,14 @@ mod other {
 
   use lithe::Shortcut;
   use plugin::Home;
+
+  /// No clock is asked.
+  pub fn now() -> String {
+    "some time".into()
+  }
+
+  /// Nobody could ask this run for anything.
+  pub fn ending() {}
 
   /// Nobody is heard.
   pub struct Summon;

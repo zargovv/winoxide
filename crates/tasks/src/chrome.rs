@@ -76,6 +76,9 @@ impl Tasks {
       .on_click(cx.listener(|this, _, _, cx| this.clear_search(cx)))
       .child(icon("close", 14.0, t.dim))
     });
+    // A file held over the window can be dropped anywhere in it.
+    let offered = f32::from(u8::from(cx.has_active_drag()));
+    let offered = self.m.spring("offered", offered, SpringCfg::SNAPPY);
     div()
       .relative()
       .flex_none()
@@ -118,7 +121,7 @@ impl Tasks {
               .items_center()
               .gap(px(8.))
               .rounded(px(8.))
-              .bg(t.field)
+              .bg(mix(t.field, t.accent.opacity(0.22), offered))
               .occlude()
               .child(icon("search", 15.0, t.dim))
               .child(div().flex_1().min_w_0().child(self.search.clone()))

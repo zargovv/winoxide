@@ -26,6 +26,8 @@ const ASKS: Duration = Duration::from_millis(40);
 const SETTLES: Duration = Duration::from_millis(120);
 
 pub struct Switching {
+  /// Which it is, of all there were.
+  number: u32,
   /// The last used first.
   pub windows: Vec<isize>,
   pub at: usize,
@@ -47,8 +49,9 @@ pub struct AltTab {
   pub(crate) time: u32,
   key: Option<TabKey>,
   recent: Recent,
-  /// The choice under way.
+  /// The choice under way, and how many there were.
   now: Option<Switching>,
+  count: u32,
 }
 
 impl AltTab {
@@ -60,6 +63,7 @@ impl AltTab {
       key: None,
       recent: Recent::default(),
       now: None,
+      count: 0,
     }
   }
 }
@@ -89,7 +93,7 @@ impl State {
   }
 
   pub(crate) fn ask_tab(&self) {
-    TabKey::ask(self.tabs.key.is_some(), self.seen.filled.is_some());
+    TabKey::ask(self.tabs.key.is_some(), self.seen.filled.front.is_some());
   }
 
   #[must_use]
@@ -149,7 +153,7 @@ impl State {
     let next = usize::from(self.seen.front == windows.first().copied());
     let last = windows.len() - 1;
     let at = if back { last } else { next.min(last) };
-    let game = self.seen.front.filter(|_| self.seen.filled.is_some());
+    let game = self.seen.front.filter(|_| self.seen.filled.front.is_some());
     let watching = cx.spawn(async move |this, cx| {
       let mut up = 0;
       while up < 2 {
@@ -158,13 +162,16 @@ impl State {
       }
       this.update(cx, Self::end_switch).ok();
     });
+    self.tabs.count = self.tabs.count.wrapping_add(1);
+    let number = self.tabs.count;
     self.tabs.now = Some(Switching {
+      number,
       windows,
       at,
       places: Vec::new(),
       shown: None,
       game,
-      _opening: Self::show_switch(game.is_some(), cx),
+      _opening: Self::show_switch(number, game.is_some(), cx),
       _watching: watching,
     });
     cx.notify();
@@ -172,7 +179,7 @@ impl State {
 
   /// Opens its window on the screen with the pointer. Over what may be a `game`
   /// and has the screen to itself it takes the keyboard, which makes the game let go.
-  fn show_switch(game: bool, cx: &Context<Self>) -> Task<()> {
+  fn show_switch(number: u32, game: bool, cx: &Context<Self>) -> Task<()> {
     let asked = Instant::now();
     cx.spawn(async move |this, cx| {
       cx.background_executor().timer(SOON).await;
@@ -188,9 +195,8 @@ impl State {
       }
       loop {
         let Some(monitor) = pointed() else { return };
-        let Some((window, id)) = Self::open_switch(&this, monitor.clone(), cx).await else {
-          return;
-        };
+        let opened = Self::open_switch(&this, number, monitor.clone(), cx).await;
+        let Some((window, id)) = opened else { return };
         if lithe::platform::env_flag("TASKBAR_TRACE") {
           eprintln!("switcher after {} ms", asked.elapsed().as_millis());
         }
@@ -223,6 +229,7 @@ impl State {
   /// Its window on a screen, or nothing where the choice is over by now.
   async fn open_switch(
     this: &WeakEntity<Self>,
+    number: u32,
     monitor: Monitor,
     cx: &mut AsyncApp,
   ) -> Option<(WindowHandle<Switcher>, isize)> {
@@ -232,25 +239,23 @@ impl State {
       let origin = monitor.logical().origin + inside.origin.map(gpui::px);
       let place = Bounds::new(origin, inside.size.map(gpui::px));
       let options = options(&monitor, place, cx);
-      cx.open_window(options, move |_, cx| {
+      cx.open_window(options, move |window, cx| {
+        // Told right here: this may be given up while it waits, and nobody
+        // would know of the window.
+        let shown = window.window_handle().downcast::<Switcher>();
+        let kept = state.update(cx, |s, _| {
+          let now = s.tabs.now.as_mut().filter(|now| now.number == number);
+          now.map(|now| now.shown = shown).is_some()
+        });
+        if !kept {
+          // It is over by now: nothing is to be seen of it.
+          window.defer(cx, |window, _| window.remove_window());
+        }
         cx.new(|cx| Switcher::new(state, monitor, inside.origin, cx))
       })
     });
     let window = made.ok()?.await.ok()?;
-    let id = window.update(cx, |_, w, _| desktop::window_id(w));
-    // It may be over by now: then nothing is to be seen of it.
-    let kept = this.update(cx, |s, _| {
-      s.tabs
-        .now
-        .as_mut()
-        .map(|s| s.shown = Some(window))
-        .is_some()
-    });
-    if !kept.unwrap_or_default() {
-      window.update(cx, |_, w, _| w.remove_window()).ok();
-      return None;
-    }
-    let id = id.ok()??;
+    let id = window.update(cx, |_, w, _| desktop::window_id(w)).ok()??;
     sys::keep_out_of_focus(id);
     // Placed outside any update (`desktop::place_popup`).
     desktop::place_popup(id, rect);

@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Services::{
   CloseServiceHandle, ControlService, ENUM_SERVICE_STATUS_PROCESSW, EnumServicesStatusExW,
   OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, SC_ENUM_PROCESS_INFO, SC_HANDLE,
-  SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_CONTROL_STOP,
+  SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SC_STATUS_PROCESS_INFO,
+  SERVICE_CONTROL_CONTINUE, SERVICE_CONTROL_STOP, SERVICE_PAUSE_CONTINUE, SERVICE_PAUSED,
   SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START, SERVICE_STATE_ALL, SERVICE_STATUS,
   SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOPPED,
   SERVICE_WIN32, StartServiceW,
@@ -13,7 +14,7 @@ use windows::Win32::System::Services::{
 use windows::core::{HSTRING, PCWSTR, Result};
 
 use super::text_at;
-use crate::action::Verb;
+use crate::action::{Failure, Reason, Verb};
 use crate::{Service, ServiceState};
 
 /// A service handle that closes itself.
@@ -73,6 +74,7 @@ fn try_list() -> Result<Vec<Service>> {
         state: match r.ServiceStatusProcess.dwCurrentState {
           SERVICE_RUNNING => ServiceState::Running,
           SERVICE_STOPPED => ServiceState::Stopped,
+          SERVICE_PAUSED => ServiceState::Paused,
           _ => ServiceState::Between,
         },
         pid: r.ServiceStatusProcess.dwProcessId,
@@ -89,7 +91,7 @@ fn try_list() -> Result<Vec<Service>> {
   }
 }
 
-pub fn control(name: &str, verb: Verb) -> std::result::Result<(), String> {
+pub fn control(name: &str, verb: Verb) -> std::result::Result<(), Failure> {
   let run = || -> Result<bool> {
     // SAFETY: handles live as long as they are used.
     unsafe {
@@ -98,6 +100,13 @@ pub fn control(name: &str, verb: Verb) -> std::result::Result<(), String> {
         | if verb == Verb::Stop { 0 } else { SERVICE_START }
         | if verb == Verb::Start { 0 } else { SERVICE_STOP };
       let service = Handle(OpenServiceW(manager.0, &HSTRING::from(name), access)?);
+      if verb == Verb::Start && state(&service)? == SERVICE_PAUSED {
+        let access = SERVICE_QUERY_STATUS | SERVICE_PAUSE_CONTINUE;
+        let service = Handle(OpenServiceW(manager.0, &HSTRING::from(name), access)?);
+        let mut status = SERVICE_STATUS::default();
+        ControlService(service.0, SERVICE_CONTROL_CONTINUE, &raw mut status)?;
+        return wait(&service, SERVICE_RUNNING);
+      }
       if verb != Verb::Start && state(&service)? != SERVICE_STOPPED {
         let mut status = SERVICE_STATUS::default();
         ControlService(service.0, SERVICE_CONTROL_STOP, &raw mut status)?;
@@ -114,8 +123,8 @@ pub fn control(name: &str, verb: Verb) -> std::result::Result<(), String> {
   };
   match run() {
     Ok(true) => Ok(()),
-    Ok(false) => Err("The service didn't answer in time".into()),
-    Err(e) => Err(super::act::explain(&e)),
+    Ok(false) => Err(Reason::NoAnswer.into()),
+    Err(e) => Err(e.into()),
   }
 }
 

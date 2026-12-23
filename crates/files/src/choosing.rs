@@ -5,9 +5,11 @@
 
 use std::path::{Path, PathBuf};
 
+use files_core::Entry;
+use files_core::path::{bad_name, same};
 use gpui::{
   AnyElement, AnyWindowHandle, AppContext as _, Context, Entity, IntoElement as _,
-  ParentElement as _, Styled as _, Subscription, Window, div, px,
+  ParentElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use lithe::text_field::{TextField, TextFieldEvent};
 use look::{Face, Tone};
@@ -21,8 +23,11 @@ pub struct Chooser {
   /// The name to save under.
   pub name: Option<Entity<TextField>>,
   window: AnyWindowHandle,
-  /// Enter was pressed once on a name that is there: the next one replaces.
-  armed: bool,
+  /// The file that was found there when it was to be saved: it is replaced
+  /// if that is asked for again.
+  armed: Option<PathBuf>,
+  /// Looks whether there is one.
+  looking: Option<Task<()>>,
   _sub: Option<Subscription>,
 }
 
@@ -42,7 +47,7 @@ impl Chooser {
             // Another name is to be asked about again.
             TextFieldEvent::Changed => {
               if let Some(c) = this.chooser.as_mut() {
-                c.armed = false;
+                c.armed = None;
               }
               cx.notify();
             }
@@ -56,7 +61,8 @@ impl Chooser {
       picking,
       name,
       window: window.window_handle(),
-      armed: false,
+      armed: None,
+      looking: None,
       _sub: sub,
     }
   }
@@ -169,17 +175,22 @@ impl Explorer {
     Some(typed)
   }
 
-  /// Whether saving would replace a file that is here.
+  /// The file saving makes, as it stands.
+  fn target(&self, cx: &gpui::App) -> Option<PathBuf> {
+    let wanted = &self.chooser.as_ref()?.picking.wanted;
+    let name = self.save_name(cx).filter(|n| !n.is_empty())?;
+    Some(self.path.join(saved_as(wanted, Path::new(&name))))
+  }
+
+  /// Whether saving would replace a file that is listed here, or that was
+  /// found when it was asked for.
   fn replaces(&self, cx: &gpui::App) -> bool {
-    let wanted = self.chooser.as_ref().map(|c| &c.picking.wanted);
-    let name = self.save_name(cx).filter(|n| !n.is_empty());
-    let name = name.zip(wanted).map(|(n, w)| saved_as(w, Path::new(&n)));
-    name.is_some_and(|name| {
-      self
-        .entries
-        .iter()
-        .any(|e| !e.folder && e.name.to_string_lossy().eq_ignore_ascii_case(&name))
-    })
+    let Some(to) = self.target(cx) else {
+      return false;
+    };
+    let listed = |e: &Entry| !e.folder && same(&self.path.join(&e.name), &to);
+    let armed = self.chooser.as_ref().and_then(|c| c.armed.as_ref());
+    armed == Some(&to) || self.entries.iter().any(listed)
   }
 
   /// Answers with what is chosen, if it is enough. Enter on a name that is
@@ -188,19 +199,47 @@ impl Explorer {
     self.decide(false, cx);
   }
 
-  fn decide(&mut self, sure: bool, cx: &mut Context<Self>) {
-    if !sure && self.replaces(cx) {
-      let typed = self.save_name(cx).unwrap_or_default();
-      if let Some(c) = self.chooser.as_mut()
-        && !std::mem::replace(&mut c.armed, true)
-      {
-        self.tell(
-          format!("{typed} is here already: Enter again replaces it"),
-          cx,
-        );
-        return;
-      }
+  /// Saves as `to`, or says that there is a file already. The disk is asked:
+  /// the list may not be there yet, or be older than the file.
+  fn save_to(&mut self, to: PathBuf, sure: bool, cx: &mut Context<Self>) {
+    let Some(c) = self.chooser.as_mut() else {
+      return;
+    };
+    if sure || c.armed.as_ref() == Some(&to) {
+      return self.answer(vec![to], cx);
     }
+    let path = to.clone();
+    let there = cx.background_spawn(async move {
+      let found = std::fs::symlink_metadata(&path);
+      found.ok().map(|m| m.is_dir())
+    });
+    c.looking = Some(cx.spawn(async move |this, cx| {
+      let there = there.await;
+      let _ = this.update(cx, |this, cx| {
+        // Something else was typed or opened meanwhile.
+        if this.target(cx).as_ref() != Some(&to) {
+          return;
+        }
+        let name = to.file_name().unwrap_or_default().to_string_lossy();
+        match there {
+          None => this.answer(vec![to], cx),
+          Some(true) => this.tell(
+            format!("A folder is called {name}: choose another name"),
+            cx,
+          ),
+          Some(false) => {
+            let text = format!("{name} is here already: Enter again replaces it");
+            if let Some(c) = this.chooser.as_mut() {
+              c.armed = Some(to);
+            }
+            this.tell(text, cx);
+          }
+        }
+      });
+    }));
+  }
+
+  fn decide(&mut self, sure: bool, cx: &mut Context<Self>) {
     let Some(c) = &self.chooser else { return };
     let files = match &c.picking.wanted {
       Wanted::Save { .. } => {
@@ -208,15 +247,14 @@ impl Explorer {
           self.tell("Type a name to save it under", cx);
           return;
         };
-        if typed.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-          self.tell("A name can't hold \\ / : * ? \" < > |", cx);
+        if let Some(why) = bad_name(&typed) {
+          self.tell(why, cx);
           return;
         }
-        vec![
-          self
-            .path
-            .join(saved_as(&c.picking.wanted, Path::new(&typed))),
-        ]
+        if let Some(to) = self.target(cx) {
+          self.save_to(to, sure, cx);
+        }
+        return;
       }
       Wanted::Open { many, .. } => {
         let mut files = self.chosen();
@@ -284,8 +322,9 @@ impl Explorer {
       },
       enabled: ready,
     };
-    let go = look::button(self, &t, "choose-go", go, cx, |this, cx| {
-      this.decide(true, cx);
+    let sure = label == "Replace";
+    let go = look::button(self, &t, "choose-go", go, cx, move |this, cx| {
+      this.decide(sure, cx);
     });
     let name = field.map(|f| {
       div()

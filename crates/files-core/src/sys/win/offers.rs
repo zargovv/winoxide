@@ -596,10 +596,14 @@ mod tests {
 
   #[test]
   fn pictures_get_their_colors_back() {
-    let (side, out) = square(1, 2, &[64, 0, 0, 128, 0, 0, 255, 255]);
+    let mut picture = [64, 0, 0, 128, 0, 0, 255, 255];
+    unmixed(&mut picture);
+    assert_eq!(picture[0..4], [127, 0, 0, 128], "beside its opacity");
+    let (side, out) = square(1, 2, &picture);
     assert_eq!((side, out.len()), (2, 16));
-    assert_eq!(out[0..4], [127, 0, 0, 128]);
-    let (_, old) = square(1, 1, &[9, 9, 9, 0]);
-    assert_eq!(old, [9, 9, 9, 255]);
+    assert_eq!(out[0..4], picture[0..4]);
+    let mut old = [9, 9, 9, 0];
+    unmixed(&mut old);
+    assert_eq!(old, [9, 9, 9, 255], "from before opacity");
   }
 }

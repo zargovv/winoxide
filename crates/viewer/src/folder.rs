@@ -36,7 +36,8 @@ impl Folder {
     );
     let ours = all.into_iter().filter(|e| {
       let shown = Some(e.name.as_os_str()) == name;
-      !e.folder && (shown || !e.hidden && is_ours(Path::new(&e.name)))
+      let seen = !e.hidden && is_ours(Path::new(&e.name)) && !e.is_typescript();
+      !e.folder && (shown || seen)
     });
     let files: Vec<PathBuf> = ours.map(|e| self.path.join(e.name)).collect();
     if files.iter().any(|f| f == shown) {
@@ -95,6 +96,7 @@ mod tests {
     let names = [
       "b10.jpg",
       "a.txt",
+      "a program.ts",
       "folder.png",
       ".c.jpg",
       "b2.jpg",

@@ -19,20 +19,20 @@ use gpui::{Bounds, Point};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
   AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
   DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW, GetWindowRect, HMENU, HWND_BROADCAST,
-  HWND_TOPMOST, IsWindow, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW,
+  HWND_TOPMOST, IsWindow, MSG, MSGFLT_ALLOW, PostMessageW, PostThreadMessageW, RegisterClassW,
   RegisterWindowMessageW, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
   SendMessageTimeoutW, SendNotifyMessageW, SetWindowPos, WM_APP, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
-  WM_USER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+  WM_QUIT, WM_USER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use super::aside;
 use super::band::Band;
-use crate::buttons::Buttons;
-use crate::notice::{Lost, Press, Table, Verb, Wire};
+use crate::notice::{Answer, Lost, Press, Table, Wire};
 use crate::sys::Event;
 
 /// Look whether we are still first, and which programs are gone.
@@ -63,10 +63,10 @@ fn shared() -> Option<Arc<Shared>> {
     .clone()
 }
 
-/// The apps' own buttons have changed.
-pub(super) fn say_buttons(all: Buttons) {
+/// What apps have told a taskbar has changed.
+pub(super) fn say(what: Event) {
   if let Some(shared) = shared() {
-    let _ = shared.events.try_send(Event::Buttons(all));
+    let _ = shared.events.try_send(what);
   }
 }
 
@@ -75,6 +75,8 @@ pub struct Tray {
   shared: Arc<Shared>,
   window: isize,
   thread: Option<JoinHandle<()>>,
+  /// That thread's id.
+  id: u32,
 }
 
 /// Asks it to look after itself.
@@ -112,10 +114,12 @@ impl Tray {
         .name("taskbar-lost".into())
         .spawn(move || look_for_lost(&looked))?;
     }
+    let (window, id) = window.ok_or(std::io::ErrorKind::Other)?;
     Ok(Self {
       shared,
-      window: window.ok_or(std::io::ErrorKind::Other)?,
+      window,
       thread: Some(thread),
+      id,
     })
   }
 
@@ -173,14 +177,9 @@ impl Tray {
 
 impl Drop for Tray {
   fn drop(&mut self) {
-    // SAFETY: only leaves a message for our own window.
+    // SAFETY: asks our own thread to end. It has a window, and so a queue.
     unsafe {
-      let _ = PostMessageW(
-        Some(super::hwnd(self.window)),
-        WM_CLOSE,
-        WPARAM(0),
-        LPARAM(0),
-      );
+      let _ = PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0));
     }
     if let Some(thread) = self.thread.take() {
       // It may wait for Explorer, but not for long.
@@ -245,11 +244,11 @@ fn look_for_lost(tray: &Arc<Shared>) {
   }
 }
 
-fn serve(ready: &std::sync::mpsc::Sender<Option<isize>>) {
+fn serve(ready: &std::sync::mpsc::Sender<Option<(isize, u32)>>) {
   // SAFETY: a window of this thread, gone when it ends.
   unsafe {
     let window = window();
-    let _ = ready.send(window.map(|w| w.0 as isize));
+    let _ = ready.send(window.map(|w| (w.0 as isize, GetCurrentThreadId())));
     let Some(window) = window else { return };
     if let Some(shared) = shared() {
       shared.window.store(window.0 as isize, Ordering::Release);
@@ -367,11 +366,15 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
       Band::prune();
       return LRESULT(0);
     }
-    // SAFETY: ends this thread's loop.
-    WM_CLOSE => unsafe {
-      PostQuitMessage(0);
+    // Meant for Explorer, from whoever sends it: that asks whether to shut
+    // down. Ours ends in another way.
+    WM_CLOSE => {
+      if let Some(real) = aside::main_bar() {
+        // SAFETY: only leaves a message.
+        let _ = unsafe { PostMessageW(Some(real), WM_CLOSE, wp, lp) };
+      }
       return LRESULT(0);
-    },
+    }
     WM_DESTROY => return LRESULT(0),
     // What else programs say to the taskbar is Explorer's.
     // Numbers above these are broadcast, and it hears those itself.
@@ -427,16 +430,22 @@ unsafe fn sent(wp: WPARAM, lp: LPARAM) -> LRESULT {
       };
       // Its own list stays complete, and it shows the notifications.
       let theirs = pass_on(WM_COPYDATA, wp, lp);
-      if !taken && theirs.0 == 1 {
+      if taken == Answer::No && theirs.0 == 1 {
         // It was there before us. Told that it isn't, most programs add it
         // anew; for the others, this is what we know.
         let mut table = shared.table.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = table.shown();
         table.adopt(&wire, picture, program);
-        if wire.verb == Verb::Modify {
-          let _ = shared.events.try_send(Event::Tray(table.shown()));
+        let now = table.shown();
+        if now != before {
+          let _ = shared.events.try_send(Event::Tray(now));
         }
       }
-      LRESULT(isize::from(taken))
+      match taken {
+        Answer::Yes => LRESULT(1),
+        Answer::No => LRESULT(0),
+        Answer::Explorers => theirs,
+      }
     }
     // Where an icon is: its corners, in two questions.
     3 => {
@@ -485,10 +494,20 @@ fn prune() {
   let Some(shared) = shared() else { return };
   let mut table = shared.table.lock().unwrap_or_else(PoisonError::into_inner);
   let before = table.all.len();
-  table.all.retain(|e| {
+  table.all.retain_mut(|e| {
     let window = HWND(e.window as usize as *mut core::ffi::c_void);
     // SAFETY: a plain query.
-    unsafe { IsWindow(Some(window)) }.as_bool()
+    if unsafe { IsWindow(Some(window)) }.as_bool() {
+      return true;
+    }
+    // Which window it has was a guess: the icon is there while its program is.
+    let other = (e.early && e.guid.is_some())
+      .then(|| super::found::window_of(e.process))
+      .flatten();
+    if let Some(other) = other {
+      e.window = other.0 as usize as u32;
+    }
+    other.is_some()
   });
   if table.all.len() != before {
     let _ = shared.events.try_send(Event::Tray(table.shown()));

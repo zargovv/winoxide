@@ -3,9 +3,9 @@
 use std::time::Instant;
 
 use gpui::{
-  AppContext as _, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement,
-  KeyDownEvent, ParentElement as _, Pixels, Point, Render, Styled as _, Subscription, WeakEntity,
-  Window, div, px,
+  AppContext as _, Bounds, ClipboardItem, Context, FocusHandle, InteractiveElement as _,
+  IntoElement, KeyDownEvent, ParentElement as _, Pixels, Point, Render, Styled as _, Subscription,
+  WeakEntity, Window, div, px,
 };
 use lithe::platform::{InputRegion, desktop};
 use lithe::{Host, Line, Motion, Pointer};
@@ -15,7 +15,7 @@ use plugin::{Control, Kind, PartOfScreen, Value, What};
 
 use crate::apps::{App, Change, Found};
 use crate::shell::Shell;
-use crate::sys;
+use crate::{crash, sys};
 
 /// Room for the shadow: the window is cut to what is drawn.
 pub const SHADOW: f32 = 40.0;
@@ -29,6 +29,10 @@ pub enum Do {
   Use(App, &'static str, Value),
   Shortcuts,
   Startup(bool),
+  CopyVersion,
+  /// Shows where the settings are, with the notes about crashes if there are
+  /// any.
+  Kept,
   Restart,
   Quit,
 }
@@ -75,8 +79,8 @@ impl MenuHost for Popup {
     match act {
       Do::Open(app) => self.tell(cx, move |s, cx| s.launch(app, None, false, cx)),
       Do::Another(app) => self.tell(cx, move |s, cx| s.launch(app, None, true, cx)),
-      Do::Restart => self.tell(cx, Shell::restart),
-      Do::Quit => self.tell(cx, Shell::quit),
+      Do::Restart => self.tell(cx, |_, cx| Shell::restart(cx)),
+      Do::Quit => self.tell(cx, |_, cx| Shell::quit(cx)),
       Do::Change(change) => {
         self.tell(cx, move |s, _| s.change(change));
         return self.mark(change);
@@ -87,6 +91,11 @@ impl MenuHost for Popup {
         return self.mark(change);
       }
       Do::Shortcuts => self.tell(cx, Shell::show_shortcuts),
+      Do::CopyVersion => {
+        let version = format!("Winoxide {}", crash::VERSION);
+        cx.write_to_clipboard(ClipboardItem::new_string(version));
+      }
+      Do::Kept => self.tell(cx, |_, cx| Shell::show_kept(cx)),
       Do::Startup(on) => {
         self.switch_startup(on, cx);
         return true;
@@ -277,6 +286,19 @@ fn startup_row(on: bool) -> MenuItem<Do> {
   }
 }
 
+fn about_row() -> MenuItem<Do> {
+  let version = MenuItem::new(
+    "copy",
+    format!("Version {}", crash::VERSION),
+    Do::CopyVersion,
+  );
+  let kept = MenuItem::new("folder", "Settings and crash notes", Do::Kept);
+  MenuItem {
+    mark: Mark::Glyph("info"),
+    ..MenuItem::leading("About", vec![version.hint("Copy"), kept])
+  }
+}
+
 fn restart_row() -> MenuItem<Do> {
   MenuItem::new("restart", "Restart Winoxide", Do::Restart)
 }
@@ -372,6 +394,7 @@ fn contents(found: &[Found], startup: bool) -> Contents<Do> {
   // What is about all of them.
   rows.push(MenuItem::new("keys", "Shortcuts\u{2026}", Do::Shortcuts).apart());
   rows.push(startup_row(startup));
+  rows.push(about_row());
   let quit = MenuItem::new("close", "Quit", Do::Quit).apart();
   rows.push(quit.hint(if closes { "Closes the apps" } else { "" }));
   Contents {
@@ -535,6 +558,14 @@ mod tests {
     // It stopped by itself: its button starts it again.
     let gone = contents(&[cursor(false, false)], false);
     assert_eq!(acts(&gone.strip), [keep(true)]);
+  }
+
+  #[test]
+  fn the_version_can_be_copied() {
+    let about = about_row();
+    assert_eq!(about.act, None);
+    assert!(about.more[0].label.contains(crash::VERSION));
+    assert_eq!(acts(&about.more), [Do::CopyVersion, Do::Kept]);
   }
 
   #[test]

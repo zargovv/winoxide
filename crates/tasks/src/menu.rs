@@ -13,7 +13,7 @@ use tasks_core::sys::{self, Place};
 use tasks_core::tree::{Column, Row};
 use tasks_core::{Service, ServiceState};
 
-use crate::app::{Chosen, Fold, Page, Resource, Tasks};
+use crate::app::{Chosen, Ending, Fold, Page, Resource, Tasks};
 use crate::processes::ROW;
 
 #[derive(Clone, Debug)]
@@ -91,6 +91,10 @@ impl Tasks {
     let Some((name, _)) = self.describe(c) else {
       return;
     };
+    let (glyph, label) = match self.ending(c) {
+      Ending::Shell(_) => ("restart", "Restart"),
+      _ => ("end", "End task"),
+    };
     let path = self.path_of(c);
     let file = path
       .as_deref()
@@ -101,7 +105,7 @@ impl Tasks {
       all = format!("{all}\n{path}");
     }
     let strip = strip(
-      vec![MenuItem::new("end", "End task", Do::End(c)).hint("Del")],
+      vec![MenuItem::new(glyph, label, Do::End(c)).hint("Del")],
       Some(path.clone().unwrap_or_default()),
       Do::Copy(all, "Name, PID and path copied"),
       file,
@@ -363,8 +367,10 @@ impl Tasks {
   /// Asked to confirm: the menu stays for the answer.
   fn confirm(&mut self, c: Chosen) -> bool {
     let armed = self.is_armed(c);
+    let us = self.ending(c) == Ending::Us;
     if armed && let Some(end) = self.menus.contents().and_then(|m| m.strip.first_mut()) {
-      end.label = "Really end?".into();
+      let label = if us { "Quit Winoxide?" } else { "Really end?" };
+      end.label = label.into();
       end.danger = true;
     }
     armed

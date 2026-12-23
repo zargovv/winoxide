@@ -21,6 +21,7 @@ use crate::media::Media;
 use crate::model::Seen;
 use crate::notice::Notice;
 use crate::switch::Turn;
+use crate::told::Tales;
 
 /// What the system has to say.
 #[derive(Debug)]
@@ -42,8 +43,12 @@ pub enum Event {
   Tray(Vec<Notice>),
   /// The buttons apps have for their windows.
   Buttons(Buttons),
+  /// What apps show on their icons.
+  Told(Tales),
   /// The Windows key was pressed by itself.
   Start,
+  /// It was pressed with a number, from 0 on, and whether with Shift.
+  Digit(usize, bool),
   /// The keys of Alt+Tab.
   Switch(Turn, u32),
   /// The wallpaper or the colors may have changed.

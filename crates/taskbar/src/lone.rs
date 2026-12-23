@@ -1,4 +1,5 @@
-//! The Windows key pressed by itself, as it opens Start.
+//! The Windows key pressed by itself, as it opens Start, and with a number, as
+//! it opens an app.
 
 /// Follows the keys for it.
 #[derive(Debug, Default)]
@@ -24,13 +25,22 @@ const KEYS: [u16; 2] = [0x5B, 0x5C];
 impl Lone {
   /// A key went down, or `up`. True for the Windows key that comes up with
   /// nothing pressed meanwhile. What was pressed before it went down doesn't
-  /// count, but `others` is asked then too: that forgets it.
-  pub fn key(&mut self, key: u16, up: bool, others: impl FnOnce() -> Others) -> bool {
+  /// count, but `others` is asked then too: that forgets it. `held` says
+  /// whether a key was down until now: nobody tells of one that came up while
+  /// the screen was locked.
+  pub fn key(
+    &mut self,
+    key: u16,
+    up: bool,
+    held: impl FnOnce(u16) -> bool,
+    others: impl FnOnce() -> Others,
+  ) -> bool {
     if !KEYS.contains(&key) {
       self.used = true;
       return false;
     }
     if !up {
+      self.down.take_if(|down| !held(*down));
       if self.down.is_none() {
         self.down = Some(key);
         self.used = others().down;
@@ -49,9 +59,86 @@ impl Lone {
   }
 }
 
+/// What a key is for the apps on the bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Digit {
+  /// Not for them.
+  No,
+  /// The app at this place, from 0 on, and whether with Shift.
+  Press(usize, bool),
+  /// It belongs to such a press: nobody else is to hear of it.
+  Ours,
+}
+
+/// The numbers pressed with the Windows key.
+#[derive(Debug, Default)]
+pub struct Digits {
+  /// The one that is down, and when it was last heard, in ms.
+  taken: Option<(u16, u32)>,
+}
+
+impl Digits {
+  /// One that is held comes again this soon. Later, it came up while nobody
+  /// could tell, such as with the screen locked.
+  const AGAIN: u32 = 1100;
+
+  /// A key went down, or `up`, at a `time`. `with` says whether the Windows
+  /// key is down, with nothing but Shift, and whether that is.
+  pub fn key(
+    &mut self,
+    key: u16,
+    up: bool,
+    time: u32,
+    with: impl FnOnce() -> Option<bool>,
+  ) -> Digit {
+    // From 1 to 9, and 0 for the tenth.
+    let (0x30..=0x39, at) = (key, (usize::from(key) + 9 - 0x30) % 10) else {
+      return Digit::No;
+    };
+    let known = self.taken.filter(|(k, _)| *k == key);
+    if up {
+      self.taken.take_if(|(k, _)| *k == key);
+      return known.map_or(Digit::No, |_| Digit::Ours);
+    }
+    if known.is_some_and(|(_, last)| time.wrapping_sub(last) < Self::AGAIN) {
+      self.taken = Some((key, time));
+      return Digit::Ours;
+    }
+    self.taken = None;
+    with().map_or(Digit::No, |shift| {
+      self.taken = Some((key, time));
+      Digit::Press(at, shift)
+    })
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_number_is_ours_from_its_press_until_it_comes_up() {
+    let mut all = Digits::default();
+    let (one, zero) = (0x31, 0x30);
+    assert_eq!(all.key(one, false, 0, || None), Digit::No, "typed");
+    assert_eq!(all.key(one, true, 50, || None), Digit::No);
+    assert_eq!(
+      all.key(one, false, 99, || Some(false)),
+      Digit::Press(0, false)
+    );
+    // Held, also longer than the Windows key.
+    assert_eq!(all.key(one, false, 600, || None), Digit::Ours);
+    assert_eq!(all.key(one, true, 700, || None), Digit::Ours);
+    assert_eq!(all.key(one, false, 750, || None), Digit::No, "typed again");
+    assert_eq!(
+      all.key(zero, false, 800, || Some(true)),
+      Digit::Press(9, true)
+    );
+    // It came up unheard: later it is typed.
+    assert_eq!(all.key(zero, false, 9000, || None), Digit::No);
+    assert_eq!(all.key(zero, true, 9050, || None), Digit::No);
+    assert_eq!(all.key(0x41, false, 9100, || Some(false)), Digit::No);
+  }
 
   const WIN: u16 = 0x5B;
   const RIGHT: u16 = 0x5C;
@@ -67,8 +154,18 @@ mod tests {
       pressed: down,
     };
     each
-      .map(|(k, up, held)| lone.key(*k, *up, || others(*held)))
+      .map(|(k, up, held)| lone.key(*k, *up, |_| true, || others(*held)))
       .collect()
+  }
+
+  #[test]
+  fn one_that_came_up_unheard_is_not_down_for_ever() {
+    let mut lone = Lone::default();
+    // With L, the screen is locked: the rest is heard by nobody.
+    assert!(!lone.key(WIN, false, |_| false, Others::default));
+    assert!(!lone.key(0x4C, false, |_| false, Others::default));
+    assert!(!lone.key(WIN, false, |_| false, Others::default));
+    assert!(lone.key(WIN, true, |_| true, Others::default));
   }
 
   #[test]
@@ -78,11 +175,11 @@ mod tests {
       pressed: true,
     };
     let mut lone = Lone::default();
-    assert!(!lone.key(WIN, false, || clicked));
-    assert!(lone.key(WIN, true, Others::default));
+    assert!(!lone.key(WIN, false, |_| false, || clicked));
+    assert!(lone.key(WIN, true, |_| true, Others::default));
     // While it is held, one counts.
-    assert!(!lone.key(WIN, false, Others::default));
-    assert!(!lone.key(WIN, true, || clicked));
+    assert!(!lone.key(WIN, false, |_| false, Others::default));
+    assert!(!lone.key(WIN, true, |_| true, || clicked));
   }
 
   #[test]

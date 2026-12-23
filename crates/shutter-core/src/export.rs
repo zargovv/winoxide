@@ -79,30 +79,7 @@ pub struct Art<'a> {
 #[must_use]
 pub fn render(src: &dyn Pixels, frame: Rect, doc: &Doc, art: &Art<'_>) -> RgbaImage {
   let frame = frame.round_out();
-  let mut base = crop(src, frame);
-  for item in &doc.items {
-    let (effect, r) = match &item.shape {
-      Shape::Blur(r) => (Some(Effect::Blur), r),
-      Shape::Pixelate(r) => (Some(Effect::Pixelate), r),
-      Shape::Erase(r) => (Some(Effect::Erase), r),
-      Shape::Cover(r) => (None, r),
-      _ => continue,
-    };
-    if r.round_out().intersect(&frame).is_none() {
-      continue;
-    }
-    let p = match effect {
-      Some(e) => patch(src, *r, e, item.style.amount, item.style.radius),
-      None => crate::effects::flat(*r, item.style.ink.0, item.style.radius),
-    };
-    let at = r.round_out();
-    over(
-      &mut base,
-      &p,
-      (at.x - frame.x) as i64,
-      (at.y - frame.y) as i64,
-    );
-  }
+  let base = crop(src, frame);
   let Some(mut pix) = to_pixmap(&base) else {
     return base;
   };
@@ -128,7 +105,28 @@ pub fn render(src: &dyn Pixels, frame: Rect, doc: &Doc, art: &Art<'_>) -> RgbaIm
   let origin = frame.origin();
   for item in &doc.items {
     match &item.shape {
-      Shape::Blur(_) | Shape::Pixelate(_) | Shape::Erase(_) | Shape::Cover(_) => {}
+      Shape::Blur(r) | Shape::Pixelate(r) | Shape::Erase(r) | Shape::Cover(r) => {
+        let at = r.round_out();
+        if at.intersect(&frame).is_none() {
+          continue;
+        }
+        // Over what was drawn before it, as on screen: it may be there to
+        // hide just that.
+        flush(&mut svg, &mut pix);
+        let (st, r) = (&item.style, *r);
+        let p = match &item.shape {
+          Shape::Blur(_) => patch(src, r, Effect::Blur, st.amount, st.radius),
+          Shape::Pixelate(_) => patch(src, r, Effect::Pixelate, st.amount, st.radius),
+          Shape::Erase(_) => patch(src, r, Effect::Erase, st.amount, st.radius),
+          _ => crate::effects::flat(r, st.ink.0, st.radius),
+        };
+        if let Some(p) = to_pixmap(&p) {
+          let (x, y) = ((at.x - frame.x) as i32, (at.y - frame.y) as i32);
+          let paint = tiny_skia::PixmapPaint::default();
+          let still = tiny_skia::Transform::identity();
+          pix.draw_pixmap(x, y, p.as_ref(), &paint, still, None);
+        }
+      }
       Shape::Cursor { at, scale } => {
         flush(&mut svg, &mut pix);
         if let Some((img, hot)) = (art.cursor)(item.style.look) {
@@ -145,26 +143,6 @@ pub fn render(src: &dyn Pixels, frame: Rect, doc: &Doc, art: &Art<'_>) -> RgbaIm
   }
   flush(&mut svg, &mut pix);
   from_pixmap(&pix)
-}
-
-/// Alpha-composite `top` over `base` at `(x, y)` (straight RGBA).
-fn over(base: &mut RgbaImage, top: &RgbaImage, x: i64, y: i64) {
-  let (bw, bh) = (i64::from(base.width()), i64::from(base.height()));
-  for (tx, ty, p) in top.enumerate_pixels() {
-    let (bx, by) = (x + i64::from(tx), y + i64::from(ty));
-    if bx < 0 || by < 0 || bx >= bw || by >= bh {
-      continue;
-    }
-    let a = f32::from(p.0[3]) / 255.0;
-    if a <= 0.0 {
-      continue;
-    }
-    let d = base.get_pixel_mut(bx as u32, by as u32);
-    for c in 0..3 {
-      d.0[c] = (f32::from(p.0[c]) * a + f32::from(d.0[c]) * (1.0 - a)).round() as u8;
-    }
-    d.0[3] = (f32::from(d.0[3]) + (255.0 - f32::from(d.0[3])) * a).round() as u8;
-  }
 }
 
 fn to_pixmap(img: &RgbaImage) -> Option<tiny_skia::Pixmap> {
@@ -204,7 +182,11 @@ fn alpha(c: Color) -> f32 {
   f32::from(c.0[3]) / 255.0
 }
 
+/// As text in XML. What XML can't hold at all, as an escape character pasted
+/// from a log, is left out: with it nothing would be drawn.
 fn esc(s: &str) -> String {
+  let fits = |c: char| c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}') || c == '\t';
+  let s: String = s.chars().filter(|c| fits(*c)).collect();
   s.replace('&', "&amp;")
     .replace('<', "&lt;")
     .replace('>', "&gt;")
@@ -508,6 +490,66 @@ mod tests {
     fn cursor(&self, _: CursorLook) -> ((f32, f32), Pt) {
       ((4.0, 4.0), Pt::new(0.0, 0.0))
     }
+  }
+
+  fn white(w: u32, h: u32) -> Vec<OwnedPlane> {
+    vec![OwnedPlane {
+      rect: Rect::new(0.0, 0.0, w as f32, h as f32),
+      width: w,
+      height: h,
+      bgra: vec![255; (w * h * 4) as usize],
+    }]
+  }
+
+  fn drawn(doc: &Doc) -> RgbaImage {
+    let mut fonts = usvg::fontdb::Database::new();
+    let inter = include_bytes!("../../../assets/shutter/fonts/Inter-SemiBold.ttf");
+    fonts.load_font_data(inter.to_vec());
+    let art = Art {
+      fonts: Arc::new(fonts),
+      measure: &Fixed,
+      cursor: &|_| None,
+    };
+    render(&white(100, 60), Rect::new(0.0, 0.0, 100.0, 60.0), doc, &art)
+  }
+
+  #[test]
+  fn a_cover_hides_what_was_drawn_before_it_and_not_after() {
+    let line = Shape::Line(Pt::new(10.0, 30.0), Pt::new(90.0, 30.0));
+    let cover = Style {
+      ink: Color([0, 0, 255, 255]),
+      radius: 0.0,
+      ..Style::default()
+    };
+    let mut doc = Doc::default();
+    doc.add(line.clone(), Style::default());
+    doc.add(Shape::Cover(Rect::new(30.0, 20.0, 40.0, 20.0)), cover);
+    let hidden = drawn(&doc);
+    assert_eq!(hidden.get_pixel(50, 30).0, [0, 0, 255, 255]);
+    assert_ne!(
+      hidden.get_pixel(20, 30).0,
+      [255; 4],
+      "beside it, it is seen"
+    );
+    doc.add(line, Style::default());
+    assert_ne!(drawn(&doc).get_pixel(50, 30).0, [0, 0, 255, 255]);
+  }
+
+  #[test]
+  fn an_odd_character_takes_nothing_away() {
+    let mut doc = Doc::default();
+    doc.add(
+      Shape::Rect(Rect::new(10.0, 10.0, 60.0, 30.0)),
+      Style::default(),
+    );
+    let text = |text: &str| Shape::Text {
+      at: Pt::new(12.0, 12.0),
+      text: text.into(),
+    };
+    let mut plain = doc.clone();
+    plain.add(text("log [31m"), Style::default());
+    doc.add(text("log \u{1b}[31m\u{b}"), Style::default());
+    assert!(drawn(&doc) == drawn(&plain));
   }
 
   #[test]

@@ -23,7 +23,9 @@ mod stub;
 pub use stub::*;
 
 pub use screen::Monitor;
-pub use screen::{cursor_pos, focus, hide, let_through, place_overlay, trace, window_id};
+pub use screen::{
+  cursor_pos, float, focus, hide, let_through, place_overlay, shift, trace, window_id,
+};
 
 /// The cursor as it was at the moment of the capture.
 #[derive(Clone, Debug)]
@@ -44,6 +46,8 @@ pub enum Hotkey {
   Screen,
   /// Take the last frame again at once (Shift + Print Screen).
   Again,
+  /// Record something, or stop (Ctrl + Shift + Print Screen).
+  Record,
 }
 
 /// Something the system tells the app (from its own threads).
@@ -90,10 +94,32 @@ fn home() -> Option<Arc<dyn Home>> {
   HOME.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
+/// Leaves a window of ours out of pictures and films of the screen, or not
+/// any more. A scripted run is looked at through them.
+pub fn keep_out(id: isize, out: bool) {
+  if !dev_run() {
+    screen::keep_out(id, out);
+  }
+}
+
 /// Shows a file where it is, in Winoxide's Explorer.
 pub fn reveal(path: &Path) {
   if let (Some(home), Some(at)) = (home(), At::file(path)) {
     home.show(at);
+  }
+}
+
+/// Plays a file in Winoxide's Viewer.
+pub fn view(path: &Path) {
+  if let Some(home) = home() {
+    home.view(path);
+  }
+}
+
+/// Puts a file on the timeline of Winoxide's Editor.
+pub fn edit(path: &Path) {
+  if let Some(home) = home() {
+    home.edit(&[path.into()]);
   }
 }
 

@@ -4,7 +4,8 @@
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-use crate::model::{Clip, Facts, Lane, Project, Source, Track, Us};
+use crate::model::{Clip, Facts, Lane, Project, Source, Style, Title, Track, Us};
+use crate::place::{Crop, Place};
 
 /// No message is longer: more is a mistake, and not read.
 const MOST: u32 = 1 << 28;
@@ -53,8 +54,6 @@ pub struct Export {
   pub format: Format,
   /// How high the picture is; 0 is as the project's.
   pub height: u32,
-  /// Bits a second of the picture; 0 lets the size decide.
-  pub bitrate: u32,
   /// So many bytes at most, if more than 0: the bitrate follows.
   pub most: u64,
   /// The whole sound brought to the usual loudness.
@@ -127,11 +126,14 @@ pub enum Said {
     size: (u32, u32),
     nv12: Vec<u8>,
   },
-  /// The picture at a time; none where there is nothing to see.
+  /// The whole frame at a time; none if the project has no pictures.
   Frame {
     at: Us,
     size: (u32, u32),
     nv12: Vec<u8>,
+    /// The titles in it, by their clips: how wide and high each is at a scale
+    /// of 1, as shares of the frame.
+    titles: Vec<(u32, f32, f32)>,
   },
   /// Where playing is.
   Clock(Us),
@@ -139,7 +141,8 @@ pub enum Said {
   Ended,
   /// How far writing is, from 0 to 1.
   Progress(f32),
-  Exported(PathBuf),
+  /// The file written, and the names of files parts of which couldn't be read.
+  Exported(PathBuf, Vec<String>),
   NotExported(String),
 }
 
@@ -199,7 +202,24 @@ impl Out {
       .i64(c.from)
       .i64(c.len);
     self.f32(c.gain).i64(c.fade_in).i64(c.fade_out);
-    self.u32(c.link.unwrap_or(0)).u8(c.stream)
+    self.u32(c.link.unwrap_or(0)).u8(c.stream);
+    let (p, crop) = (c.place, c.place.crop);
+    let numbers = [
+      crop.left,
+      crop.top,
+      crop.right,
+      crop.bottom,
+      p.x,
+      p.y,
+      p.scale,
+    ];
+    for n in numbers {
+      self.f32(n);
+    }
+    match &c.title {
+      Some(t) => self.u8(1).u8(t.style as u8).u32(t.color).text(&t.text),
+      None => self.u8(0),
+    }
   }
   fn project(&mut self, p: &Project) -> &mut Self {
     self.u32(p.sources.len() as u32);
@@ -217,7 +237,8 @@ impl Out {
         self.clip(c);
       }
     }
-    self.u32(p.next_id())
+    let (across, down) = p.shape.unwrap_or_default();
+    self.u32(across).u32(down).u32(p.next_id())
   }
 }
 
@@ -306,6 +327,28 @@ impl In<'_> {
       fade_out: self.i64()?,
       link: Some(self.u32()?).filter(|l| *l != 0),
       stream: self.u8()?,
+      place: Place {
+        crop: Crop {
+          left: self.f32()?,
+          top: self.f32()?,
+          right: self.f32()?,
+          bottom: self.f32()?,
+        },
+        x: self.f32()?,
+        y: self.f32()?,
+        scale: self.f32()?,
+      },
+      title: match self.u8()? {
+        0 => None,
+        _ => Some(std::sync::Arc::new(Title {
+          style: Style::ALL
+            .get(usize::from(self.u8()?))
+            .copied()
+            .unwrap_or_default(),
+          color: self.u32()?,
+          text: self.text()?,
+        })),
+      },
     })
   }
   fn project(&mut self) -> io::Result<Project> {
@@ -337,8 +380,11 @@ impl In<'_> {
         muted,
       });
     }
+    let shape = Some((self.u32()?, self.u32()?)).filter(|(a, d)| *a > 0 && *d > 0);
     let next = self.u32()?;
-    Ok(Project::from_parts(sources, tracks, next))
+    let mut p = Project::from_parts(sources, tracks, next);
+    p.shape = shape;
+    Ok(p)
   }
 }
 
@@ -388,10 +434,7 @@ impl Tell {
       Self::Play(from) => o.u8(5).u8(u8::from(from.is_some())).i64(from.unwrap_or(0)),
       Self::Export(e) => {
         let (o, e) = (o.u8(6), e);
-        o.path(&e.to)
-          .u8(e.format as u8)
-          .u32(e.height)
-          .u32(e.bitrate);
+        o.path(&e.to).u8(e.format as u8).u32(e.height);
         o.u64(e.most)
           .u8(u8::from(e.normalize))
           .u8(u8::from(e.apart))
@@ -443,7 +486,6 @@ impl Tell {
         to: i.path()?,
         format: Format::of(i.u8()?),
         height: i.u32()?,
-        bitrate: i.u32()?,
         most: i.u64()?,
         normalize: i.u8()? == 1,
         apart: i.u8()? == 1,
@@ -482,11 +524,26 @@ impl Said {
       Self::Thumb { n, at, size, nv12 } => {
         o.u8(3).u32(*n).i64(*at).u32(size.0).u32(size.1).bytes(nv12)
       }
-      Self::Frame { at, size, nv12 } => o.u8(4).i64(*at).u32(size.0).u32(size.1).bytes(nv12),
+      Self::Frame {
+        at,
+        size,
+        nv12,
+        titles,
+      } => {
+        o.u8(4).i64(*at).u32(size.0).u32(size.1).bytes(nv12);
+        o.u32(titles.len() as u32);
+        for (id, w, h) in titles {
+          o.u32(*id).f32(*w).f32(*h);
+        }
+        &mut o
+      }
       Self::Clock(at) => o.u8(5).i64(*at),
       Self::Ended => o.u8(6),
       Self::Progress(p) => o.u8(7).f32(*p),
-      Self::Exported(to) => o.u8(8).path(to),
+      Self::Exported(to, missed) => {
+        o.u8(8).path(to).u32(missed.len() as u32);
+        missed.iter().fold(&mut o, |o, name| o.text(name))
+      }
       Self::NotExported(why) => o.u8(9).text(why),
     };
     send(to, &o)
@@ -532,15 +589,24 @@ impl Said {
         size: (i.u32()?, i.u32()?),
         nv12: i.bytes()?,
       },
-      4 => Self::Frame {
-        at: i.i64()?,
-        size: (i.u32()?, i.u32()?),
-        nv12: i.bytes()?,
-      },
+      4 => {
+        let (at, size, nv12) = (i.i64()?, (i.u32()?, i.u32()?), i.bytes()?);
+        let titles = (0..i.count()?).map(|_| Ok((i.u32()?, i.f32()?, i.f32()?)));
+        Self::Frame {
+          at,
+          size,
+          nv12,
+          titles: titles.collect::<io::Result<_>>()?,
+        }
+      }
       5 => Self::Clock(i.i64()?),
       6 => Self::Ended,
       7 => Self::Progress(i.f32()?),
-      8 => Self::Exported(i.path()?),
+      8 => {
+        let to = i.path()?;
+        let missed = (0..i.count()?).map(|_| i.text());
+        Self::Exported(to, missed.collect::<io::Result<_>>()?)
+      }
       9 => Self::NotExported(i.text()?),
       _ => return Err(io::ErrorKind::InvalidData.into()),
     })
@@ -577,6 +643,19 @@ mod tests {
     p.place(s, SECOND, None);
     p.split(3 * SECOND, &[]);
     p.tracks[0].muted = true;
+    p.shape = Some((9, 16));
+    let title = p.place_title(
+      Title {
+        text: "Two\nlines".into(),
+        style: Style::Plate,
+        color: 0x00FF_D84D,
+      },
+      SECOND,
+    );
+    p.change_only(&[title], |c| {
+      c.place.crop.top = 0.25;
+      c.place.scale = 2.0;
+    });
     let back = round_tell(&Tell::Project(p.clone()));
     assert_eq!(back, Tell::Project(p));
   }
@@ -604,7 +683,6 @@ mod tests {
         to: "out.mp4".into(),
         format: Format::Hevc,
         height: 720,
-        bitrate: 0,
         most: 10 << 20,
         normalize: true,
         apart: true,
@@ -626,13 +704,14 @@ mod tests {
         at: 4,
         size: (2, 1),
         nv12: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        titles: vec![(7, 0.5, 0.25)],
       },
       Said::Failed {
         n: 1,
         why: "no codec".into(),
       },
       Said::Progress(0.5),
-      Said::Exported("o.mp4".into()),
+      Said::Exported("o.mp4".into(), vec!["a.mp4".into()]),
       Said::Ended,
     ];
     for s in saids {

@@ -2,12 +2,13 @@
 //! [`Explorer`]'s own fields; the others are parked here, with nothing
 //! running for them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use files_core::Entry;
 use files_core::order::Sort;
+use files_core::path::same;
 use files_core::selection::Selection;
 use files_core::session::{Page, Place, Session};
 use gpui::prelude::FluentBuilder as _;
@@ -274,6 +275,21 @@ impl Explorer {
     cx.notify();
   }
 
+  /// Has a tab that isn't shown go on to another folder, if it is still where
+  /// `from` says.
+  pub fn send_tab(&mut self, (id, was): &(u64, PathBuf), to: &Path) {
+    let shown = self.tabs.at;
+    let there = |(at, t): &(usize, &mut Tab)| *at != shown && t.id == *id && t.path == *was;
+    if let Some((_, tab)) = self.tabs.all.iter_mut().enumerate().find(there) {
+      let mut back = std::mem::take(&mut tab.back);
+      back.push(tab.path.clone());
+      *tab = Tab {
+        back,
+        ..Tab::at(*id, to.to_path_buf())
+      };
+    }
+  }
+
   /// What a new window shows: the tabs of the last one, and what was asked
   /// for, in a tab of its own unless it is there already.
   pub fn begin(
@@ -292,7 +308,7 @@ impl Explorer {
       let folder = start.as_ref().map_or(first, |s| s.folder.clone());
       at = all
         .iter()
-        .position(|t| t.path == folder)
+        .position(|t| same(&t.path, &folder))
         .unwrap_or(all.len());
       if at == all.len() {
         all.push(Tab::at(at as u64, folder));

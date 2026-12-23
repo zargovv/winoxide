@@ -11,13 +11,16 @@ taskbar can be switched on in its menu.
 | `crates/tasks` | The Task Manager |
 | `crates/files-core` | Explorer's model: folders, order, selection, views, and the processes that drag, copy and open, and that look at files |
 | `crates/files` | The Explorer |
+| `crates/photos` | What reads photos, for the Viewer and the Editor |
 | `crates/viewer-core` | What reads photos and videos, in a process of its own |
 | `crates/viewer` | The Viewer |
 | `crates/editor-core` | The Editor's timeline, loudness and mixing, and what reads and writes media, in a process of its own |
 | `crates/editor` | The Editor |
 | `crates/winoxide` | The program: the tray icon, its menu, and the guard that restarts it after a crash |
 | `crates/plugin` | How it runs an app: on a window thread of its own |
-| `crates/shutter`, `crates/shutter-core` | Screenshots |
+| `crates/shutter`, `crates/shutter-core` | Screenshots, and the frame and the bar of a recording |
+| `crates/recorder` | What records the screen, in a process of its own |
+| `crates/words` | Text read out of a picture, by Windows |
 | `crates/taskbar` | The floating taskbar, and Windows' own put aside while it runs |
 | `crates/cursor` | The cursor kept on one screen |
 | `crates/picker` | Colors picked from the screen |
@@ -41,14 +44,19 @@ taskbar can be switched on in its menu.
 ```
 
 **Task Manager keys:** arrows choose and unfold, `Delete` ends, `Ctrl+F`
-searches, `Ctrl+1`…`4` change the page, the menu key or `Shift+F10` opens the
-menu, `Esc` backs out.
+searches, `Ctrl+1`…`4` change the page, `Ctrl+N` runs something (a program, a file, an address, also
+as administrator), the menu key or `Shift+F10` opens the
+menu, `Esc` backs out. A file or folder dropped on it, or its path in the search, shows who has it
+open, which is why it can't be deleted.
 
 **Explorer keys:** as in Windows: `Enter`, `F2`, `Delete`, `F5`, `Ctrl+C/X/V`,
 `Shift+Delete` (deletes for good, after asking),
 `Ctrl+A`, `Alt+Enter` (properties), `Ctrl+N`, `Ctrl+Shift+N`, `Ctrl+Alt+N` (an empty file), `Ctrl+L`, `Alt+←/→/↑`. Typing jumps to a
 name; `Ctrl+H` shows hidden files. Tabs: `Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`,
-`Ctrl+1`…`9`, and `Ctrl+Shift+T` brings back the last one closed. `Home` and `End` go to the first and the last. Back in a
+`Ctrl+1`…`9`, and `Ctrl+Shift+T` brings back the last one closed. `Ctrl+Z` takes back the last move, copy,
+rename, delete or new folder, and `Ctrl+Y` does it again. `Ctrl+F` searches here and in the folders within, `*` and
+`?` stand for anything. `F2` with several files chosen renames them all in one line: what is found becomes what is
+typed, and `#` counts. `Home` and `End` go to the first and the last. Back in a
 folder, by Back or Up, what was selected there is again, as far down as it was.
 Views: `Ctrl+Shift+1`…`3` or `Ctrl`+wheel for details, a grid and large pictures.
 A folder keeps the one chosen for it, and those below it have it too; the same goes for
@@ -80,7 +88,10 @@ screen, `F5` reads it again, `Delete` deletes, `Esc` leaves.
 
 **Editor** cuts and joins videos and sound on a timeline. Files come from Explorer's "Edit", the Viewer's
 menu, a drop on the window or `Ctrl+O`, which opens our Explorer to choose them (as saving and exporting
-do); a file added while it is open goes after the rest. Pictures are on tracks above, sound below, and a
+do); a file added while it is open goes after the rest. Photos can be added too, and titles (`T`), which last as long
+as they are pulled. The chosen picture has handles on the stage: dragged it moves, a corner makes it larger, a side
+cuts it, and its menu places it (all of it, filling the frame, in a corner). The project's menu gives the frame
+another shape, such as 9:16. Pictures are on tracks above, sound below, and a
 video's picture and sound move together until they are unlinked. Each track of sound of a file (a game
 and a voice recorded apart) gets a track of its own. A clip is
 moved by dragging it, also onto another track (past the last one makes a new one), and trimmed by its
@@ -93,7 +104,8 @@ graphics card where it has them: as large as the video or smaller, under a size 
 say), the whole mix brought to the usual loudness if asked, and the tracks of sound mixed into one or,
 in MP4 and M4A, kept apart. The project is saved as a `.wxedit` file (plain text, `Ctrl+S`), and opened
 again by `Ctrl+O`, a double click in Explorer, or its name at the top, which also has "Save as" and "New
-project"; a dot beside the name says it changed since. Files moved together with it are found again.
+project"; a dot beside the name says it changed since. Files moved together with it are found again. Closing it
+or quitting asks first, and after a crash what wasn't saved is there again.
 Nothing is bundled: what Windows has codecs
 for can be read.
 Keys: `Space` plays, `S` splits at the playhead (the chosen clips there, or all), `Delete` deletes what is
@@ -104,11 +116,15 @@ chosen and `Shift+Delete` closes the gap too, `L` sets the usual loudness, `←`
 **Tray:** either click on the icon opens the menu. An app that is open comes
 forward instead of starting twice. Beside it is what can be set from here, such as
 Explorer's "Show hidden files". If an app stops responding, the menu says so and
-offers to restart Winoxide. Quitting closes the apps' windows too. "Start
+offers to restart Winoxide. "About" says which version it is and leads to the settings' folder, where
+`crashes.txt` notes what went wrong, if anything did; nothing is sent. Quitting closes the apps' windows too. "Start
 with Windows" is off until it is chosen.
 
 **Shutter** takes pictures of the screen: `Print Screen` frames something,
 `Ctrl+Print Screen` takes the screen, `Shift+Print Screen` the same area again.
+`Ctrl+Shift+Print Screen` frames something to record: a video (MP4) with the computer's sound and, if
+wanted, the microphone; the same keys or the small bar beside it stop it. "Copy the text" (`Ctrl+T`) takes
+the text out of what is framed.
 It is off until its row in the menu is ticked; what it does, its recent
 pictures and its settings are beside that row. If you have the older Shutter,
 quit it first.
@@ -124,10 +140,11 @@ chooses between a screen's own windows and all of them. "Tray icons" there
 leaves them to Windows' own bar instead. If Windows' bar is ever missing:
 `winoxide.exe --restore`. What plays is
 shown in the left corner with its controls, and above its app's icon; more apps than
-fit scroll. With more than one keyboard layout, the one in use is shown (ENG); a
+fit scroll. An app's progress and its badge are on its icon, and `Windows+1`…`9` open the apps on
+the bar. With more than one keyboard layout, the one in use is shown (ENG); a
 click has the others.
 
-**Start** opens Winoxide's own menu: type to find an app, or pick a pinned one, and the power button
+**Start** opens Winoxide's own menu: type to find an app, a page of Windows' settings or a file of yours, or pick a pinned one, and the power button
 has the ways to leave. Pinned apps are dragged into order, and one dropped on another makes a folder. Windows' own is one click away in it, or opens instead (Taskbar, "A click on
 Start opens"). The Windows key opens it too, which can be switched
 off; over a full-screen app, a game too, the bar comes out with it. Over an administrator's program

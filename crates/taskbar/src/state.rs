@@ -12,6 +12,7 @@ use gpui::{
   WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px,
   size,
 };
+use icons::Icon;
 use lithe::platform::desktop::{self, Monitor};
 use plugin::{At, Home, PartOfScreen, Sign};
 
@@ -33,6 +34,7 @@ use crate::sys::{
   self, Aside, End, Event, Layout, Layouts, Linked, Links, Listener, Mixer, Mode, Net, Network,
   Notes, Now, Player, Radio, SYSTEM, Sound, Tray, Voice, Volume, WinKey,
 };
+use crate::told::{Progress, Tales};
 
 const PINS: &str = "taskbar-pins.txt";
 /// The apps in Start ([`Board`]).
@@ -245,6 +247,9 @@ pub struct State {
   pub(crate) wanted: (bool, bool),
   pub notices: Vec<Notice>,
   pub places: Places,
+  /// What apps tell on their icons, with the pictures of that.
+  tales: Tales,
+  badges: Vec<(Arc<Icon>, Arc<RenderImage>)>,
   /// The buttons apps have for their windows, with their pictures. Those that
   /// were replaced last may still be on the screen.
   pub buttons: HashMap<isize, Vec<(AppButton, Face)>>,
@@ -293,8 +298,10 @@ pub struct State {
   large: HashSet<String>,
   /// Start is Windows' own.
   pub theirs: bool,
-  /// The Windows key opens ours, and what listens for it.
+  /// The Windows key opens ours, and with a number what is there on the bar.
+  /// And what listens for it.
   pub win_key: bool,
+  digits: bool,
   listener_of_key: Option<WinKey>,
   pub(crate) tabs: AltTab,
   /// A test: the session isn't ended.
@@ -329,6 +336,8 @@ pub struct State {
   pub bars: Vec<(Monitor, WindowHandle<View>, isize)>,
   /// Bars being made, for the latest set of screens.
   opening: Task<()>,
+  /// All of them are where they belong.
+  opened: bool,
   _clock: Task<()>,
   _signs: Task<()>,
   pub(crate) stock: Stock,
@@ -351,6 +360,7 @@ impl State {
       together,
       theirs,
       win_key,
+      digits,
       alt_tab,
     }: Choices,
     cx: &mut Context<Self>,
@@ -393,6 +403,8 @@ impl State {
       wanted: (icons, false),
       notices: Vec::new(),
       places,
+      tales: Tales::default(),
+      badges: Vec::new(),
       buttons: HashMap::new(),
       replaced: Vec::new(),
       pictures: HashMap::new(),
@@ -417,6 +429,7 @@ impl State {
       large: HashSet::new(),
       theirs,
       win_key,
+      digits,
       listener_of_key: None,
       tabs: AltTab::new(alt_tab),
       dry: check,
@@ -441,6 +454,7 @@ impl State {
       lent: false,
       bars: Vec::new(),
       opening: Self::open(Duration::ZERO, cx),
+      opened: false,
       _clock: Self::clock(cx),
       _signs: Self::watch_signs(cx),
       stock: Stock::new(cx),
@@ -606,14 +620,20 @@ impl State {
     self.tell_shelf();
   }
 
-  /// Listens for the Windows key only where it opens our Start.
+  /// The Windows key with a number is for the apps here, or for Windows' own.
+  pub fn take_digits(&mut self, on: bool, cx: &mut Context<Self>) {
+    self.digits = on;
+    self.tend_key(cx);
+  }
+
+  /// Listens for the Windows key only where something here opens with it.
   fn tend_key(&mut self, cx: &mut Context<Self>) {
-    let on = self.win_key && !self.theirs && self.wanted.1;
+    let on = (self.win_key && !self.theirs || self.digits) && self.wanted.1;
     if on && self.listener_of_key.is_none() {
       match WinKey::start(self.events.clone()) {
         Ok(key) => self.listener_of_key = Some(key),
         Err(e) => {
-          let what = "The Windows key opens Windows' own Start";
+          let what = "The Windows key is Windows' own";
           self.home.say(what, &e.to_string());
         }
       }
@@ -627,16 +647,33 @@ impl State {
   /// Start or search is open: it closes them. Over something that fills a
   /// screen, a game too, it opens ours, as Windows' would open there.
   fn ask_key(&self) {
-    let free = !self.seen.start && !self.lent;
-    WinKey::ask(self.listener_of_key.is_some() && free);
+    let there = self.listener_of_key.is_some() && !self.lent;
+    let start = self.win_key && !self.theirs && !self.seen.start;
+    WinKey::ask(there && start, there && self.digits);
+  }
+
+  /// The bars there are, that on the screen with the pointer first.
+  fn nearest(&self) -> Vec<WindowHandle<View>> {
+    let at = desktop::cursor().unwrap_or_default();
+    let mut bars: Vec<_> = self.bars.iter().map(|(m, w, _)| (m, *w)).collect();
+    bars.sort_by_key(|(m, _)| !m.rect.contains(&at));
+    bars.into_iter().map(|(_, w)| w).collect()
+  }
+
+  /// The Windows key with a number, from 0 on: the app at that place on the
+  /// bar, or another window of it.
+  fn digit_pressed(&self, at: usize, another: bool, cx: &mut Context<Self>) {
+    let bar = self.nearest().into_iter().next();
+    cx.defer(move |cx| {
+      if let Some(bar) = bar {
+        let _ = bar.update(cx, |v, _, cx| v.press_app(at, another, cx));
+      }
+    });
   }
 
   /// Opens Start on the screen with the pointer, or closes it where it is.
   fn start_pressed(&self, cx: &mut Context<Self>) {
-    let at = desktop::cursor().unwrap_or_default();
-    let mut bars: Vec<_> = self.bars.iter().map(|(m, w, _)| (m, *w)).collect();
-    bars.sort_by_key(|(m, _)| !m.rect.contains(&at));
-    let bars: Vec<_> = bars.into_iter().map(|(_, w)| w).collect();
+    let bars = self.nearest();
     cx.defer(move |cx| {
       let open = |w: &&WindowHandle<View>| w.read(cx).is_ok_and(View::starts);
       let Some(bar) = bars.iter().find(open).or(bars.first()) else {
@@ -668,6 +705,39 @@ impl State {
       .map(|(id, all)| (id, all.into_iter().map(&mut dressed).collect()))
       .collect();
     self.replaced = old.into_iter().map(|(_, picture)| picture).collect();
+  }
+
+  /// What apps show on their icons has changed.
+  fn take_told(&mut self, now: Tales, cx: &mut Context<Self>) {
+    let mut old = std::mem::take(&mut self.badges);
+    for icon in now.badges() {
+      let known = old.iter().position(|(was, _)| Arc::ptr_eq(was, icon));
+      let picture = match known {
+        Some(at) => Some(old.swap_remove(at).1),
+        None => look::picture((**icon).clone()),
+      };
+      let picture = picture.map(|p| (icon.clone(), p));
+      self.badges.extend(picture);
+    }
+    // They may still be fading out: those before them aren't anymore.
+    if !old.is_empty() {
+      for older in std::mem::take(&mut self.replaced) {
+        cx.drop_image(older, None);
+      }
+    }
+    self.replaced.extend(old.into_iter().map(|(_, p)| p));
+    self.tales = now;
+  }
+
+  /// How far an app is with something, and the picture it has on its icon.
+  #[must_use]
+  pub fn told(&self, entry: &Entry) -> (Option<Progress>, Face) {
+    let told = self.tales.of(&[&*entry.here, &*entry.elsewhere].concat());
+    let badge = told.badge.and_then(|b| {
+      let mut all = self.badges.iter();
+      all.find(|(icon, _)| Arc::ptr_eq(icon, &b))
+    });
+    (told.progress, badge.map(|(_, picture)| picture.clone()))
   }
 
   /// The buttons an app's window has now, but for those that are there anyway
@@ -718,6 +788,7 @@ impl State {
       sys::watch_tray(None);
       self.noticed(Vec::new(), cx);
       self.take_buttons(Buttons::new(), cx);
+      self.take_told(Tales::default(), cx);
       cx.background_spawn(async move { drop(tray) }).detach();
     }
   }
@@ -769,9 +840,9 @@ impl State {
   }
 
   fn keep(&self, file: &'static str, text: String, cx: &Context<Self>) {
-    let home = self.home.clone();
+    let (home, turn) = (self.home.clone(), settings::turn());
     cx.background_spawn(async move {
-      if let Err(e) = settings::write(file, &text) {
+      if let Err(e) = settings::write_in(turn, file, &text) {
         home.say("The order was not remembered", &e.to_string());
       }
     })
@@ -882,9 +953,11 @@ impl State {
       Event::Network(net) if net == self.net => return,
       Event::Network(net) => self.net = net,
       // What was still under way when it was switched off.
-      Event::Tray(_) | Event::Buttons(_) if self.tray.is_none() => return,
+      Event::Tray(_) | Event::Buttons(_) | Event::Told(_) if self.tray.is_none() => return,
       Event::Tray(now) => self.noticed(now, cx),
       Event::Buttons(now) => self.take_buttons(now, cx),
+      Event::Told(now) => self.take_told(now, cx),
+      Event::Digit(at, another) => return self.digit_pressed(at, another, cx),
       Event::Look => return self.paint(CHANGED, cx),
       Event::Start => return self.start_pressed(cx),
       Event::Switch(turn, time) => {
@@ -1447,6 +1520,9 @@ impl State {
     let (id, home) = (id.to_string(), self.home.clone());
     let file = self.apps.iter().all(|a| a.id != id);
     cx.background_spawn(async move {
+      if crate::pages::is_page(&id) {
+        return sys::open_page(&id);
+      }
       if file && Path::new(&id).is_dir() {
         return home.show(At::folder(id));
       }
@@ -1567,7 +1643,12 @@ impl State {
             .iter()
             .zip(&monitors)
             .all(|(a, b)| a.rect == b.rect && (a.scale - b.scale).abs() < 0.001);
-        (!same).then(|| std::mem::take(&mut s.bars))
+        // It may have been given up halfway.
+        let done = same && s.opened;
+        (!done).then(|| {
+          s.opened = false;
+          std::mem::take(&mut s.bars)
+        })
       });
       let Ok(Some(old)) = old else { return };
       for (_, window, _) in old {
@@ -1580,6 +1661,12 @@ impl State {
           let state = cx.entity();
           let options = options(&on, area, cx);
           cx.open_window(options, move |window, cx| {
+            // Told right here: this may be given up while it waits, and
+            // nobody would know of the window.
+            let handle = window.window_handle().downcast::<View>();
+            if let Some((handle, id)) = handle.zip(desktop::window_id(window)) {
+              state.update(cx, |s, _| s.bars.push((on.clone(), handle, id)));
+            }
             cx.new(|cx| View::new(state, on, strip.origin, window, cx))
           })
         });
@@ -1596,11 +1683,11 @@ impl State {
         desktop::place_popup(id, strip);
         sys::keep_out_of_focus(id);
         let bars = this.update(cx, |s, _| {
-          s.bars.iter().map(|(.., id)| *id).collect::<Vec<_>>()
+          let others = s.bars.iter().map(|(.., id)| *id).filter(|i| *i != id);
+          others.collect::<Vec<_>>()
         });
         sys::under_ours(id, &bars.unwrap_or_default());
         let kept = this.update(cx, |s, cx| {
-          s.bars.push((monitor, window, id));
           s.reserve();
           cx.notify();
         });
@@ -1608,6 +1695,7 @@ impl State {
           return;
         }
       }
+      let _ = this.update(cx, |s, _| s.opened = true);
     })
   }
 
@@ -1788,6 +1876,40 @@ impl State {
     );
   }
 
+  /// `told 0 2 40 1`: as if the first app was at 40 % and had a badge.
+  fn demo_told(&mut self, what: &str, cx: &mut Context<Self>) {
+    let mut all = what.split(' ').map(|n| n.parse().unwrap_or(0));
+    let mut next = || all.next().unwrap_or(0);
+    let (app, stand, done, badge) = (next(), next(), next(), next());
+    let mut known: Vec<&str> = self.seen.windows.iter().map(|w| &*w.app).collect();
+    known.sort_unstable();
+    known.dedup();
+    let window = known.get(app).copied();
+    let window = window.and_then(|app| self.seen.windows.iter().find(|w| w.app == app));
+    let Some(window) = window.map(|w| w.id) else {
+      return;
+    };
+    let mut tales = self.tales.clone();
+    tales.stand(window, stand);
+    if stand > 1 {
+      tales.value(window, done * 0xFFFE / 100);
+    }
+    // A red disk with a light middle.
+    let dots =
+      (0..32_i32).flat_map(|y| (0..32_i32).map(move |x| (x - 16).pow(2) + (y - 16).pow(2)));
+    let color = dots.map(|far| match far {
+      0..=30 => [255, 255, 255, 255],
+      31..=240 => [70, 60, 235, 255],
+      _ => [0; 4],
+    });
+    let icon = Icon {
+      side: 32,
+      bgra: color.flatten().collect(),
+    };
+    tales.badge(window, (badge != 0).then_some(icon));
+    self.take_told(tales, cx);
+  }
+
   /// For `TASKBAR_DEMO`, on the main screen: `apart`, `together`, `tuck`, `keep`, `stretch`, `all`, `own`, `winkey`; `click 2`, `menu 2`, `menu start`: the
   /// third app; `front 2`: as if it was in front; `key down`; `over`: the pointer is there; `out`;
   /// `name app:…`: the pointer rests on something; `pop`: the tray's popup; `grab app 1`, `grab tray 0`,
@@ -1800,6 +1922,10 @@ impl State {
       "all" | "own" => self.show_all(step == "all", cx),
       // As the Windows key would.
       "winkey" => self.start_pressed(cx),
+      _ if step.starts_with("digit ") => {
+        self.digit_pressed(step[6..].parse().unwrap_or_default(), false, cx);
+      }
+      _ if step.starts_with("told ") => self.demo_told(&step[5..], cx),
       "tuck" => self.choose(self.apart, When::Tuck, cx),
       "keep" => self.choose(self.apart, When::Keep, cx),
       "stretch" => self.choose(self.apart, When::Stretch, cx),

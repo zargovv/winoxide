@@ -1,7 +1,10 @@
 //! Media with Windows' codecs.
 
+pub mod film;
+pub mod layers;
 pub mod play;
 pub mod reader;
+pub mod words;
 pub mod write;
 
 /// Words for what went wrong.

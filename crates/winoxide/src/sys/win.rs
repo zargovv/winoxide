@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
@@ -16,15 +17,17 @@ use windows::Win32::System::Registry::{
   HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
   RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{
   CreateMutexW, GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
   PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
   ASFW_ANY, AllowSetForegroundWindow, CREATESTRUCTW, CreateWindowExW, DefWindowProcW,
-  DispatchMessageW, FindWindowExW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HWND_MESSAGE,
-  MSG, RegisterClassW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowLongPtrW, WINDOW_EX_STYLE,
-  WINDOW_STYLE, WM_COPYDATA, WM_NCCREATE, WNDCLASSW,
+  DispatchMessageW, FindWindowExW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW,
+  GetWindowThreadProcessId, HWND_MESSAGE, IsWindow, MSG, RegisterClassW, SMTO_ABORTIFHUNG,
+  SendMessageTimeoutW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPYDATA, WM_NCCREATE,
+  WNDCLASSW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -38,8 +41,30 @@ const NAME: PCWSTR = w!("Winoxide");
 
 /// The run that is there may be busy starting itself.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// And one that ends has to put things back first.
+const ENDS: Duration = Duration::from_secs(10);
 /// Marks our messages, so that a stray one isn't read.
 const WISH: usize = 0x57_49_53_48;
+/// What a wish is answered with. An older version of us says 1 as well.
+const TAKEN: isize = 1;
+const REFUSED: isize = 2;
+
+/// This run is about to end, and does nothing for others any more.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+/// `2026-12-23 11:14:05`, where the user is.
+pub fn now() -> String {
+  // SAFETY: a plain query.
+  let t = unsafe { GetLocalTime() };
+  format!(
+    "{}-{:02}-{:02} {:02}:{:02}:{:02}",
+    t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+  )
+}
+
+pub fn ending() {
+  ENDING.store(true, Ordering::Release);
+}
 
 /// Set for checks: a run apart from the one in use, under this name.
 fn apart() -> Option<String> {
@@ -47,30 +72,61 @@ fn apart() -> Option<String> {
 }
 
 /// Whether this is the only run. If not, the other one is given `wish`, and
-/// calls its `again` with it.
+/// calls its `again` with it. One that is about to end is waited for: this
+/// one takes its place.
 pub fn claim_single_run(
   wish: Option<&[OsString]>,
   again: impl Fn(Vec<OsString>) + Send + 'static,
 ) -> bool {
   let name = format!("Winoxide{}", apart().unwrap_or_default());
   let mutex = HSTRING::from(format!(r"Local\{name}"));
-  // SAFETY: the mutex is deliberately kept for the life of the process.
-  let claimed = unsafe { CreateMutexW(None, false, &mutex) };
-  // SAFETY: reads what the call above left.
-  let taken = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-  if claimed.is_err() || !taken {
-    let heard = std::thread::Builder::new()
-      .name("wishes".into())
-      .spawn(move || listen(&name, Box::new(again)));
-    if let Err(e) = heard {
-      eprintln!("a second start won't be heard: {e}");
+  let began = Instant::now();
+  while !claim(&mutex) {
+    let Some(wish) = wish else { return false };
+    match tell(&name, wish) {
+      Told::Taken => return false,
+      Told::Refused(process) => {
+        wait_at_most(process, ENDS);
+      }
+      // It is just starting, or has just ended.
+      Told::Nobody => std::thread::sleep(Duration::from_millis(50)),
     }
-    return true;
+    if began.elapsed() > PATIENCE + ENDS {
+      return false;
+    }
   }
-  if let Some(wish) = wish {
-    tell(&name, wish);
+  let heard = std::thread::Builder::new()
+    .name("wishes".into())
+    .spawn(move || listen(&name, Box::new(again)));
+  if let Err(e) = heard {
+    eprintln!("a second start won't be heard: {e}");
   }
-  false
+  true
+}
+
+/// False if another run has it.
+fn claim(mutex: &HSTRING) -> bool {
+  // SAFETY: the mutex is deliberately kept for the life of the process if it
+  // is ours, and closed here if it isn't: it would outlive the other run.
+  unsafe {
+    let claimed = CreateMutexW(None, false, mutex);
+    let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+    match claimed {
+      Ok(mutex) if taken => {
+        let _ = CloseHandle(mutex);
+        false
+      }
+      _ => true,
+    }
+  }
+}
+
+/// What became of a wish.
+enum Told {
+  Taken,
+  /// That process is about to end.
+  Refused(u32),
+  Nobody,
 }
 
 /// Arguments as one text: none can hold a zero.
@@ -90,17 +146,12 @@ fn unpack(text: &[u16]) -> Vec<OsString> {
     .collect()
 }
 
-fn tell(class: &str, wish: &[OsString]) {
+fn tell(class: &str, wish: &[OsString]) -> Told {
   let class = HSTRING::from(class);
-  let began = Instant::now();
-  let window = loop {
-    // SAFETY: looks for a window by its class.
-    let found = unsafe { FindWindowExW(Some(HWND_MESSAGE), None, &class, PCWSTR::null()) };
-    match found {
-      Ok(window) => break window,
-      Err(_) if began.elapsed() > PATIENCE => return,
-      Err(_) => std::thread::sleep(Duration::from_millis(50)),
-    }
+  // SAFETY: looks for a window by its class.
+  let found = unsafe { FindWindowExW(Some(HWND_MESSAGE), None, &class, PCWSTR::null()) };
+  let Ok(window) = found else {
+    return Told::Nobody;
   };
   let text = pack(wish);
   let data = COPYDATASTRUCT {
@@ -108,9 +159,11 @@ fn tell(class: &str, wish: &[OsString]) {
     cbData: size_of_val(text.as_slice()) as u32,
     lpData: text.as_ptr().cast_mut().cast(),
   };
+  let (mut answer, mut process) = (0usize, 0u32);
   // SAFETY: lets the other run come forward in our place, then hands it the
   // text, which outlives the call.
-  unsafe {
+  let heard = unsafe {
+    GetWindowThreadProcessId(window, Some(&raw mut process));
     let _ = AllowSetForegroundWindow(ASFW_ANY);
     SendMessageTimeoutW(
       window,
@@ -119,8 +172,15 @@ fn tell(class: &str, wish: &[OsString]) {
       LPARAM(&raw const data as isize),
       SMTO_ABORTIFHUNG,
       2000,
-      None,
-    );
+      Some(&raw mut answer),
+    )
+  };
+  match answer as isize {
+    REFUSED => Told::Refused(process),
+    // It ended just now. One that hangs has its window still.
+    // SAFETY: a plain query.
+    0 if heard.0 == 0 && !unsafe { IsWindow(Some(window)) }.as_bool() => Told::Nobody,
+    _ => Told::Taken,
   }
 }
 
@@ -176,6 +236,9 @@ unsafe extern "system" fn hear(window: HWND, message: u32, wp: WPARAM, lp: LPARA
     if message == WM_COPYDATA {
       let data = &*(lp.0 as *const COPYDATASTRUCT);
       let again = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Again;
+      if data.dwData == WISH && ENDING.load(Ordering::Acquire) {
+        return LRESULT(REFUSED);
+      }
       if data.dwData == WISH && !again.is_null() {
         let len = data.cbData as usize / 2;
         // Copied byte by byte: nothing says how the text is aligned.
@@ -185,7 +248,7 @@ unsafe extern "system" fn hear(window: HWND, message: u32, wp: WPARAM, lp: LPARA
           std::ptr::copy_nonoverlapping(data.lpData.cast::<u8>(), to, len * 2);
         }
         (*again)(unpack(&text));
-        return LRESULT(1);
+        return LRESULT(TAKEN);
       }
     }
     DefWindowProcW(window, message, wp, lp)
@@ -207,12 +270,20 @@ pub fn start_ourselves(args: &[&str]) -> std::io::Result<()> {
 
 /// Waits until a process has ended, and says how. None if it can't be told.
 pub fn wait_for(process: u32) -> Option<u32> {
+  wait_until(process, INFINITE)
+}
+
+fn wait_at_most(process: u32, time: Duration) {
+  wait_until(process, time.as_millis() as u32);
+}
+
+fn wait_until(process: u32, time: u32) -> Option<u32> {
   // SAFETY: the handle is opened and closed here.
   unsafe {
     let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
     let process = OpenProcess(access, false, process).ok()?;
     let mut code = 0;
-    let ended = WaitForSingleObject(process, INFINITE) == WAIT_OBJECT_0
+    let ended = WaitForSingleObject(process, time) == WAIT_OBJECT_0
       && GetExitCodeProcess(process, &raw mut code).is_ok();
     let _ = CloseHandle(process);
     ended.then_some(code)

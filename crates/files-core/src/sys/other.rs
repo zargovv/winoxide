@@ -28,6 +28,12 @@ pub fn look(_path: &Path, _side: u32) -> Option<Look> {
   None
 }
 
+/// Names have one case here.
+#[must_use]
+pub fn as_named(_path: &Path) -> Option<PathBuf> {
+  None
+}
+
 #[must_use]
 pub fn held() -> Option<Held> {
   None
@@ -37,6 +43,11 @@ pub fn held() -> Option<Held> {
 pub fn traits(path: &Path, meta: &std::fs::Metadata, label: &str) -> (bool, bool) {
   let folder = meta.is_dir() || (meta.is_symlink() && path.is_dir());
   (folder, label.starts_with('.'))
+}
+
+#[must_use]
+pub fn is_only_away(_meta: &std::fs::Metadata) -> bool {
+  false
 }
 
 #[must_use]

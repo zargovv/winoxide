@@ -6,6 +6,7 @@ use std::time::Duration;
 use async_channel::Sender;
 
 use crate::action::{Action, Failure};
+use crate::held::Found;
 use crate::startup::{Scope, StartupItem};
 use crate::{
   Machine, Memory, Proc, ProcId, RawProc, Service, ServiceState, Snapshot, Update, WindowInfo,
@@ -96,10 +97,7 @@ pub fn start(updates: Sender<Update>) {
 pub fn urgent(_on: bool) {}
 
 fn unsupported() -> Failure {
-  Failure {
-    message: "This only works on Windows".into(),
-    needs_admin: false,
-  }
+  Failure::plain("This only works on Windows")
 }
 
 /// # Errors
@@ -118,4 +116,24 @@ pub fn perform_elevated(_action: &Action) -> Result<(), Failure> {
 /// Always: there is nothing real to open.
 pub fn open(_place: &super::Place) -> Result<(), Failure> {
   Err(unsupported())
+}
+
+/// # Errors
+/// Always: there is nothing real to run.
+pub fn run(_line: &str, _as_admin: bool) -> Result<(), Failure> {
+  Err(unsupported())
+}
+
+/// # Errors
+/// If there is nothing there. Two made-up programs have everything open.
+pub fn who_has(path: &std::path::Path) -> Result<Found, Failure> {
+  super::there(&path.to_string_lossy())?;
+  let by = [10, 12].map(|pid| ProcId {
+    pid,
+    created: i64::from(pid),
+  });
+  Ok(Found {
+    by: by.into(),
+    more: false,
+  })
 }

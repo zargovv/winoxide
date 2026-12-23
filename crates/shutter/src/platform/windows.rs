@@ -5,7 +5,7 @@
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU16, AtomicU32, Ordering};
 
 use image::RgbaImage;
 use shutter_core::roll::Stamp;
@@ -22,9 +22,11 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::CF_DIBV5;
+use windows::Win32::System::Ole::{CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+  GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::Accessibility::{
   CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_BoundingRectanglePropertyId,
 };
@@ -42,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
   GetWindowRect, HHOOK, HICON, ICONINFO, InternalGetWindowText, IsIconic, IsWindowVisible,
   KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
   RegisterClassW, SW_SHOWNORMAL, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-  WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW,
+  WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW,
   WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::BOOL;
@@ -421,6 +423,7 @@ type Ear = (u32, std::thread::JoinHandle<()>);
 
 impl Drop for Ears {
   fn drop(&mut self) {
+    KEYS.store(0, Ordering::Release);
     for (id, _) in &self.0 {
       // Ends its loop; it has one, or we wouldn't know its id.
       let _ = unsafe { PostThreadMessageW(*id, WM_QUIT, WPARAM(0), LPARAM(0)) };
@@ -441,6 +444,9 @@ pub fn listen() -> Ears {
     || {
       let module = unsafe { GetModuleHandleW(None) }.ok();
       let module = module.map(|m| HINSTANCE(m.0));
+      // It answers at once also when the PC is busy, or Windows goes on
+      // without its answer, and in the end without the hook.
+      let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
       unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), module, 0) }.ok()
     },
     |hook| {
@@ -452,26 +458,38 @@ pub fn listen() -> Ears {
     CHANGES.store(0, Ordering::Release);
     let _ = unsafe { DestroyWindow(window) };
   });
+  KEYS.store(keys.as_ref().map_or(0, |(id, _)| *id), Ordering::Release);
   Ears(keys.into_iter().chain(changes).collect())
 }
+
+/// Tells a thread of [`ear`] to begin anew.
+const ANEW: u32 = WM_APP + 1;
+/// The thread that hears the keys, or 0.
+static KEYS: AtomicU32 = AtomicU32::new(0);
 
 /// A thread with a message loop, between a start and an end on it. None if
 /// the start came to nothing.
 fn ear<T>(
   name: &str,
-  start: impl FnOnce() -> Option<T> + Send + 'static,
-  end: impl FnOnce(T) + Send + 'static,
+  start: impl Fn() -> Option<T> + Send + 'static,
+  end: impl Fn(T) + Send + 'static,
 ) -> Option<Ear> {
   let (tell, told) = std::sync::mpsc::channel();
   let thread = std::thread::Builder::new()
     .name(name.into())
     .spawn(move || {
-      let Some(made) = start() else { return };
+      let Some(mut made) = start() else { return };
       let mut msg = MSG::default();
       // Has Windows make the queue, so that a message to us finds it.
       let _ = unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE) };
       let _ = tell.send(unsafe { GetCurrentThreadId() });
       while unsafe { GetMessageW(&raw mut msg, None, 0, 0) }.0 > 0 {
+        if msg.hwnd.is_invalid() && msg.message == ANEW {
+          end(made);
+          let Some(again) = start() else { return };
+          made = again;
+          continue;
+        }
         unsafe {
           let _ = TranslateMessage(&raw const msg);
           DispatchMessageW(&raw const msg);
@@ -487,6 +505,9 @@ unsafe extern "system" fn changes_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
   match msg {
     // Woken from sleep (PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND).
     0x0218 if matches!(wp.0, 0x12 | 0x07) => {
+      // Windows may have dropped the hook, and tells nobody.
+      let keys = KEYS.load(Ordering::Acquire);
+      let _ = unsafe { PostThreadMessageW(keys, ANEW, WPARAM(0), LPARAM(0)) };
       emit(Event::Woke);
       LRESULT(1)
     }
@@ -571,6 +592,56 @@ pub fn system_language() -> crate::i18n::Lang {
 /// # Errors
 /// When the clipboard stays busy or memory runs out.
 pub fn copy_image(img: &RgbaImage, png: &[u8]) -> Result<(), String> {
+  with_clipboard(|| {
+    let dib = dibv5(img);
+    // SAFETY: the clipboard is ours for the time of this.
+    unsafe {
+      set_clip(u32::from(CF_DIBV5.0), &dib)?;
+      let png_format = RegisterClipboardFormatW(w!("PNG"));
+      if png_format != 0 {
+        set_clip(png_format, png)?;
+      }
+    }
+    Ok(())
+  })
+}
+
+/// Put text on the clipboard.
+///
+/// # Errors
+/// When the clipboard stays busy or memory runs out.
+pub fn copy_text(text: &str) -> Result<(), String> {
+  let units = text.encode_utf16().chain([0]);
+  let bytes: Vec<u8> = units.flat_map(u16::to_le_bytes).collect();
+  // SAFETY: the clipboard is ours for the time of this; the text ends with 0.
+  with_clipboard(|| unsafe { set_clip(u32::from(CF_UNICODETEXT.0), &bytes) })
+}
+
+/// Put a file on the clipboard, to be pasted wherever files can be.
+///
+/// # Errors
+/// When the clipboard stays busy or memory runs out.
+pub fn copy_file(path: &Path) -> Result<(), String> {
+  let bytes = dropped(path.as_os_str());
+  // SAFETY: the clipboard is ours for the time of this; the bytes are what
+  // the format says.
+  with_clipboard(|| unsafe { set_clip(u32::from(CF_HDROP.0), &bytes) })
+}
+
+/// One file as a `DROPFILES`: a header of 20 bytes, then the names in UTF-16,
+/// each ending with 0, and one more 0.
+fn dropped(path: &std::ffi::OsStr) -> Vec<u8> {
+  const HEADER: u32 = 20;
+  // Where the names begin, no point, not of a window, in UTF-16.
+  let header = [HEADER, 0, 0, 0, 1];
+  let mut bytes: Vec<u8> = header.into_iter().flat_map(u32::to_le_bytes).collect();
+  let names = wide(path).into_iter().chain([0]);
+  bytes.extend(names.flat_map(u16::to_le_bytes));
+  bytes
+}
+
+/// Empties the clipboard, for something new.
+fn with_clipboard(put: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
   let owner = changes_hwnd();
   let mut open = false;
   for _ in 0..20 {
@@ -583,16 +654,8 @@ pub fn copy_image(img: &RgbaImage, png: &[u8]) -> Result<(), String> {
   if !open {
     return Err(crate::i18n::tr().clipboard_busy.into());
   }
-  let result = (|| unsafe {
-    EmptyClipboard().map_err(|e| e.to_string())?;
-    let dib = dibv5(img);
-    set_clip(u32::from(CF_DIBV5.0), &dib)?;
-    let png_format = RegisterClipboardFormatW(w!("PNG"));
-    if png_format != 0 {
-      set_clip(png_format, png)?;
-    }
-    Ok(())
-  })();
+  let result = unsafe { EmptyClipboard() }.map_err(|e| e.to_string());
+  let result = result.and_then(|()| put());
   unsafe {
     let _ = CloseClipboard();
   }

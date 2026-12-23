@@ -107,8 +107,11 @@ pub fn move_clips(p: &mut Project, ids: &[u32], by: Us, up: isize) {
 }
 
 /// Colors of a kind of clip.
-fn tint(t: &look::Theme, lane: Lane) -> Hsla {
+fn tint(t: &look::Theme, lane: Lane, c: &Clip) -> Hsla {
   match lane {
+    Lane::Video if c.title.is_some() => {
+      gpui::hsla(0.11, 0.72, if t.is_dark() { 0.52 } else { 0.45 }, 1.0)
+    }
     Lane::Video => t.accent,
     Lane::Audio => gpui::hsla(0.44, 0.55, if t.is_dark() { 0.42 } else { 0.38 }, 1.0),
   }
@@ -224,7 +227,7 @@ impl Editor {
           size(px((x1 - x0).max(2.0)), px(row.h)),
         );
         let dim = 1.0 - 0.65 * quiet;
-        let tone = tint(&theme, row.lane);
+        let tone = tint(&theme, row.lane, c);
         paint.quads.push((rect, tone.opacity(0.34 * dim), 6.0));
         if row.lane == Lane::Audio {
           self.wave(c, rect, &view, width, tone.opacity(0.9 * dim), paint);
@@ -323,11 +326,13 @@ impl Editor {
       f32::from(u8::from(chosen)),
       SpringCfg::SNAPPY,
     );
-    let name = self
-      .project
-      .source(c.source)
-      .map(|s| crate::app::file_name(&s.path))
-      .unwrap_or_default();
+    let source = self.project.source(c.source);
+    let name = match &c.title {
+      Some(title) => title.text.replace('\n', " "),
+      None => source
+        .map(|s| crate::app::file_name(&s.path))
+        .unwrap_or_default(),
+    };
     let thumbs = if lane == Lane::Video {
       self.thumbs(c, rect, width)
     } else {
@@ -388,6 +393,7 @@ impl Editor {
     let each = f64::from(wide / view.scale);
     let grid = 2f64.powf(each.log2().ceil()).max(0.25);
     let left = f32::from(rect.left());
+    let is_still = self.project.is_still(c);
     let mut wanted = Vec::new();
     let mut out = Vec::new();
     let known = self.known.get(&c.source);
@@ -395,7 +401,12 @@ impl Editor {
     while left + x < width && x < f32::from(rect.size.width) {
       if left + x + wide > 0.0 {
         let at = c.source_time(view.at(left + x).max(c.start));
-        let at = crate::view::us((seconds(at) / grid).floor() * grid);
+        // A photo is the same all along.
+        let at = if is_still {
+          0
+        } else {
+          crate::view::us((seconds(at) / grid).floor() * grid)
+        };
         let frame = known.and_then(|k| {
           let before = k.thumbs.range(..=at).next_back();
           let after = k.thumbs.range(at..).next();
@@ -417,6 +428,7 @@ impl Editor {
       }
       x += wide;
     }
+    wanted.dedup();
     if !wanted.is_empty() {
       self.want_thumbs(c.source, wanted);
     }

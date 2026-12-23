@@ -1,19 +1,22 @@
 //! The Start menu: all apps with a search on the left, those the user put
 //! there on the right, and the ways to end the session below them.
 
+use files_core::finder::{self, Finder};
+use files_core::search::Query;
 use gpui::{
   AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
   MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-  Styled as _, Window, div, img, point, px,
+  Styled as _, Task, Window, div, img, point, px,
 };
 use lithe::text_field::{Down, TextField, TextFieldEvent, Up};
 use lithe::widgets::icon;
 use lithe::{hp, interactive, layer, mix, press_scale, scroll_area, swap_style};
 use look::{Contents, Mark, MenuHost as _, MenuItem, Theme};
 
-use crate::apps::{App, Line, found, is_file, lines, seen};
+use crate::apps::{App, Line, beside, found, is_file, lines, seen};
 use crate::bar::{Do, START, View};
 use crate::draw::{NAME, SMALL};
+use crate::pages;
 use crate::panel::{INNER, LINE, Row, row, ruled};
 use crate::state::{ICON, State, ours};
 use crate::sys::{self, End, Panel};
@@ -30,12 +33,18 @@ const LETTER: f32 = 28.0;
 pub struct Search {
   pub field: Entity<TextField>,
   at: Option<usize>,
+  /// Looks among the user's files, from the second letter on until Start
+  /// closes.
+  finder: Option<Finder>,
+  hearing: Task<()>,
+  files: Vec<App>,
 }
 
 impl Search {
   pub fn new(window: &mut Window, cx: &mut Context<View>) -> Self {
     let style = Theme::of(window.appearance()).search();
-    let field = cx.new(|cx| TextField::new(style, window, cx).placeholder("Search apps"));
+    let field =
+      cx.new(|cx| TextField::new(style, window, cx).placeholder("Search apps, settings and files"));
     cx.subscribe_in(
       &field,
       window,
@@ -44,13 +53,26 @@ impl Search {
           let typed = !v.search.field.read(cx).text().trim().is_empty();
           v.search.at = typed.then_some(0);
           v.listed.set_offset(gpui::Point::default());
+          v.look_in_files(cx);
           cx.notify();
         }
         TextFieldEvent::Submitted => v.start_found(cx),
       },
     )
     .detach();
-    Self { field, at: None }
+    Self {
+      field,
+      at: None,
+      finder: None,
+      hearing: Task::ready(()),
+      files: Vec::new(),
+    }
+  }
+
+  /// Files aren't looked for anymore.
+  pub fn rest(&mut self) {
+    self.finder = None;
+    self.hearing = Task::ready(());
   }
 }
 
@@ -74,14 +96,63 @@ impl View {
     self.search.field.read(cx).text().to_string()
   }
 
+  /// One letter is in half of all names.
+  fn look_in_files(&mut self, cx: &mut Context<Self>) {
+    let typed = self.typed(cx);
+    let typed = typed.trim();
+    if typed.chars().count() < 2 {
+      self.search.files.clear();
+      return;
+    }
+    // What still fits stays until there is an answer.
+    let query = Query::new(typed);
+    self.search.files.retain(|f| query.takes(&f.name));
+    if self.search.finder.is_none() {
+      let finder = Finder::new(finder::homes);
+      let answers = finder.answers();
+      self.search.finder = Some(finder);
+      self.search.hearing = cx.spawn(async move |v, cx| {
+        while let Ok(answer) = answers.recv().await {
+          let there = v.update(cx, |v, cx| {
+            if v.typed(cx).trim() == answer.typed {
+              let paths = answer.found.iter().map(|h| h.path.to_string_lossy());
+              v.search.files = paths.map(|p| App::of_file(&p)).collect();
+              cx.notify();
+            }
+          });
+          if there.is_err() {
+            return;
+          }
+        }
+      });
+    }
+    if let Some(finder) = &self.search.finder {
+      finder.ask(typed);
+    }
+  }
+
+  /// Has what is listed looked at, from the top: apps, settings and files.
+  fn with_lines<R>(&self, cx: &Context<Self>, act: impl FnOnce(&[Line]) -> R) -> R {
+    let typed = self.typed(cx);
+    let all = found(&self.state.read(cx).apps, &typed);
+    let letters = typed.trim().is_empty();
+    let (pages, files) = if letters {
+      (Vec::new(), Vec::new())
+    } else {
+      (pages::found(&typed), self.search.files.iter().collect())
+    };
+    let mut lines = lines(&all, letters);
+    lines.extend(beside([("Settings", &pages), ("Files", &files)]));
+    act(&lines)
+  }
+
   /// Enter: the one the keyboard is at.
   fn start_found(&mut self, cx: &mut Context<Self>) {
-    let typed = self.typed(cx);
-    let s = self.state.read(cx);
-    let app = self
-      .search
-      .at
-      .and_then(|at| found(&s.apps, &typed).get(at).map(|a| a.id.clone()));
+    let at = self.search.at;
+    let app = self.with_lines(cx, |lines| {
+      let app = apps_of(lines).nth(at?)?;
+      Some(app.id.clone())
+    });
     if let Some(id) = app {
       self.start_app(&id, cx);
     }
@@ -94,25 +165,26 @@ impl View {
 
   /// The arrows go through the list while the field has the keyboard.
   fn step(&mut self, by: i32, cx: &mut Context<Self>) {
-    let typed = self.typed(cx);
-    let s = self.state.read(cx);
-    let all = found(&s.apps, &typed);
-    if all.is_empty() {
-      return;
-    }
     let at = self.search.at.map_or(0, |at| at as i32 + by);
-    let at = at.clamp(0, all.len() as i32 - 1) as usize;
-    // It is brought into view.
-    let (mut top, mut left) = (0.0, at + 1);
-    for line in lines(&all, typed.trim().is_empty()) {
-      if matches!(line, Line::App(_)) {
-        left -= 1;
-        if left == 0 {
-          break;
+    let is = self.with_lines(cx, |lines| {
+      let last = apps_of(lines).count().checked_sub(1)?;
+      let at = at.clamp(0, last as i32) as usize;
+      // It is brought into view.
+      let (mut top, mut left) = (0.0, at + 1);
+      for line in lines {
+        if matches!(line, Line::App(_)) {
+          left -= 1;
+          if left == 0 {
+            break;
+          }
         }
+        top += height(line);
       }
-      top += height(&line);
-    }
+      Some((at, top))
+    });
+    let Some((at, top)) = is else {
+      return;
+    };
     let now = -f32::from(self.listed.offset().y);
     let to = now.clamp(top + ITEM - LIST, top.max(0.0));
     if (to - now).abs() > 0.5 {
@@ -123,8 +195,6 @@ impl View {
   }
 
   pub(crate) fn app_rows(&mut self, t: &Theme, cx: &mut Context<Self>) -> Vec<Row> {
-    let typed = self.typed(cx);
-    let all = self.state.read(cx).apps.clone();
     let field = div()
       .h(px(34.))
       .px(px(10.))
@@ -143,17 +213,18 @@ impl View {
       }))
       .child(icon("search", 16.0, t.dim))
       .child(div().flex_1().min_w_0().child(self.search.field.clone()));
-    let found = found(&all, &typed);
-    let list = if found.is_empty() {
-      let words = match (all.is_empty(), self.state.read(cx).listed) {
+    let nothing = self.with_lines(cx, |lines| lines.is_empty());
+    let list = if nothing {
+      let s = self.state.read(cx);
+      let words = match (s.apps.is_empty(), s.listed) {
         (true, false) => "",
         (true, true) => "Windows didn't tell which apps there are",
-        _ => "No app is called that",
+        _ => "Nothing is called that",
       };
       let words = div().pt(px(40.)).w_full().text_center().child(words);
       words.text_color(t.dim).into_any_element()
     } else {
-      self.list(&found, typed.trim().is_empty(), t, cx)
+      self.list(t, cx)
     };
     let list = div().w(px(INNER)).h(px(LIST)).child(list);
     vec![
@@ -163,34 +234,42 @@ impl View {
   }
 
   /// Only those that are seen are drawn: there are hundreds.
-  fn list(&mut self, all: &[&App], letters: bool, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-    let lines = lines(all, letters);
-    let heights: Vec<f32> = lines.iter().map(height).collect();
+  fn list(&mut self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// The same, without what it was drawn from.
+    enum Is {
+      Letter(char),
+      Head(&'static str),
+      App(App),
+    }
     let down = -f32::from(self.listed.offset().y);
-    let (some, above, below) = seen(&heights, down, LIST);
-    let mut at = lines[..some.start]
-      .iter()
-      .filter(|l| matches!(l, Line::App(_)))
-      .count();
-    let shown = lines[some.clone()].iter().filter_map(|l| match l {
-      Line::App(app) => Some(app.id.clone()),
-      Line::Letter(_) => None,
+    let (lines, mut at, above, below) = self.with_lines(cx, |lines| {
+      let heights: Vec<f32> = lines.iter().map(height).collect();
+      let (some, above, below) = seen(&heights, down, LIST);
+      let at = apps_of(&lines[..some.start]).count();
+      let shown = lines[some].iter().map(|l| match l {
+        Line::Letter(c) => Is::Letter(*c),
+        Line::Head(name) => Is::Head(name),
+        Line::App(app) => Is::App((*app).clone()),
+      });
+      (shown.collect::<Vec<_>>(), at, above, below)
+    });
+    let shown = lines.iter().filter_map(|l| match l {
+      Is::App(app) => Some(face(&app.id).to_string()),
+      Is::Letter(_) | Is::Head(_) => None,
     });
     let shown: Vec<_> = shown.collect();
     self.state.update(cx, |s, _| s.look_for(&shown));
     let space = |h: f32| div().flex_none().h(px(h));
     let mut rows = vec![space(above).into_any_element()];
-    for line in &lines[some] {
+    let head = |name: SharedString| {
+      let head = div().flex_none().h(px(LETTER)).px(px(10.)).pt(px(8.));
+      head.text_color(t.faint).child(name).into_any_element()
+    };
+    for line in &lines {
       rows.push(match line {
-        Line::Letter(c) => div()
-          .flex_none()
-          .h(px(LETTER))
-          .px(px(10.))
-          .pt(px(8.))
-          .text_color(t.faint)
-          .child(c.to_string())
-          .into_any_element(),
-        Line::App(app) => {
+        Is::Letter(c) => head(c.to_string().into()),
+        Is::Head(name) => head((*name).into()),
+        Is::App(app) => {
           at += 1;
           self.item(app, self.search.at == Some(at - 1), t, cx)
         }
@@ -203,7 +282,7 @@ impl View {
   }
 
   pub(crate) fn picture(&self, id: &str, side: f32, t: &Theme, cx: &Context<Self>) -> AnyElement {
-    let known = self.state.read(cx).known.get(id);
+    let known = self.state.read(cx).known.get(face(id));
     let picture = known.and_then(|k| k.icon.at(side, self.monitor.scale));
     let picture = picture.map_or_else(
       || icon("program", side * 0.75, t.faint).into_any_element(),
@@ -228,9 +307,9 @@ impl View {
       .text_size(px(NAME))
       .child(self.picture(&app.id, ICON, t, cx))
       .child(div().flex_1().min_w_0().truncate().child(app.name.clone()))
-      .children(app.ours().then(|| {
-        let whose = div().text_size(px(SMALL)).text_color(t.faint);
-        whose.child("Winoxide")
+      .children(whose(app).map(|whose| {
+        let tag = div().flex_none().max_w(px(120.)).truncate();
+        tag.text_size(px(SMALL)).text_color(t.faint).child(whose)
       }));
     let (id, right) = (app.id.clone(), app.clone());
     let held = app.id.clone();
@@ -405,6 +484,9 @@ impl View {
     cx: &mut Context<Self>,
   ) {
     let app = app.clone();
+    if pages::is_page(&app.id) {
+      return;
+    }
     let (name, program) = (app.window(), app.program.clone());
     self.with_jumps(name, program, window, cx, move |v, jumps, window, cx| {
       let s = v.state.read(cx);
@@ -421,6 +503,16 @@ impl View {
           ..admin
         });
       }
+      // One of the files a search found.
+      let folder = is_file(&id).then(|| id.rsplit_once('\\')).flatten();
+      let folder = folder.filter(|_| s.apps.iter().all(|a| a.id != id));
+      rows.extend(folder.map(|(folder, _)| {
+        MenuItem::new(
+          "folder",
+          "Open its folder",
+          Do::Start(format!("{folder}\\")),
+        )
+      }));
       let here = s.board.has(&id);
       let folders = v.folder_rows(&id, cx);
       let on_bar = s.pins.iter().any(|p| p.app == name);
@@ -505,9 +597,34 @@ impl View {
   }
 }
 
+fn apps_of<'a>(lines: &'a [Line<'a>]) -> impl Iterator<Item = &'a App> {
+  lines.iter().filter_map(|l| match l {
+    Line::App(app) => Some(*app),
+    Line::Letter(_) | Line::Head(_) => None,
+  })
+}
+
+/// What an entry has its icon by.
+fn face(id: &str) -> &str {
+  if pages::is_page(id) {
+    pages::SETTINGS
+  } else {
+    id
+  }
+}
+
+/// Said beside a name: that it is one of ours, or the folder a file is in.
+fn whose(app: &App) -> Option<String> {
+  if app.ours() {
+    return Some("Winoxide".into());
+  }
+  let folder = is_file(&app.id).then(|| app.id.trim_end_matches('\\').rsplit('\\').nth(1));
+  folder.flatten().map(Into::into)
+}
+
 fn height(line: &Line) -> f32 {
   match line {
-    Line::Letter(_) => LETTER,
+    Line::Letter(_) | Line::Head(_) => LETTER,
     Line::App(_) => ITEM,
   }
 }

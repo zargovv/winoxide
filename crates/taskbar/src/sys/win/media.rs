@@ -8,10 +8,10 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_channel::Sender as Events;
 use windows::Foundation::TypedEventHandler;
@@ -39,6 +39,9 @@ use crate::sys::Event;
 
 /// How long anything is waited for.
 const PATIENCE: Duration = Duration::from_millis(1500);
+/// Windows' part may not be ready, as after a start: it is asked again after
+/// so long, and then twice as long each time.
+const AGAIN: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(120)];
 /// A new track says so several times in a row.
 const SETTLES: Duration = Duration::from_millis(60);
 /// Twice as large as it is shown, for dense screens.
@@ -85,10 +88,16 @@ impl Player {
         unsafe {
           let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        if let Err(e) = serve(&todo, &tell, &events, &there) {
+        let mut again = AGAIN[0];
+        while let Err(e) = serve(&todo, &tell, &events, &there) {
           eprintln!("taskbar: not told what plays: {e}");
+          // What was told last is no longer known.
+          let gone = events.send_blocking(Event::Media(Vec::new())).is_err();
+          if gone || stopped(&todo, again) {
+            break;
+          }
+          again = (again * 2).min(AGAIN[1]);
         }
-        // What was told last is no longer known.
         let _ = events.send_blocking(Event::Media(Vec::new()));
         // SAFETY: as above.
         unsafe { CoUninitialize() };
@@ -113,6 +122,18 @@ impl Drop for Player {
     self.asks = None;
     for thread in self.threads.drain(..) {
       let _ = thread.join();
+    }
+  }
+}
+
+/// Waits, unless it is told to stop.
+fn stopped(todo: &Receiver<Order>, wait: Duration) -> bool {
+  let until = Instant::now() + wait;
+  loop {
+    match todo.recv_timeout(until.saturating_duration_since(Instant::now())) {
+      Ok(Order::Stop) | Err(RecvTimeoutError::Disconnected) => return true,
+      Err(RecvTimeoutError::Timeout) => return false,
+      Ok(_) => {}
     }
   }
 }

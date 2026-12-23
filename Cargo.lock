@@ -1002,7 +1002,10 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "files-core",
+ "photos",
+ "settings",
  "windows 0.61.3",
+ "windows-numerics 0.2.0",
 ]
 
 [[package]]
@@ -3407,6 +3410,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
+name = "photos"
+version = "0.1.0"
+dependencies = [
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "picker"
 version = "0.1.0"
 dependencies = [
@@ -3892,6 +3902,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
 
 [[package]]
+name = "recorder"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "editor-core",
+ "files-core",
+ "serde",
+ "serde_json",
+ "settings",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4158,6 +4181,7 @@ name = "screen"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "lithe",
  "plugin",
  "raw-window-handle",
  "shutter-core",
@@ -4333,6 +4357,7 @@ dependencies = [
  "look",
  "lyon",
  "plugin",
+ "recorder",
  "resvg 0.45.1",
  "screen",
  "serde",
@@ -4340,6 +4365,7 @@ dependencies = [
  "settings",
  "shutter-core",
  "windows 0.61.3",
+ "words",
 ]
 
 [[package]]
@@ -4653,6 +4679,7 @@ name = "taskbar"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "files-core",
  "gpui",
  "gpui_platform",
  "icons",
@@ -4686,6 +4713,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "icons",
+ "settings",
  "windows 0.61.3",
 ]
 
@@ -5197,6 +5225,8 @@ dependencies = [
  "files-core",
  "image",
  "lithe",
+ "photos",
+ "settings",
  "windows 0.61.3",
  "windows-core 0.61.2",
 ]
@@ -5984,6 +6014,7 @@ dependencies = [
  "look",
  "picker",
  "plugin",
+ "recorder",
  "settings",
  "shutter",
  "taskbar",
@@ -6018,6 +6049,14 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "words"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "windows 0.61.3",
+]
 
 [[package]]
 name = "writeable"

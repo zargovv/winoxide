@@ -25,6 +25,9 @@ screen = { path = "crates/screen" }
 shutter = { path = "crates/shutter" }
 shutter-core = { path = "crates/shutter-core" }
 taskbar = { path = "crates/taskbar" }
+words = { path = "crates/words" }
+recorder = { path = "crates/recorder" }
+photos = { path = "crates/photos" }
 viewer = { path = "crates/viewer" }
 viewer-core = { path = "crates/viewer-core" }
 editor = { path = "crates/editor" }
@@ -82,6 +85,13 @@ codegen-backend = "llvm"
 codegen-backend = "llvm"
 
 [profile.dev.package.picker]
+codegen-backend = "llvm"
+
+[profile.dev.package.photos]
+codegen-backend = "llvm"
+[profile.dev.package.recorder]
+codegen-backend = "llvm"
+[profile.dev.package.words]
 codegen-backend = "llvm"
 
 [profile.dev.package.screen]

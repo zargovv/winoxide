@@ -7,6 +7,7 @@ use files_core::Entry;
 use files_core::groups::Group;
 use files_core::job::{Job, Offer};
 use files_core::order::Column;
+use files_core::past::Way;
 use files_core::path::crumbs;
 use files_core::pins::Edit;
 use files_core::views::View;
@@ -54,6 +55,10 @@ pub enum Do {
   Terminal(PathBuf),
   NewFolder,
   NewFile,
+  /// Goes to the folder it is in.
+  Locate(PathBuf),
+  /// Takes back what was done last, or does it again.
+  Undo(Way),
   Sort(Column),
   Group(Group),
   View(View),
@@ -308,9 +313,12 @@ impl Explorer {
       rows.extend(start_item(f, true));
     } else {
       // Videos and songs, together on one timeline.
-      if paths
-        .iter()
-        .all(|p| editor_core::is_media(p) || editor_core::is_project(p))
+      let mut picked = self.entries.iter().filter(|e| self.picked.has(&e.name));
+      let code = picked.any(files_core::Entry::is_typescript);
+      if !code
+        && paths
+          .iter()
+          .all(|p| editor_core::is_media(p) || editor_core::is_project(p))
       {
         rows.push(MenuItem::new("videos", "Edit", Do::Edit));
       }
@@ -319,6 +327,15 @@ impl Explorer {
         let pin = paths.first().and_then(|p| start_item(p, false));
         rows.extend(pin.map(MenuItem::apart));
       }
+    }
+    if let [one] = paths.as_slice()
+      && one.parent().is_some_and(|p| p != self.path)
+    {
+      rows.push(MenuItem::new(
+        "open",
+        "Open its folder",
+        Do::Locate(one.clone()),
+      ));
     }
     let copy = MenuItem::new("link", "Copy as path", Do::CopyPath(paths.clone()));
     let copy = copy.hint("Ctrl+Shift+C");
@@ -336,7 +353,7 @@ impl Explorer {
       strip: vec![
         MenuItem::new("cut", "Cut", Do::Cut),
         MenuItem::new("copy", "Copy", Do::Copy),
-        MenuItem::new("rename", "Rename", Do::Rename).enabled(!many),
+        MenuItem::new("rename", "Rename", Do::Rename),
         MenuItem::new("trash", "Delete", Do::Delete),
       ],
       rows,
@@ -395,17 +412,23 @@ impl Explorer {
         MenuItem::new("newfile", "New file", Do::NewFile).hint("Ctrl+Alt+N"),
         MenuItem::new("restart", "Refresh", Do::Refresh),
       ],
-      rows: vec![
-        view,
-        sort,
-        group,
-        MenuItem::new("hidden", hide, Do::Hidden).hint("Ctrl+H"),
-        MenuItem::new("terminal", "Open in Terminal", Do::Terminal(here.clone())).apart(),
-        self.pin_item(&here),
-        MenuItem::new("link", "Copy as path", Do::CopyPath(vec![here.clone()])),
-        MenuItem::new("info", "Properties", Do::Properties(vec![here])),
-        more(),
-      ],
+      rows: [
+        vec![
+          view,
+          sort,
+          group,
+          MenuItem::new("hidden", hide, Do::Hidden).hint("Ctrl+H"),
+        ],
+        undo_items(),
+        vec![
+          MenuItem::new("terminal", "Open in Terminal", Do::Terminal(here.clone())).apart(),
+          self.pin_item(&here),
+          MenuItem::new("link", "Copy as path", Do::CopyPath(vec![here.clone()])),
+          MenuItem::new("info", "Properties", Do::Properties(vec![here])),
+          more(),
+        ],
+      ]
+      .concat(),
     }
   }
 
@@ -590,6 +613,25 @@ fn elsewhere(folder: &Path) -> Vec<Item> {
   ]
 }
 
+/// What there is to undo and to redo, if anything.
+fn undo_items() -> Vec<Item> {
+  let ways = [
+    (Way::Back, "undo", "Ctrl+Z"),
+    (Way::Again, "redo", "Ctrl+Y"),
+  ];
+  let mut items: Vec<Item> = ways
+    .into_iter()
+    .filter_map(|(way, glyph, hint)| {
+      let label = crate::undo::label(way)?;
+      Some(MenuItem::new(glyph, label, Do::Undo(way)).hint(hint))
+    })
+    .collect();
+  if let Some(first) = items.first_mut() {
+    first.apart = true;
+  }
+  items
+}
+
 fn more() -> Item {
   MenuItem::new("more", "Show more options", Do::More)
     .hint("Shift+F10")
@@ -652,6 +694,8 @@ impl MenuHost for Explorer {
       }
       Do::NewFolder => self.new_folder(cx),
       Do::NewFile => self.new_file(cx),
+      Do::Undo(way) => self.go_through(way, cx),
+      Do::Locate(path) => self.locate(&path, cx),
       Do::Group(group) => self.group_by(group, cx),
       Do::Sort(column) => self.sort_by(column, cx),
       Do::View(view) => self.set_view(view, cx),

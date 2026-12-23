@@ -3,18 +3,20 @@
 
 use std::path::{Path, PathBuf};
 
-use editor_core::saved;
+use editor_core::wire::Tell;
+use editor_core::{History, Project, saved};
 use gpui::{AppContext as _, Context};
 use plugin::pick::{self, Wanted};
 
 use crate::app::Editor;
+use crate::leaving::Leaving;
 
 /// Where the project is kept, and whether it changed since.
 #[derive(Clone, Debug, Default)]
 pub struct Kept {
   pub file: Option<PathBuf>,
   /// The project as it was saved or opened, to tell a change by.
-  pub was: String,
+  pub was: Option<Project>,
 }
 
 /// A folder to start choosing in: the user's videos.
@@ -55,10 +57,11 @@ impl Editor {
       .map_or_else(videos, Path::to_path_buf)
   }
 
-  /// Asks which videos, songs or project to open.
+  /// Asks which videos, photos, songs or project to open.
   pub fn pick(&mut self, cx: &mut Context<Self>) {
     let kinds = editor_core::MEDIA
       .iter()
+      .chain(&editor_core::PHOTOS)
       .chain([&saved::EXTENSION])
       .map(|k| (*k).to_string())
       .collect();
@@ -75,10 +78,16 @@ impl Editor {
     );
   }
 
+  /// Nothing is on the timeline.
+  pub fn is_empty(&self) -> bool {
+    self.project.tracks.iter().all(|t| t.clips.is_empty())
+  }
+
   /// Whether it changed since it was saved or opened.
   pub fn is_unsaved(&self) -> bool {
-    let empty = self.project.tracks.iter().all(|t| t.clips.is_empty());
-    !(empty && self.kept.file.is_none()) && saved::write(&self.project) != self.kept.was
+    let kept = self.kept.was.as_ref();
+    let new = self.is_empty() && self.kept.file.is_none();
+    !new && !kept.is_some_and(|was| was.is_as(&self.project))
   }
 
   /// What the project is called.
@@ -96,52 +105,67 @@ impl Editor {
 
   /// Saves where it was saved, or asks where to the first time.
   pub fn save(&mut self, again: bool, cx: &mut Context<Self>) {
+    self.save_then(again, None, cx);
+  }
+
+  /// Saves, and then lets go of the window if it is `leaving`. If it can't be
+  /// saved, or the user doesn't say where, it stays.
+  pub fn save_then(&mut self, again: bool, leaving: Option<Leaving>, cx: &mut Context<Self>) {
     match self.kept.file.clone() {
-      Some(file) if !again => self.save_to(file, cx),
+      Some(file) if !again => self.save_to(file, leaving, cx),
       _ => {
         let name = format!("{}.{}", self.project_name(), saved::EXTENSION);
         let wanted = Wanted::Save { name };
         let near = self.near();
-        self.ask_explorer("Save the project", wanted, near, cx, |this, files, cx| {
+        let then = |this: &mut Self, files: Vec<PathBuf>, cx: &mut Context<Self>| {
           if let Some(file) = files.into_iter().next() {
-            this.save_to(file, cx);
+            this.save_to(file, leaving, cx);
           }
-        });
+        };
+        self.ask_explorer("Save the project", wanted, near, cx, then);
       }
     }
   }
 
   /// Saves there, for a demo: no question is asked.
   pub fn save_to_demo(&mut self, file: PathBuf, cx: &mut Context<Self>) {
-    self.save_to(file, cx);
+    self.save_to(file, None, cx);
   }
 
-  fn save_to(&mut self, file: PathBuf, cx: &mut Context<Self>) {
-    let text = saved::write(&self.project);
-    let (to, kept) = (file.clone(), text.clone());
-    let writing = cx.background_spawn(async move { std::fs::write(&to, kept) });
-    cx.spawn(async move |this, cx| {
+  fn save_to(&mut self, file: PathBuf, leaving: Option<Leaving>, cx: &mut Context<Self>) {
+    let project = self.project.clone();
+    let before = self.saving.take();
+    self.saving = Some(cx.spawn(async move |this, cx| {
+      // One after the other: the last one saved is what stays.
+      if let Some(before) = before {
+        before.await;
+      }
+      let (to, text) = (file.clone(), saved::write(&project));
+      let writing = cx.background_spawn(async move { settings::write_whole(&to, &text) });
       let done = writing.await;
       let _ = this.update(cx, |this, cx| match done {
         Ok(()) => {
           this.kept = Kept {
             file: Some(file),
-            was: text,
+            was: Some(project),
           };
           let name = this.project_name();
           this.say(format!("Saved {name}"), cx);
+          // It may have changed while it was written.
+          this.copy_soon(cx);
+          if let Some(leaving) = leaving {
+            this.left(leaving, cx);
+          }
         }
         Err(e) => this.say(format!("Not saved: {e}"), cx),
       });
-    })
-    .detach();
+    }));
   }
 
   /// Opens a project: here if nothing is on the timeline, otherwise in a
   /// window of its own.
   pub fn open_project(&mut self, file: PathBuf, cx: &mut Context<Self>) {
-    let empty = self.project.tracks.iter().all(|t| t.clips.is_empty());
-    if !empty {
+    if !self.is_empty() {
       crate::also(vec![file]);
       self.home.open("editor", true);
       return;
@@ -150,44 +174,52 @@ impl Editor {
     let reading = cx.background_spawn(async move {
       let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
       let mut project = saved::read(&text)?;
+      let was = project.clone();
       let missing = saved::find_moved(&mut project, &path);
-      Ok::<_, String>((project, text, missing))
+      Ok::<_, String>((project, was, missing))
     });
     cx.spawn(async move |this, cx| {
       let read = reading.await;
       let _ = this.update(cx, |this, cx| match read {
-        Ok((project, text, missing)) => this.opened(file, project, text, &missing, cx),
+        // Files found beside the project count as a change to be saved.
+        Ok((project, was, missing)) => {
+          this.opened(Some(file), project, Some(was), &missing, cx);
+        }
         Err(why) => this.say(format!("Not opened: {why}"), cx),
       });
     })
     .detach();
   }
 
-  fn opened(
+  /// A project comes onto the empty timeline. `was` is how it is in its file,
+  /// if it is in one.
+  pub fn opened(
     &mut self,
-    file: PathBuf,
-    project: editor_core::Project,
-    text: String,
+    file: Option<PathBuf>,
+    project: Project,
+    was: Option<Project>,
     missing: &[String],
     cx: &mut Context<Self>,
   ) {
-    let was = self.project.clone();
-    self.history.keep(&was);
+    // Nothing to go back to: an empty timeline saved over it would be lost
+    // work.
+    self.history = History::default();
     self.project = project;
-    // Files found beside the project count as a change to be saved.
-    let moved = saved::read(&text).is_ok_and(|p| p.sources != self.project.sources);
-    self.kept = Kept {
-      file: Some(file),
-      was: if moved {
-        text
-      } else {
-        saved::write(&self.project)
-      },
-    };
+    self.kept = Kept { file, was };
     self.known.clear();
-    let ids: Vec<u32> = self.project.sources.iter().map(|s| s.id).collect();
-    for id in ids {
+    let all: Vec<(u32, PathBuf)> = self
+      .project
+      .sources
+      .iter()
+      .map(|s| (s.id, s.path.clone()))
+      .collect();
+    for (id, path) in all {
       self.look_into(id);
+      // It may have been written anew since, or by a run that didn't know of
+      // pictures lying on their side.
+      let n = self.next_n();
+      self.refreshing.insert(n, id);
+      self.tell(Tell::Probe { n, path });
     }
     self.selected.clear();
     self.at = 0;

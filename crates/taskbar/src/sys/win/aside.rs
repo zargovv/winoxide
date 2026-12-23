@@ -80,6 +80,8 @@ enum Order {
   Lend,
   /// Keep this space free at the lower edge, for these windows of ours.
   Reserve(Vec<(isize, Bounds<f32>)>),
+  /// Explorer may have started anew, and knows of no space then.
+  New,
   Stop,
 }
 
@@ -96,6 +98,11 @@ pub struct Tell(Sender<Order>);
 impl Tell {
   pub fn shown(&self) {
     let _ = self.0.send(Order::Shown);
+  }
+
+  pub fn new_explorer(&self) {
+    let _ = self.0.send(Order::Shown);
+    let _ = self.0.send(Order::New);
   }
 }
 
@@ -312,7 +319,7 @@ fn stopped(todo: &Receiver<Order>, wait: Duration, later: &mut Vec<Order>) -> bo
     match todo.recv_timeout(left) {
       Ok(Order::Stop) | Err(RecvTimeoutError::Disconnected) => return true,
       Err(RecvTimeoutError::Timeout) => return false,
-      Ok(order @ Order::Reserve(_)) => later.push(order),
+      Ok(order @ (Order::Reserve(_) | Order::New)) => later.push(order),
       Ok(_) => {}
     }
   }
@@ -336,6 +343,8 @@ fn serve(todo: &Receiver<Order>, events: &Events<Event>) {
     let _ = events.send_blocking(Event::Aside);
   }
   let mut reserved: Vec<isize> = Vec::new();
+  let mut places = Vec::new();
+  let mut explorer = main_bar();
   let mut again: Vec<Instant> = Vec::new();
   let mut truces: Vec<Instant> = Vec::new();
   loop {
@@ -383,9 +392,20 @@ fn serve(todo: &Receiver<Order>, events: &Events<Event>) {
           break;
         }
       }
-      Order::Reserve(places) if touch => reserve(&mut reserved, &places),
+      Order::Reserve(wanted) if touch => {
+        places = wanted;
+        reserve(&mut reserved, &places);
+      }
+      Order::New if touch => {
+        let now = main_bar();
+        if now.is_some() && now != explorer {
+          explorer = now;
+          reserved.clear();
+          reserve(&mut reserved, &places);
+        }
+      }
       Order::Stop => break,
-      Order::Shown | Order::Lend | Order::Reserve(_) => {}
+      Order::Shown | Order::Lend | Order::Reserve(_) | Order::New => {}
     }
   }
   reserve(&mut reserved, &[]);

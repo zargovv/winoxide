@@ -77,6 +77,9 @@ struct Thumb {
   image: Option<Arc<RenderImage>>,
 }
 
+/// What the shortcut fields hold.
+type Assigned = Rc<RefCell<[Shortcut; 4]>>;
+
 pub struct Panel {
   app: WeakEntity<Shutter>,
   monitor: Monitor,
@@ -105,7 +108,7 @@ pub struct Panel {
   /// Settings: a field per shortcut from anywhere (`Shortcuts`' order).
   keys: Vec<Entity<ShortcutField>>,
   /// What they hold, for refusing one another's.
-  assigned: Rc<RefCell<[Shortcut; 3]>>,
+  assigned: Assigned,
   /// The language and theme the fields were last styled in.
   keys_look: Option<(crate::i18n::Lang, Hsla)>,
 }
@@ -222,11 +225,8 @@ fn make_window(
   cx: &mut Context<Shutter>,
 ) -> gpui::Task<gpui::Result<gpui::WindowHandle<Panel>>> {
   let me = cx.entity().downgrade();
-  let values = [&shortcuts.frame, &shortcuts.screen, &shortcuts.again].map(|s| Shortcut::parse(s));
-  let defaults = {
-    let d = Shortcuts::default();
-    [d.frame, d.screen, d.again].map(|s| Shortcut::parse(&s))
-  };
+  let values = shortcuts.all().map(Shortcut::parse);
+  let defaults = Shortcuts::default().all().map(Shortcut::parse);
   let mon = monitor.clone();
   let bounds = Bounds::new(
     point(
@@ -257,7 +257,7 @@ fn make_window(
   };
   cx.open_window(options, move |window, cx| {
     let assigned = Rc::new(RefCell::new(values.clone()));
-    let keys: Vec<Entity<ShortcutField>> = (0..3)
+    let keys: Vec<Entity<ShortcutField>> = (0..values.len())
       .map(|i| {
         let check = verdict(i, Rc::clone(&assigned));
         let value = values.get(i).cloned().unwrap_or_default();
@@ -598,7 +598,8 @@ impl Panel {
             match i {
               0 => k.frame = text,
               1 => k.screen = text,
-              _ => k.again = text,
+              2 => k.again = text,
+              _ => k.record = text,
             }
             a.settings_changed(cx);
           });
@@ -731,12 +732,24 @@ impl Panel {
       }),
     );
     col = col.child(Self::rule(t));
+    col = col.child(Self::heading(tx.recordings, t));
+    let paces = [30, 60].map(|n| format!("{n} {}", tx.a_second));
+    let paces = paces.each_ref().map(String::as_str);
+    let pace = usize::from(st.film.fps > 30);
+    col = col.child(self.seg("set.pace", &paces, pace, t, cx, |a, i, _| {
+      a.settings.film.fps = if i == 1 { 60 } else { 30 };
+    }));
+    let pointer = st.film.pointer;
+    col = col.child(
+      self.switch("set.film", tx.pointer_in_films, pointer, t, cx, |a| {
+        a.settings.film.pointer = !a.settings.film.pointer;
+      }),
+    );
+    col = col.child(Self::rule(t));
     col = col.child(Self::heading(tx.shortcuts, t));
     self.restyle_keys(t, cx);
-    for (i, label) in [tx.frame_something, tx.take_screen, tx.same_area]
-      .into_iter()
-      .enumerate()
-    {
+    let actions = [tx.frame_something, tx.take_screen, tx.same_area, tx.record];
+    for (i, label) in actions.into_iter().enumerate() {
       let Some(field) = self.keys.get(i) else {
         continue;
       };
@@ -1118,14 +1131,11 @@ pub fn feed_key(app: &mut Shutter, key: &gpui::Keystroke, cx: &mut Context<Shutt
 /// work: a key the hook can't see, another action's. A key alone that other
 /// apps use (Page Up, a letter) or one of Windows' own works, at a cost the
 /// user is told and confirms.
-fn verdict(
-  i: usize,
-  assigned: Rc<RefCell<[Shortcut; 3]>>,
-) -> impl Fn(&Shortcut) -> Verdict + 'static {
+fn verdict(i: usize, assigned: Assigned) -> impl Fn(&Shortcut) -> Verdict + 'static {
   move |s| {
     let tx = crate::i18n::tr();
     let taken = |what: &str| Verdict::Refuse(format!("{} {what}", tx.shortcut_taken).into());
-    let actions = [tx.frame_something, tx.take_screen, tx.same_area];
+    let actions = [tx.frame_something, tx.take_screen, tx.same_area, tx.record];
     let assigned = assigned.borrow();
     let others = assigned.iter().zip(actions).enumerate();
     let ours = others.filter(|(j, (other, _))| *j != i && !s.is_empty() && *other == s);

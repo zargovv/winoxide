@@ -157,7 +157,7 @@ fn start(
   shown: &Arc<AtomicU32>,
   process: &Process,
 ) -> io::Result<std::process::ChildStdin> {
-  let mut command = Command::new(std::env::current_exe()?);
+  let mut command = Command::new(settings::ours::file()?);
   command
     .arg(FLAG)
     .stdin(Stdio::piped())

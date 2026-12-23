@@ -61,8 +61,7 @@ impl Explorer {
       cx.listener(|this, e: &MouseDownEvent, _, cx| {
         // Rows stop this: only the empty part gets here.
         if !e.modifiers.control && !e.modifiers.shift {
-          this.picked.clear();
-          this.refresh_paths();
+          this.pick_none();
         }
         this.begin_sweep(e.position, this.picked.clone(), e.modifiers);
         cx.notify();
@@ -71,8 +70,7 @@ impl Explorer {
     .on_mouse_down(
       MouseButton::Right,
       cx.listener(|this, e: &MouseDownEvent, _, cx| {
-        this.picked.clear();
-        this.refresh_paths();
+        this.pick_none();
         this.open_menu(MenuOf::Folder, e.position, cx);
       }),
     )
@@ -147,8 +145,7 @@ impl Explorer {
             MouseButton::Right,
             cx.listener(|this, e: &MouseDownEvent, _, cx| {
               cx.stop_propagation();
-              this.picked.clear();
-              this.refresh_paths();
+              this.pick_none();
               this.open_menu(MenuOf::Folder, e.position, cx);
             }),
           ),
@@ -249,8 +246,12 @@ impl Explorer {
         let disk = title(self.path.ancestors().last().unwrap_or(&self.path));
         Some(format!("Waiting for {disk} to answer. You can go elsewhere meanwhile.").into())
       }
+      State::Ready if self.deep.is_looking() => {
+        Some(format!("Looking for “{}” in subfolders", self.query.trim()).into())
+      }
       State::Ready if !self.query.trim().is_empty() => {
-        Some(format!("Nothing here matches “{}”", self.query.trim()).into())
+        let query = self.query.trim();
+        Some(format!("Nothing here or in subfolders matches “{query}”").into())
       }
       State::Ready if !self.entries.is_empty() => Some("Only hidden files here".into()),
       State::Ready => Some("This folder is empty".into()),
@@ -476,7 +477,7 @@ impl Explorer {
     let (names, cut) = &self.on_clipboard;
     let (on, cut) = (names.contains(&entry.name), *cut);
     let p = self.m.spring(
-      Key::from(("kept", self.visit as usize)).join(&entry.label),
+      Key::from(("kept", self.visit as usize)).join(&entry.key()),
       f32::from(u8::from(on)),
       SpringCfg::SNAPPY,
     );
@@ -512,7 +513,7 @@ impl Explorer {
   pub fn cut_fade(&mut self, entry: &Entry) -> f32 {
     let cut = self.on_clipboard.1 && self.on_clipboard.0.contains(&entry.name);
     let p = self.m.spring(
-      Key::from(("cut", self.visit as usize)).join(&entry.label),
+      Key::from(("cut", self.visit as usize)).join(&entry.key()),
       f32::from(u8::from(cut)),
       SpringCfg::SNAPPY,
     );
@@ -523,11 +524,11 @@ impl Explorer {
     let t = self.theme;
     let faint = self.is_faint(&entry.name, entry.folder, entry.hidden);
     let path = self.path.join(&entry.name);
-    let key = format!("file:{}", entry.label);
+    let key = format!("file:{}", entry.key());
     let (hover, _) = hp(self, &key);
     let picked = self.picked.has(&entry.name);
     let lit = self.m.spring(
-      Key::from(("lit", self.visit as usize)).join(&entry.label),
+      Key::from(("lit", self.visit as usize)).join(&entry.key()),
       f32::from(u8::from(picked)),
       SpringCfg::SNAPPY,
     );
@@ -602,7 +603,8 @@ impl Explorer {
                 .children(self.badge(entry, 13.0)),
             )
             .child(name),
-        ),
+        )
+        .children(self.beside(entry).filter(|_| !renaming)),
     )
     .child(quiet(COLUMNS[0].2, modified.into()))
     .child(quiet(COLUMNS[1].2, kind))
@@ -697,6 +699,18 @@ impl Explorer {
       .into_any_element()
   }
 
+  /// Beside a name: what it was while it gets another, or where a search
+  /// found it, further down.
+  fn beside(&self, entry: &Entry) -> Option<gpui::Div> {
+    let text = match self.new_name(entry) {
+      Some(_) => format!("was {}", entry.label),
+      None => entry.place()?.into_owned(),
+    };
+    let line = div().flex_1().min_w_0().pl(px(12.)).truncate();
+    let line = line.text_size(px(12.)).text_color(self.theme.faint);
+    Some(line.child(text))
+  }
+
   pub fn name(&self, entry: &Entry) -> AnyElement {
     let t = self.theme;
     if let Some(r) = self.renaming.as_ref().filter(|r| r.name == entry.name) {
@@ -716,10 +730,12 @@ impl Explorer {
         .child(div().flex_1().min_w_0().child(r.field.clone()))
         .into_any_element();
     }
+    let new = self.new_name(entry);
     div()
       .min_w_0()
       .truncate()
-      .child(entry.label.clone())
+      .when(new.is_some(), |d| d.text_color(t.accent))
+      .child(new.unwrap_or(&entry.label).clone())
       .into_any_element()
   }
 }

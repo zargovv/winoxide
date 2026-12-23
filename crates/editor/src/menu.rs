@@ -1,9 +1,9 @@
 //! What can be done by the menus and by keys: to clips, and to the export.
 
 use editor_core::wire::Format;
-use editor_core::{Clip, SECOND, Us};
+use editor_core::{Clip, Place, SECOND, Us};
 use gpui::{Context, KeyDownEvent, Pixels, Point, Window};
-use look::{Contents, Mark, MenuHost, MenuItem, Menus, Pressed};
+use look::{AskHost as _, Contents, Mark, MenuHost, MenuItem, Menus, Pressed, Reply};
 
 use crate::app::Editor;
 use crate::export::{Choice, HEIGHTS, LIMITS};
@@ -14,6 +14,23 @@ const GAINS: [f32; 7] = [12.0, 6.0, 3.0, 0.0, -3.0, -6.0, -12.0];
 const FADES: [i64; 5] = [0, 5, 10, 20, 40];
 /// A frame, for the arrow keys.
 const FRAME: Us = SECOND / 30;
+/// The shapes a project's frame can be given.
+const SHAPES: [(&str, Option<(u32, u32)>); 5] = [
+  ("As the first video", None),
+  ("Wide, 16:9", Some((16, 9))),
+  ("Tall, 9:16", Some((9, 16))),
+  ("Square, 1:1", Some((1, 1))),
+  ("Classic, 4:3", Some((4, 3))),
+];
+
+/// Where in the frame a picture can be put at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Put {
+  Fill,
+  Whole,
+  Corner,
+  Usual,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Do {
@@ -25,6 +42,9 @@ pub enum Do {
   FadeIn(Us),
   FadeOut(Us),
   Unlink,
+  Put(Put),
+  Words,
+  Shape(Option<(u32, u32)>),
   Format(Format),
   Height(u32),
   Most(u64),
@@ -77,7 +97,11 @@ impl Editor {
       MenuItem::new("trash", "Delete", Do::Delete).enabled(some),
       MenuItem::new("level", "Usual loudness", Do::Normalize).enabled(some),
     ];
-    let gain = first.as_ref().map_or(0.0, |c| c.gain);
+    let sounds = self.project.sounds(&ids);
+    let gain = sounds
+      .first()
+      .and_then(|id| self.project.clip(*id))
+      .map_or(0.0, |(_, c)| c.gain);
     let volume = GAINS
       .iter()
       .map(|g| MenuItem {
@@ -98,6 +122,23 @@ impl Editor {
         .collect()
     };
     let linked = first.as_ref().is_some_and(|c| c.link.is_some());
+    let is_title = first.as_ref().is_some_and(|c| c.title.is_some());
+    let place = if is_title {
+      MenuItem::new("text", "Change the words", Do::Words)
+        .hint("Enter")
+        .apart()
+    } else {
+      let ways = [
+        ("Fill the frame", Put::Fill),
+        ("Show all of it", Put::Whole),
+        ("Small, in the corner", Put::Corner),
+        ("As it was", Put::Usual),
+      ];
+      let ways = ways.map(|(name, to)| MenuItem::new("", name, Do::Put(to)));
+      leads("large", "Place in the frame".into(), ways.into())
+        .enabled(!self.pictures(&ids).is_empty())
+        .apart()
+    };
     let rows = vec![
       MenuItem::new("trash", "Delete and close the gap", Do::Ripple)
         .hint("Shift+Del")
@@ -107,8 +148,9 @@ impl Editor {
         format!("Volume: {}", gain_name((gain * 10.0).round() / 10.0)),
         volume,
       )
-      .enabled(some)
+      .enabled(!sounds.is_empty())
       .apart(),
+      place,
       leads(
         "fade",
         "Fade in".into(),
@@ -129,9 +171,18 @@ impl Editor {
     cx.notify();
   }
 
-  /// The export's choices, then Export itself.
   /// What can be done with the project as a whole, under its name.
   pub fn project_menu(&mut self, cx: &mut Context<Self>) {
+    let now = self.project.shape;
+    let named = SHAPES.iter().find(|(_, s)| *s == now);
+    let label = named.map_or("its own", |(n, _)| *n);
+    let shapes = SHAPES
+      .iter()
+      .map(|(name, shape)| MenuItem {
+        mark: Mark::Tick(*shape == now),
+        ..MenuItem::new("", *name, Do::Shape(*shape))
+      })
+      .collect();
     let mut rows = vec![
       MenuItem::new("open", "Open…", Do::Open).hint("Ctrl+O"),
       MenuItem::new("save", "Save", Do::Save).hint("Ctrl+S"),
@@ -139,6 +190,7 @@ impl Editor {
       MenuItem::new("plus", "New project", Do::New)
         .hint("Ctrl+N")
         .apart(),
+      leads("large", format!("Shape: {}", label.to_lowercase()), shapes).apart(),
     ];
     if self.kept.file.is_some() {
       rows.push(MenuItem::new("folder", "Show in Explorer", Do::ShowProject));
@@ -152,6 +204,7 @@ impl Editor {
     cx.notify();
   }
 
+  /// The export's choices, then Export itself.
   pub fn export_menu(&mut self, cx: &mut Context<Self>) {
     let contents = self.export_contents();
     let button = self.export_cell.get();
@@ -221,10 +274,17 @@ impl Editor {
       Do::Delete => self.remove(false, cx),
       Do::Ripple => self.remove(true, cx),
       Do::Normalize => self.normalize(cx),
-      Do::Gain(g) => self.change(|p| p.change(&ids, |c| c.gain = g), cx),
+      Do::Gain(g) => self.change(|p| p.set_gain(&ids, g), cx),
       Do::FadeIn(t) => self.change(|p| p.change(&ids, |c| c.fade_in = t.min(c.len / 2)), cx),
       Do::FadeOut(t) => self.change(|p| p.change(&ids, |c| c.fade_out = t.min(c.len / 2)), cx),
       Do::Unlink => self.change(|p| p.unlink(&ids), cx),
+      Do::Put(to) => self.put_at(to, cx),
+      Do::Words => {
+        self.selected = ids;
+        self.name_now = true;
+        cx.notify();
+      }
+      Do::Shape(shape) => self.change(|p| p.shape = shape, cx),
       Do::Format(f) => {
         self.choose(|c| c.format = f, cx);
         return self.reopen_export(cx);
@@ -260,6 +320,15 @@ impl Editor {
     false
   }
 
+  fn put_at(&mut self, to: Put, cx: &mut Context<Self>) {
+    match to {
+      Put::Fill => self.put(|p, whole, frame| p.filling(true, whole, frame), cx),
+      Put::Whole => self.put(|p, whole, frame| p.filling(false, whole, frame), cx),
+      Put::Corner => self.put(Place::in_corner, cx),
+      Put::Usual => self.put(|_, _, _| Place::default(), cx),
+    }
+  }
+
   /// The export menu stays, showing the choice made.
   fn reopen_export(&mut self, cx: &mut Context<Self>) -> bool {
     let now = self.export_contents();
@@ -282,8 +351,32 @@ impl Editor {
   pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     let keys = &e.keystroke;
     let held = keys.modifiers;
+    match self.asked.key(&keys.key, e.is_held) {
+      Reply::Ignored => {}
+      Reply::Taken => {
+        cx.stop_propagation();
+        return cx.notify();
+      }
+      Reply::Yes(answer) => {
+        cx.stop_propagation();
+        self.agreed(answer, window, cx);
+        return cx.notify();
+      }
+    }
     if held.alt || held.platform {
       return;
+    }
+    if self.is_naming(window, cx) {
+      // What is typed is the title's, but for what is about the project.
+      let ours = held.control && matches!(keys.key.as_str(), "s" | "o" | "n" | "e");
+      if keys.key == "escape" {
+        window.focus(&self.focus, cx);
+        cx.stop_propagation();
+        return cx.notify();
+      }
+      if !ours {
+        return;
+      }
     }
     match self.menus.key(&keys.key) {
       Pressed::Ignored => {}
@@ -324,6 +417,11 @@ impl Editor {
       "space" => self.toggle_play(cx),
       "s" => self.split(cx),
       "l" => self.normalize(cx),
+      "t" => self.add_title(cx),
+      "enter" => {
+        self.name_now = true;
+        cx.notify();
+      }
       "n" => {
         self.snapping = !self.snapping;
         cx.notify();

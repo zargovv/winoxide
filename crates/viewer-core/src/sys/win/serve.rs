@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
+use photos::{Photo, Reader, fitted, largest};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Power::{
   ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
@@ -14,12 +15,11 @@ use windows::core::Error;
 use super::film::{Film, Films, NO_CODEC, Went};
 use super::keep::{self, Goal, Shot};
 use super::moving::Moving;
-use super::photo::{Photo, Reader, largest};
 use super::stage::{Shared, Stage};
 use crate::helper::{Voice, Word, latest};
+use crate::is_video;
 use crate::player::WHOLE;
 use crate::wire::{Facts, Kind, Said, Sound, Tell};
-use crate::{fitted, is_video};
 
 /// How many photos are read before they are asked for.
 const AHEAD: usize = 4;
@@ -121,12 +121,15 @@ impl Show<'_> {
         return Ok(None);
       }
       Now::Moving { moving, .. } => {
-        let left = moving.due.saturating_duration_since(Instant::now());
-        return match heard.recv_timeout(left) {
-          Ok(word) => Ok(Some(word)),
-          Err(RecvTimeoutError::Timeout) => Ok(None),
-          Err(RecvTimeoutError::Disconnected) => Err(RecvError),
-        };
+        if let Some(due) = moving.due {
+          let left = due.saturating_duration_since(Instant::now());
+          return match heard.recv_timeout(left) {
+            Ok(word) => Ok(Some(word)),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(RecvError),
+          };
+        }
+        true
       }
       Now::Photo { .. } => self.soon.is_empty(),
       Now::Nothing | Now::Film(_) => true,
@@ -381,7 +384,7 @@ impl Show<'_> {
           Ok(())
         }
       }
-      Now::Moving { moving, slots, at } if moving.due <= Instant::now() => {
+      Now::Moving { moving, slots, at } if moving.due.is_some_and(|due| due <= Instant::now()) => {
         let next = moving.turn();
         next.map_or(Ok(()), |bgra| {
           *at = (*at + 1) % slots.len();

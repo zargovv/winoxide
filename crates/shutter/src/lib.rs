@@ -4,7 +4,9 @@
 
 mod app;
 mod assets;
+mod bar;
 mod dock;
+mod film;
 mod i18n;
 mod overlay;
 mod paint;
@@ -31,11 +33,12 @@ const FRAME: &str = "frame";
 const SOON: &str = "soon";
 const SCREEN: &str = "screen";
 const AGAIN: &str = "again";
+const RECORD: &str = "record";
 const PICTURES: &str = "pictures";
 const FOLDER: &str = "folder";
 const SETTINGS: &str = "settings";
 /// Its shortcuts, in the order of [`Shortcuts`].
-const KEYS: [&str; 3] = ["frame-keys", "screen-keys", "again-keys"];
+const KEYS: [&str; 4] = ["frame-keys", "screen-keys", "again-keys", "record-keys"];
 
 impl Plugin for Screenshots {
   fn about(&self) -> About {
@@ -47,6 +50,11 @@ impl Plugin for Screenshots {
     let settings = platform::load_settings();
     let text = |keys: &str| keys::text(&lithe::Shortcut::parse(keys));
     let on = &settings.shortcuts;
+    let (glyph, record) = if film::rolls() {
+      ("stop", en.stop_recording)
+    } else {
+      ("record", en.record)
+    };
     vec![
       Control::act(FRAME, "aperture", en.frame_something).hint(text(&on.frame)),
       Control::act(SOON, "timer", en.frame_in_3),
@@ -54,6 +62,7 @@ impl Plugin for Screenshots {
       Control::act(AGAIN, "repeat", en.same_area)
         .hint(text(&on.again))
         .enabled(settings.last_frame.is_some()),
+      Control::act(RECORD, glyph, record).hint(text(&on.record)),
       Control::act(PICTURES, "roll", en.recent).apart(),
       Control::act(FOLDER, "folder", en.open_folder),
       Control::act(SETTINGS, "settings", en.settings),
@@ -63,7 +72,7 @@ impl Plugin for Screenshots {
   fn keys(&self) -> Vec<Keys> {
     let en = &i18n::EN;
     let (now, usual) = (platform::load_settings().shortcuts, Shortcuts::default());
-    let names = [en.frame_something, en.take_screen, en.same_area];
+    let names = [en.frame_something, en.take_screen, en.same_area, en.record];
     let each = KEYS.into_iter().zip(names);
     let each = each.zip(now.all().into_iter().zip(usual.all()));
     let each = each.map(|((id, label), (now, usual))| Keys {
@@ -147,6 +156,7 @@ impl Shutter {
       FRAME => self.start(cx),
       SCREEN => self.event(&Event::Hotkey(Hotkey::Screen), cx),
       AGAIN => self.again(cx),
+      RECORD => self.record_key(cx),
       SOON => Self::start_in(3, cx),
       PICTURES => panel::toggle(self, Page::Pictures, platform::cursor_pos(), cx),
       SETTINGS => panel::toggle(self, Page::Settings, platform::cursor_pos(), cx),

@@ -6,15 +6,18 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SYSTEM_INFORMATION_CLASS};
-use windows::Win32::Foundation::{HWND, LPARAM, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING};
+use windows::Win32::Foundation::{
+  HWND, LPARAM, NTSTATUS, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
+};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::FileSystem::{GetLogicalDrives, QueryDosDeviceW};
 use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::Threading::GetActiveProcessorGroupCount;
 use windows::Win32::UI::WindowsAndMessaging::{
-  EnumWindows, FindWindowExW, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongW,
-  GetWindowThreadProcessId, InternalGetWindowText, IsHungAppWindow, IsWindowVisible,
-  WS_EX_TOOLWINDOW,
+  EnumWindows, FindWindowExW, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetShellWindow, GetWindow,
+  GetWindowLongW, GetWindowThreadProcessId, InternalGetWindowText, IsHungAppWindow,
+  IsWindowVisible, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, PWSTR, w};
 
@@ -26,6 +29,19 @@ const PROCESSES: SYSTEM_INFORMATION_CLASS = SYSTEM_INFORMATION_CLASS(5);
 const PROCESSORS: SYSTEM_INFORMATION_CLASS = SYSTEM_INFORMATION_CLASS(8);
 /// A process's path by its id, without opening it: protected ones answer too.
 const PROCESS_PATH: SYSTEM_INFORMATION_CLASS = SYSTEM_INFORMATION_CLASS(88);
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+  /// Like the one without "Ex", with something more to go by.
+  fn NtQuerySystemInformationEx(
+    class: SYSTEM_INFORMATION_CLASS,
+    by: *const c_void,
+    by_len: u32,
+    out: *mut c_void,
+    len: u32,
+    used: *mut u32,
+  ) -> NTSTATUS;
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -98,6 +114,7 @@ impl Sampler {
         .collect(),
       procs,
       windows: windows(),
+      shell: shell(),
       cpu: cores.iter().sum::<f32>() / cores.len().max(1) as f32,
       cores,
       memory: memory(),
@@ -190,13 +207,22 @@ fn drives() -> Vec<(String, String)> {
     .collect()
 }
 
+/// Windows has processors in groups of up to 64, and tells of one at a time.
 fn processor_times() -> Vec<(i64, i64)> {
+  // SAFETY: a plain query.
+  let groups = unsafe { GetActiveProcessorGroupCount() }.max(1);
+  (0..groups).flat_map(times_of).collect()
+}
+
+fn times_of(group: u16) -> Vec<(i64, i64)> {
   let mut times = [ProcessorTimes::default(); 256];
   let mut used = 0u32;
-  // SAFETY: the size given is the array's.
+  // SAFETY: the sizes given are the array's and the number's.
   let status = unsafe {
-    NtQuerySystemInformation(
+    NtQuerySystemInformationEx(
       PROCESSORS,
+      (&raw const group).cast(),
+      size_of::<u16>() as u32,
       times.as_mut_ptr().cast(),
       size_of_val(&times) as u32,
       &raw mut used,
@@ -229,6 +255,14 @@ fn memory() -> Memory {
     paged_pool: bytes(info.KernelPaged),
     nonpaged_pool: bytes(info.KernelNonpaged),
   }
+}
+
+/// The process of the desktop, which is Windows Explorer's.
+pub(super) fn shell() -> Option<u32> {
+  let mut process = 0;
+  // SAFETY: writes one number.
+  unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&raw mut process)) };
+  (process != 0).then_some(process)
 }
 
 /// The windows a person would call an app, by process. Nothing here sends

@@ -2,13 +2,15 @@
 //! window thread of its own in this process (see `plugin`).
 //!
 //! What can hang or needs admin rights runs in processes of their own, which
-//! are this same program: `--work` (`files_core::helper`), `--look`
-//! (`files_core::looks`), `--perform`
-//! (`tasks_core::action`) and `--guard` ([`guard`]).
+//! are this same program ([`helper`] has them all): file work and drags, what
+//! looks at files, what reads photos and videos, what reads and writes media,
+//! what records the screen, what ends processes as an administrator, and
+//! [`guard`].
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod apps;
+mod crash;
 mod guard;
 mod popup;
 mod shell;
@@ -47,6 +49,8 @@ const ICONS: lithe::assets::Files = glyphs!(
   "screen" in "shutter/icons",
   "repeat" in "shutter/icons",
   "timer" in "shutter/icons",
+  "record" in "shutter/icons",
+  "stop" in "shutter/icons",
   "roll" in "shutter/icons",
   "folder" in "shutter/icons",
   "settings" in "shutter/icons",
@@ -55,6 +59,8 @@ const ICONS: lithe::assets::Files = glyphs!(
   "kept" in "icons",
   "picker" in "picker",
   "keys" in "icons",
+  "info" in "icons",
+  "copy" in "icons",
 );
 
 /// Puts Windows' own taskbar back, whatever happened to us.
@@ -71,7 +77,9 @@ fn helper(args: &[OsString]) -> Option<ExitCode> {
     files_core::looks::FLAG => files_core::looks::serve(),
     viewer_core::helper::FLAG => viewer_core::helper::serve(),
     editor_core::helper::FLAG => editor_core::helper::serve(),
-    tasks_core::action::FLAG => return Some(tasks::perform(&text())),
+    recorder::helper::FLAG => recorder::helper::serve(),
+    // Its number is Windows' own: more than an `ExitCode` holds.
+    tasks_core::action::FLAG => std::process::exit(tasks::perform(&text()) as i32),
     guard::FLAG => guard::serve(&text()),
     RESTORE => taskbar::put_back(),
     _ => return None,
@@ -81,9 +89,14 @@ fn helper(args: &[OsString]) -> Option<ExitCode> {
 
 fn main() -> ExitCode {
   let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+  let part = args
+    .first()
+    .filter(|a| a.as_encoded_bytes().starts_with(b"--"));
+  crash::listen(&part.map_or("Winoxide".into(), |a| a.to_string_lossy()));
   if let Some(code) = helper(&args) {
     return code;
   }
+  settings::ours::note();
   let wish = Wish::of(&args);
   if let Wish::After(process) = wish {
     sys::wait_for(process);
@@ -104,6 +117,12 @@ fn main() -> ExitCode {
     .with_quit_mode(QuitMode::Explicit)
     .run(move |cx: &mut App| {
       lithe::platform::steady_text(cx);
+      // Windows logs off, and we end in the middle of this.
+      cx.on_app_quit(|_| {
+        let_go();
+        async {}
+      })
+      .detach();
       let tray = Tray::start("Winoxide", "Winoxide", move |e| {
         let _ = tx.send_blocking(Event::Tray(e));
       });
@@ -121,7 +140,10 @@ fn main() -> ExitCode {
             // Not before the icon is there.
             cx.background_executor().timer(Duration::from_secs(1)).await;
             let (title, body) = match wish {
-              Wish::Again => ("Winoxide stopped unexpectedly", "It was started again."),
+              Wish::Again => (
+                "Winoxide stopped unexpectedly",
+                "It was started again. What is known about it is in its menu, under About.",
+              ),
               Wish::Bare => (
                 "Winoxide kept stopping",
                 "What runs in the background, such as Shutter or the taskbar, was left off this time. Its menu turns it on.",
@@ -141,8 +163,13 @@ fn main() -> ExitCode {
       })
       .detach();
     });
-  // The taskbar has no time to end by itself when all of it ends.
+  let_go();
+  ExitCode::SUCCESS
+}
+
+/// Puts back what is Windows'. The taskbar has no time to end by itself when
+/// all of it ends.
+fn let_go() {
   taskbar::put_back_by(std::process::id());
   cursor::let_go();
-  ExitCode::SUCCESS
 }

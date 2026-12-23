@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder as _, ImageResult};
+use photos::Reader;
 use windows::Win32::Foundation::{GlobalFree, HANDLE};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::DataExchange::{
@@ -20,7 +21,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Error, Result, w};
 
-use super::photo::Reader;
 use super::serve::explain;
 use crate::helper::{Word, kept};
 use crate::kept::{bitmap, is_solid, name, plain};

@@ -11,6 +11,7 @@ mod pulse;
 mod scene;
 pub mod shelf;
 mod sign;
+pub mod unsaved;
 
 use gpui::{AnyWindowHandle, Task};
 use lithe::Shortcut;

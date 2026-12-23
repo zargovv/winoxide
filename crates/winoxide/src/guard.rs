@@ -7,8 +7,8 @@
 
 use std::time::Duration;
 
-use crate::sys;
 use crate::wish::{AGAIN, BARE, Wish};
+use crate::{crash, sys};
 
 pub const FLAG: &str = "--guard";
 /// A run that ends sooner than this after a crash hasn't recovered from it.
@@ -47,6 +47,9 @@ pub fn serve(args: &[String]) {
   let Some(code) = code else {
     return;
   };
+  if crashed(code) {
+    crash::ended(code, began.elapsed());
+  }
   let was = args.get(2).map(String::as_str);
   if let Some(how) = next(code, began.elapsed(), was) {
     let _ = sys::start_ourselves(&[how]);

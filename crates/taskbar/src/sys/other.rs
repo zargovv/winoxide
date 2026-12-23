@@ -235,7 +235,7 @@ impl WinKey {
   pub fn start(_events: Events<Event>) -> std::io::Result<Self> {
     Ok(Self)
   }
-  pub fn ask(_on: bool) {}
+  pub fn ask(_start: bool, _digits: bool) {}
 }
 
 impl Drop for WinKey {

@@ -150,7 +150,7 @@ impl Drop for Eye {
 
 impl Eye {
   fn open() -> io::Result<Self> {
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = Command::new(settings::ours::file()?);
     command
       .arg(FLAG)
       .stdin(Stdio::piped())

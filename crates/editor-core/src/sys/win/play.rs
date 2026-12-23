@@ -44,7 +44,7 @@ impl Playing {
         let dry = std::env::var_os("EDITOR_DRY").is_some();
         if dry || speakers(&project, from, &s, &c).is_err() {
           // Without speakers, time goes on all the same.
-          silent(from, &s, &c);
+          silent(c.load(Ordering::Relaxed), &s, &c);
         }
       })
       .ok();

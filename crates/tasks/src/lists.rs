@@ -197,12 +197,14 @@ impl Tasks {
       _ if self.working.contains(&s.name) => (t.accent, "Working…"),
       ServiceState::Running => (t.good, "Running"),
       ServiceState::Stopped => (t.faint.opacity(0.6), "Stopped"),
+      ServiceState::Paused => (t.faint, "Paused"),
       ServiceState::Between => (t.accent, "Changing"),
     };
     let verbs: &[(Verb, &str)] = match s.state {
       _ if self.working.contains(&s.name) => &[],
       ServiceState::Running => &[(Verb::Restart, "restart"), (Verb::Stop, "stop")],
       ServiceState::Stopped => &[(Verb::Start, "play")],
+      ServiceState::Paused => &[(Verb::Start, "play"), (Verb::Stop, "stop")],
       ServiceState::Between => &[],
     };
     let mut buttons = div()

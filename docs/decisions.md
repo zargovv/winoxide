@@ -460,5 +460,55 @@ still hold us.
     is there now. 3 s and 30 s after the start we show what is there and never reached us. Both are only
     read; if Windows changes the list, we are where we were. One its program keeps hidden is in the list
     only if it was ever shown. What isn't known is how such an icon is pressed: a left click brings up its
-    program's window, and otherwise we say so. As soon as the program changes its icon, it is told that we
-    don't have it, and most add it anew then, with everything.
+    program's window, and otherwise we say so. Each time the program changes the icon, it is told that we
+    don't have it, until it has said how it is pressed: most add it anew then, with everything.
+141. **File work can be taken back.** Windows' engine tells of every file what became of it, and that is
+    remembered (`past.rs`; 50 deeds, for all windows together, as long as Winoxide runs). `Ctrl+Z` is one
+    more job of the engine: back to where it was, out of the Recycle Bin, or a new copy into it. Nothing is
+    ever erased by that, and what took another file's place stays and is told of, as the other one is gone.
+142. **A search goes on in the folders within.** Names only, read from the disk by a thread as the search
+    is typed: no index of ours, and Windows' is switched off on many computers. What is in the folder itself
+    is there at once, the rest joins in a group of its own, each with the way to it; 2,000 at most.
+143. **Several files are renamed at once** in one line at the bottom, not in a window: what is found
+    becomes what is typed, `#` counts, and the list shows the new names meanwhile. Names that would clash or
+    aren't allowed are said before anything is done, and names that trade places go by way of others.
+144. **Start finds settings and files too.** The pages of Windows' settings have documented addresses, but no
+    list: `pages.rs` is ours. Files are those in the user's own folders, by name, read when something is first
+    looked for; hidden ones, `AppData` and folders that begin with a dot are left out: apps would be buried
+    under what programs keep there.
+145. **Progress and badges reach us with the icons.** Programs tell Explorer through the same window that
+    their tray icons go to (33), which is ours while the bar is on: each is passed on as before, and shown.
+    None of it is documented: a message that looks different one day is passed on and shows nothing.
+146. **Windows+1 to 9 open the apps on our bar**, by the same hook as the Windows key (116), with the same
+    rule: what Windows couldn't be kept from is not done twice. It can be switched off.
+147. **A window where nothing happens costs nothing.** gpui asked every window to paint with every frame of
+    the screen, for ever. Now it is asked when it has something to paint (lithe, `PATCHES.md`), and the
+    taskbar at rest went from about 5 % of one core on three screens to nothing measurable.
+148. **A recording is made in a process of its own** (`crates/recorder`), as drivers of graphics cards and
+    of sound take part in it: one that crashes takes only that with it, and if Winoxide goes, what was
+    recorded is still put into its file. Pictures come from Windows' own capture, which leaves out our bar
+    and the line around the part, and stay on the graphics card up to the encoder. Where
+    Windows insists on it (Windows 10, or Windows 11's privacy settings), a yellow line around the screen says
+    that it is captured; we ask for none and leave it there if so.
+    The file always has a track of sound, silent while none is wanted, so that sound can be switched on in
+    the middle. The microphone is off until it is chosen.
+149. **Text in pictures is read by Windows, on this computer.** Nothing is sent anywhere. It reads one
+    language at a time and doesn't say how sure it is, so each of the user's is tried and what came out
+    says which it was (`crates/words`).
+150. **The Editor lays pictures over each other itself** (`compose.rs`), in the form encoders take, with
+    the same lines for the preview and the file: what is seen is what is exported. A clip's place is kept as
+    shares of the frame and its cut as shares of the picture, so a small preview, a large file and another
+    shape of the frame agree. Titles are drawn by Windows' own text engine, once for each size, and are then
+    pictures like others.
+151. **What isn't saved isn't lost.** Closing the Editor or quitting Winoxide asks first; a window that
+    doesn't answer in 2 s can't ask either and isn't waited for. A copy of an unsaved project is kept beside
+    our settings and comes back after a crash or when Windows logs off, which isn't held up. Projects and
+    exports are written beside their place and put there once they are whole.
+152. **Who has a file open is asked of Windows' Restart Manager**, as installers do. It is documented, needs
+    no rights and looks into no process. Task Manager only asks: nothing is closed by it. A folder stands
+    for the first 1,000 files in it.
+153. **Crashes are noted for the user, not sent.** `crashes.txt` beside the settings has when, which part
+    and where in the code, 64 KB at most; "About" in the menu leads there.
+154. **A helper is of the same version as its window.** Put over a copy that runs, a new version would be
+    started as its helper and the two might not understand each other. So whoever starts one looks whether
+    the file is still the one we were started from, and says that Winoxide has to be started again.

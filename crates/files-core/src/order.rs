@@ -5,6 +5,7 @@ use std::iter::Peekable;
 use std::str::Chars;
 
 use crate::Entry;
+use crate::search::Query;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Column {
@@ -100,11 +101,11 @@ pub fn arrange(entries: &mut [Entry], sort: Sort) {
 /// The entries to show, by index.
 #[must_use]
 pub fn shown(entries: &[Entry], query: &str, hidden: bool) -> Vec<usize> {
-  let q = query.trim().to_lowercase();
+  let q = Query::new(query);
   entries
     .iter()
     .enumerate()
-    .filter(|(_, e)| (hidden || !e.hidden) && (q.is_empty() || e.label.to_lowercase().contains(&q)))
+    .filter(|(_, e)| (hidden || !e.hidden) && q.takes(&e.label))
     .map(|(i, _)| i)
     .collect()
 }

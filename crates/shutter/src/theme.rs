@@ -37,6 +37,17 @@ pub fn darkroom() -> Theme {
   }
 }
 
+/// The darkroom while something is recorded, or framed for it: its light is
+/// red.
+#[must_use]
+pub fn filming() -> Theme {
+  Theme {
+    accent: c(0xFF6054),
+    on_accent: c(0x240705),
+    ..darkroom()
+  }
+}
+
 /// The panels: Winoxide's surfaces and text, with Shutter's own accent.
 #[must_use]
 pub fn panel(look: &look::Theme) -> Theme {

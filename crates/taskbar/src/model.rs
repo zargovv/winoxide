@@ -34,8 +34,49 @@ pub struct Seen {
   pub start: bool,
   /// The user is moving or resizing a window.
   pub moving: bool,
-  /// The monitor that something in front fills, such as a game or a video.
-  pub filled: Option<usize>,
+  pub filled: Filled,
+}
+
+/// The monitors that something fills, such as a game or a video.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filled {
+  /// The one the window in front fills.
+  pub front: Option<usize>,
+  /// All of them: a video goes on while the user works on another screen.
+  pub all: Vec<usize>,
+}
+
+/// A window, as far as it matters for that.
+#[derive(Clone, Copy, Debug)]
+pub struct Layer {
+  pub screen: usize,
+  pub fills: bool,
+  /// It stays over the others, also while they are used.
+  pub on_top: bool,
+}
+
+impl Filled {
+  /// `layers` are the windows from the front. A screen is filled if nothing
+  /// is over what fills it but what always is.
+  pub fn of(front: Option<usize>, layers: impl IntoIterator<Item = Layer>) -> Self {
+    let mut seen: Vec<usize> = Vec::new();
+    let mut all: Vec<usize> = front.into_iter().collect();
+    for l in layers {
+      if seen.contains(&l.screen) || l.on_top && !l.fills {
+        continue;
+      }
+      seen.push(l.screen);
+      if l.fills && !all.contains(&l.screen) {
+        all.push(l.screen);
+      }
+    }
+    Self { front, all }
+  }
+
+  #[must_use]
+  pub fn has(&self, screen: usize) -> bool {
+    self.all.contains(&screen)
+  }
 }
 
 /// An app that stays on the bar.
@@ -193,6 +234,22 @@ pub fn click(entry: &Entry, seen: &Seen) -> Click {
   }
 }
 
+/// What the Windows key with an app's number does. Of several windows it goes
+/// through all of them, as nothing is there to choose with.
+#[must_use]
+pub fn press(entry: &Entry, seen: &Seen) -> Click {
+  let all = || entry.here.iter().chain(&entry.elsewhere);
+  let there = seen.windows.iter().map(|w| w.id);
+  let mut there = there.filter(|id| all().any(|w| w == id));
+  match (all().count(), seen.front.filter(|f| all().any(|w| w == f))) {
+    (0, _) => Click::Start,
+    (1, Some(front)) => Click::Minimize(front),
+    // The one that was in front longest ago.
+    (_, Some(_)) => there.next_back().map_or(Click::Start, Click::Forward),
+    (_, None) => there.next().map_or(Click::Start, Click::Forward),
+  }
+}
+
 /// Whether a window lies over a part of the screen. Neighbors that only
 /// touch it don't.
 #[must_use]
@@ -290,6 +347,30 @@ mod tests {
     }
   }
 
+  #[test]
+  fn a_number_goes_through_an_apps_windows() {
+    let entry = |here: &[isize]| Entry {
+      app: "a".into(),
+      program: String::new(),
+      pinned: true,
+      here: here.to_vec(),
+      elsewhere: Vec::new(),
+      front: false,
+      wants: false,
+    };
+    let of = |ids: &[isize]| {
+      let app = |id: &isize| win(*id, if *id < 10 { "a" } else { "b" }, 0);
+      seen(ids.iter().map(app).collect())
+    };
+    assert_eq!(press(&entry(&[]), &of(&[10])), Click::Start);
+    assert_eq!(press(&entry(&[1]), &of(&[10, 1])), Click::Forward(1));
+    assert_eq!(press(&entry(&[1]), &of(&[1, 10])), Click::Minimize(1));
+    assert_eq!(press(&entry(&[1, 2]), &of(&[10, 2, 1])), Click::Forward(2));
+    // From one to the next, until it is the first one's turn again.
+    assert_eq!(press(&entry(&[1, 2]), &of(&[2, 10, 1])), Click::Forward(1));
+    assert_eq!(press(&entry(&[1, 2]), &of(&[1, 2, 10])), Click::Forward(2));
+  }
+
   fn seen(windows: Vec<Win>) -> Seen {
     Seen {
       front: windows.first().map(|w| w.id),
@@ -307,6 +388,29 @@ mod tests {
 
   fn apps(entries: &[Entry]) -> Vec<&str> {
     entries.iter().map(|e| e.app.as_str()).collect()
+  }
+
+  #[test]
+  fn a_video_fills_its_screen_while_another_is_used() {
+    let layer = |screen, fills, on_top| Layer {
+      screen,
+      fills,
+      on_top,
+    };
+    // Work on the first, a video on the second with a small player over it.
+    let filled = Filled::of(
+      None,
+      [
+        layer(0, false, false),
+        layer(1, false, true),
+        layer(1, true, false),
+        layer(0, true, false),
+      ],
+    );
+    assert_eq!(filled.all, [1], "under a window, one doesn't count");
+    assert!(filled.has(1) && !filled.has(0));
+    // A game in front, though it isn't among the windows on the bar.
+    assert_eq!(Filled::of(Some(0), []).all, [0]);
   }
 
   #[test]

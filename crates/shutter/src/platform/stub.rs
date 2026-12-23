@@ -80,6 +80,26 @@ pub fn copy_image(_: &RgbaImage, _: &[u8]) -> Result<(), String> {
   Ok(())
 }
 
+/// # Errors
+/// Never here, as for a picture.
+#[expect(
+  clippy::unnecessary_wraps,
+  reason = "the same signature as the Windows backend"
+)]
+pub fn copy_text(_: &str) -> Result<(), String> {
+  Ok(())
+}
+
+/// # Errors
+/// Never here, as for a picture.
+#[expect(
+  clippy::unnecessary_wraps,
+  reason = "the same signature as the Windows backend"
+)]
+pub fn copy_file(_: &Path) -> Result<(), String> {
+  Ok(())
+}
+
 #[must_use]
 pub fn pictures_dir() -> PathBuf {
   std::env::var_os("HOME")

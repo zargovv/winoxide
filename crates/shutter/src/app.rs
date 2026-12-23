@@ -3,7 +3,7 @@
 //! background thread while the frame stays editable.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
@@ -13,21 +13,25 @@ use gpui::{
 };
 use resvg::usvg::fontdb::Database;
 use shutter_core::Rect;
+use shutter_core::doc::Tool;
 use shutter_core::export::{self, Art};
 use shutter_core::roll;
 use shutter_core::settings::{Folder, Format, Keep, Settings};
 
 use crate::assets::FONTS;
+use crate::film::{self, Film};
 use crate::overlay::Overlay;
 use crate::panel::{self, Page, Panel};
 use crate::platform::{self, Event, Hotkey, Monitor};
-use crate::session::{Phase, Session, SessionEvent, Snapshot};
+use crate::session::{Phase, Purpose, Reading, Session, SessionEvent, Snapshot};
 use crate::shot::Shot;
 
 /// How long the leaving flight is drawn before the windows hide.
 const LEAVE: Duration = Duration::from_millis(640);
 /// Edits are re-copied once the hand rests this long.
 const SETTLE: Duration = Duration::from_millis(280);
+/// So long it is said what became of the text.
+const SAID: Duration = Duration::from_millis(2600);
 
 /// Something waiting for the overlay windows to open.
 type Waiter = Box<dyn FnOnce(&mut Shutter, &mut Context<Shutter>)>;
@@ -50,7 +54,7 @@ pub struct Shutter {
   font_names: Vec<SharedString>,
   fonts: Fonts,
   /// The newest version written for the current session (older jobs skip).
-  written: Arc<Mutex<u64>>,
+  written: Arc<Mutex<Written>>,
   settling: bool,
   /// Windows already asked for their parts (UI Automation).
   asked: Vec<u64>,
@@ -61,9 +65,21 @@ pub struct Shutter {
   /// waits for them.
   opening: Option<Vec<Waiter>>,
   reduced: bool,
+  /// What is recorded, until the bar that says so is gone.
+  pub film: Option<Entity<Film>>,
   /// The latest wake-up (or monitor change); a warm-up waits for things to
   /// settle, and only the latest one runs.
   woke: u64,
+  saving: Saving,
+}
+
+/// Whether the settings are being written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Saving {
+  No,
+  Now,
+  /// And changed since: once more after that.
+  Again,
 }
 
 impl Shutter {
@@ -92,14 +108,16 @@ impl Shutter {
       session_subs: Vec::new(),
       next_id: 1,
       woke: 0,
+      saving: Saving::No,
       font_names: names,
       fonts,
-      written: Arc::new(Mutex::new(0)),
+      written: Arc::default(),
       settling: false,
       asked: Vec::new(),
       panel: None,
       panel_opening: false,
       opening: None,
+      film: None,
       reduced: lithe::platform::reduced_motion("SHUTTER_REDUCED_MOTION"),
     };
     me.prune(cx);
@@ -126,13 +144,14 @@ impl Shutter {
     platform::trace(|| format!("event {ev:?}"));
     if !self.settings.welcomed {
       self.settings.welcomed = true;
-      self.save_settings();
+      self.save_settings(cx);
     }
     match *ev {
       Event::Key(ref key) => panel::feed_key(self, key, cx),
       Event::Hotkey(Hotkey::Frame) => self.frame_key(cx),
       Event::Hotkey(Hotkey::Screen) => self.instant(None, cx),
       Event::Hotkey(Hotkey::Again) => self.again(cx),
+      Event::Hotkey(Hotkey::Record) => self.record_key(cx),
       Event::Woke => self.woke(cx),
     }
   }
@@ -185,6 +204,41 @@ impl Shutter {
       return;
     }
     self.start(cx);
+  }
+
+  /// Stops what is recorded, or lets something be framed for it.
+  pub fn record_key(&mut self, cx: &mut Context<Self>) {
+    let live = self.film.clone().filter(|f| f.read(cx).is_live());
+    if let Some(film) = live {
+      film.update(cx, Film::stop);
+      return;
+    }
+    if let Some(s) = self.session.clone() {
+      if s.read(cx).phase != Phase::Leaving {
+        s.update(cx, Session::record);
+        return;
+      }
+      self.end(cx);
+    }
+    self.start(cx);
+    if let Some(s) = &self.session {
+      s.update(cx, |s, cx| {
+        s.purpose = Purpose::Film;
+        cx.notify();
+      });
+    }
+  }
+
+  /// Records what the frame shows, once the overlay lets go of the screen.
+  fn record(&mut self, s: &Entity<Session>, cx: &mut Context<Self>) {
+    let r = s.read(cx);
+    let place = r.frame.and_then(|f| Some((f, r.home_monitor(&f)?.clone())));
+    let Some((frame, monitor)) = place else {
+      return;
+    };
+    s.update(cx, |s, _| s.purpose = Purpose::Film);
+    self.leave(cx);
+    film::start(self, frame, &monitor, cx);
   }
 
   /// Open the overlay over a fresh capture of every screen.
@@ -245,6 +299,8 @@ impl Shutter {
         else {
           continue;
         };
+        // The last one may have been let out of a recording.
+        platform::keep_out(win, false);
         platform::place_overlay(win, rect);
         if under {
           handle
@@ -289,7 +345,7 @@ impl Shutter {
       cx.new(|_| Session::new(id, monitors, Shot::new(planes), scene, cursor, settings));
     self.session = Some(session.clone());
     self.asked.clear();
-    self.written = Arc::new(Mutex::new(0));
+    self.written = Arc::default();
     self.session_subs = vec![
       cx.subscribe(&session, |this, s, ev: &SessionEvent, cx| {
         this.session_event(&s, ev.clone(), cx);
@@ -309,15 +365,17 @@ impl Shutter {
       return;
     };
     let pointer = platform::cursor_pos();
-    let frame = if let Some(r) = last {
-      Some(r)
-    } else {
-      let s = session.read(cx);
-      s.monitor_at(pointer)
-        .or_else(|| s.monitors.first())
-        .map(|m| m.rect)
+    let s = session.read(cx);
+    let under = s.monitor_at(pointer).or_else(|| s.monitors.first());
+    let under = under.map(|m| m.rect);
+    let Some(frame) = last.or(under) else {
+      self.end(cx);
+      return;
     };
-    let Some(frame) = frame else {
+    // Its screen may be gone or elsewhere by now.
+    let screens = &session.read(cx).monitors;
+    let seen = screens.iter().filter_map(|m| m.rect.intersect(&frame));
+    let Some(frame) = seen.reduce(|a, b| a.union(&b)).or(under) else {
       self.end(cx);
       return;
     };
@@ -326,19 +384,17 @@ impl Shutter {
     if let Some(snap) = session.read(cx).snapshot() {
       let job = self.job(snap, &session, cx);
       let done = run(job, cx);
-      cx.spawn(async move |_, _| {
-        if let Ok(path) = done.await {
-          let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+      cx.spawn(async move |_, _| match done.await {
+        Ok(path) => {
+          let name = path.file_name().unwrap_or_default().to_string_lossy();
           platform::notify(crate::i18n::tr().copied, &name);
         }
+        Err(e) => platform::notify(e.what, &e.why),
       })
       .detach();
     }
     self.settings.last_frame = Some(frame);
-    self.save_settings();
+    self.save_settings(cx);
     self.session = None;
     self.session_subs.clear();
   }
@@ -362,11 +418,17 @@ impl Shutter {
           self.leave(cx);
         }
       }
+      SessionEvent::Copy => {
+        s.update(cx, |s, _| s.copy_again());
+        self.leave(cx);
+      }
+      SessionEvent::Read => self.read(s, cx),
+      SessionEvent::Record => self.record(s, cx),
       SessionEvent::Done | SessionEvent::Cancel => self.leave(cx),
       SessionEvent::SaveAs => self.save_as(cx),
       SessionEvent::SettingsChanged => {
         self.settings = s.read(cx).settings.clone();
-        self.save_settings();
+        self.save_settings(cx);
       }
       SessionEvent::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
     }
@@ -444,13 +506,74 @@ impl Shutter {
     };
     let job = self.job(snap, &s, cx);
     let done = run(job, cx);
-    cx.spawn(async move |this, cx| {
+    cx.spawn(async move |_, cx| {
       let r = done.await;
       platform::trace(|| format!("export {r:?}"));
       if let Err(e) = r {
-        this
-          .update(cx, |_, _| platform::notify(crate::i18n::tr().not_kept, &e))
-          .ok();
+        platform::notify(e.what, &e.why);
+        // Tried once more when it is left.
+        s.update(cx, |s, _| s.kept = false);
+      }
+    })
+    .detach();
+  }
+
+  /// Copies the text that is in the frame, and says so for a moment.
+  fn read(&mut self, s: &Entity<Session>, cx: &mut Context<Self>) {
+    let snap = s.update(cx, |s, cx| {
+      let free = s.phase == Phase::Framed && s.reading != Reading::Busy;
+      let snap = s.snapshot().filter(|_| free)?;
+      s.reading = Reading::Busy;
+      cx.notify();
+      Some(snap)
+    });
+    let Some(snap) = snap else {
+      return;
+    };
+    let (version, frame) = (snap.version, snap.frame);
+    let (written, fonts) = (self.written.clone(), self.fonts.clone());
+    let work = cx.background_spawn(async move {
+      let lines = words::read(&snap.bare(&fonts))?;
+      if !lines.is_empty() && !platform::dev_run() {
+        // The picture may still be on its way there.
+        let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
+        written.text = Some(version);
+        platform::copy_text(&words::joined(&lines)).map_err(words::Trouble::Failed)?;
+      }
+      Ok(lines)
+    });
+    let s = s.clone();
+    cx.spawn(async move |_, cx| {
+      let read = work.await;
+      let now = match read {
+        Ok(lines) if lines.is_empty() => Reading::None(crate::i18n::tr().nothing_said.into()),
+        Ok(lines) => {
+          let count = words::count(&lines);
+          let at = lines.iter().map(|l| l.at);
+          let at = at.map(|[x, y, w, h]| Rect::new(frame.x + x, frame.y + y, w, h));
+          Reading::Copied(at.collect(), count)
+        }
+        Err(words::Trouble::NoLanguage) => Reading::None(crate::i18n::tr().no_reader.into()),
+        Err(words::Trouble::Failed(why)) => Reading::None(why),
+      };
+      let there = s.update(cx, |s, cx| {
+        // The picture may have changed meanwhile.
+        let there = s.reading == Reading::Busy;
+        if there {
+          s.reading = now.clone();
+          s.texted = matches!(now, Reading::Copied(..));
+          cx.notify();
+        }
+        there
+      });
+      if there {
+        cx.background_executor().timer(SAID).await;
+        s.update(cx, |s, cx| {
+          if s.reading == now {
+            s.reading = Reading::No;
+            cx.notify();
+          }
+        });
       }
     })
     .detach();
@@ -458,19 +581,15 @@ impl Shutter {
 
   fn job(&mut self, snap: Snapshot, s: &Entity<Session>, cx: &mut Context<Self>) -> Job {
     let format = self.settings.format;
-    let path = s.update(cx, |s, _| {
+    let to = s.update(cx, |s, _| {
       s.copied = snap.version;
-      if s.saved.is_none() {
-        let dir = folder(&s.settings.folder);
-        let _ = std::fs::create_dir_all(&dir);
-        s.saved = Some(roll::new_path(&dir, platform::now(), format.ext()));
-      }
-      s.saved.clone()
+      s.kept = true;
+      To::New(s.settings.folder.clone(), platform::now())
     });
     Job {
       snap,
       format,
-      path,
+      to,
       fonts: self.fonts.clone(),
       written: self.written.clone(),
     }
@@ -481,9 +600,12 @@ impl Shutter {
     let Some(s) = self.session.clone() else {
       return;
     };
-    let (stale, frame) = {
+    let (stale, frame, films) = {
       let r = s.read(cx);
-      (r.version != r.copied || r.saved.is_none(), r.frame)
+      let stale = r.version != r.copied || !r.kept;
+      let films = r.purpose == Purpose::Film;
+      // Framed to be recorded: no picture was asked for.
+      (stale && (r.kept || !films), r.frame, films)
     };
     if s.read(cx).phase == Phase::Leaving {
       return;
@@ -502,7 +624,7 @@ impl Shutter {
     });
     if frame.is_some() {
       self.settings.last_frame = frame;
-      self.save_settings();
+      self.save_settings(cx);
     }
     // The screen is the user's again at once: the overlays stop showing the
     // frozen picture (the live screen shows through), play their closing
@@ -517,6 +639,11 @@ impl Shutter {
             .flatten()
         })
         .collect();
+      if films {
+        for id in &ids {
+          platform::keep_out(*id, true);
+        }
+      }
       platform::let_through(&ids);
     })
     .detach();
@@ -585,29 +712,27 @@ impl Shutter {
     let dir = folder(&self.settings.folder);
     let name = roll::file_name(platform::now(), self.settings.format.ext(), 0);
     let pick = cx.prompt_for_new_path(&dir, Some(&name));
-    let fonts = self.fonts.clone();
+    let (fonts, usual) = (self.fonts.clone(), self.settings.format);
     cx.spawn(async move |_, cx| {
       let Ok(Ok(Some(path))) = pick.await else {
         return;
       };
-      let format = if path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
-      {
-        Format::Jpeg
-      } else {
-        Format::Png
+      let (to, format) = match Format::of(&path) {
+        Some(format) => (To::File(path), format),
+        // The name that was typed has none we write, and the one it gets
+        // wasn't asked about.
+        None => (To::Named(path), usual),
       };
       let job = Job {
         snap,
         format,
-        path: Some(path),
+        to,
         fonts,
-        written: Arc::new(Mutex::new(0)),
+        written: Arc::default(),
       };
       let r = cx.background_spawn(async move { job.run() }).await;
       if let Err(e) = r {
-        platform::notify(crate::i18n::tr().not_saved, &e);
+        platform::notify(crate::i18n::tr().not_saved, &e.why);
       }
     })
     .detach();
@@ -708,11 +833,29 @@ impl Shutter {
     .detach();
   }
 
-  pub fn save_settings(&self) {
-    let saved = platform::settings_path().map(|p| self.settings.save(&p));
-    if let Some(Err(e)) = saved {
-      eprintln!("shutter: settings not saved: {e}");
+  /// Written in the background, the last of several quick changes last.
+  pub fn save_settings(&mut self, cx: &mut Context<Self>) {
+    if self.saving != Saving::No {
+      self.saving = Saving::Again;
+      return;
     }
+    self.saving = Saving::Again;
+    cx.spawn(async move |this, cx| {
+      loop {
+        let now = this.update(cx, |this, _| {
+          let again = this.saving == Saving::Again;
+          this.saving = if again { Saving::Now } else { Saving::No };
+          again.then(|| this.settings.clone())
+        });
+        let Ok(Some(settings)) = now else { return };
+        let saving =
+          cx.background_spawn(async move { platform::settings_path().map(|p| settings.save(&p)) });
+        if let Some(Err(e)) = saving.await {
+          eprintln!("shutter: settings not saved: {e}");
+        }
+      }
+    })
+    .detach();
   }
 
   /// The keys that frame something, as Shutter names them (`Ctrl+PrtSc`;
@@ -733,7 +876,7 @@ impl Shutter {
     let lang = crate::i18n::Lang::for_setting(self.settings.language);
     crate::i18n::set(lang);
     take_shortcuts(&self.settings);
-    self.save_settings();
+    self.save_settings(cx);
     self.prune(cx);
   }
 
@@ -774,7 +917,7 @@ impl Shutter {
   }
 }
 
-fn run(job: Job, cx: &mut Context<Shutter>) -> gpui::Task<Result<PathBuf, String>> {
+fn run(job: Job, cx: &mut Context<Shutter>) -> gpui::Task<Result<PathBuf, Missed>> {
   cx.background_spawn(async move { job.run() })
 }
 
@@ -854,6 +997,9 @@ impl Shutter {
       }
       "esc" => on(cx, &|s, cx| s.back(cx)),
       "done" => on(cx, &|_, cx| cx.emit(SessionEvent::Done)),
+      "read" => on(cx, &|_, cx| cx.emit(SessionEvent::Read)),
+      "record" => self.record_key(cx),
+      "film" => self.demo_film(arg, cx),
       // `panel settings 900,700`: opened there (physical px); without a
       // place, at the pointer.
       "panel" => {
@@ -884,6 +1030,22 @@ impl Shutter {
   }
 }
 
+impl Shutter {
+  /// What the buttons of the recording's bar do.
+  fn demo_film(&mut self, what: &str, cx: &mut Context<Self>) {
+    let act: fn(&mut Film, &mut Context<Film>) = match what {
+      "pause" => Film::pause,
+      "sound" => Film::turn_sound,
+      "voice" => Film::turn_microphone,
+      "stop" => Film::stop,
+      _ => Film::leave,
+    };
+    if let Some(film) = self.film.clone() {
+      film.update(cx, act);
+    }
+  }
+}
+
 /// Where pictures go.
 #[must_use]
 pub fn folder(f: &Folder) -> PathBuf {
@@ -909,17 +1071,70 @@ fn load_fonts() -> Arc<Database> {
   Arc::new(db)
 }
 
+/// Where a picture goes.
+enum To {
+  /// A name of its own in the folder for pictures.
+  New(Folder, roll::Stamp),
+  File(PathBuf),
+  /// The same with an ending, and not over another file.
+  Named(PathBuf),
+}
+
+/// What of a capture is on disk.
+#[derive(Default)]
+struct Written {
+  version: u64,
+  /// Where, once it has a file: a later version goes over it.
+  path: Option<PathBuf>,
+  /// The version whose text was copied: only a later one goes over that.
+  text: Option<u64>,
+}
+
+/// What didn't work, and why.
+#[derive(Debug)]
+struct Missed {
+  what: &'static str,
+  why: String,
+}
+
 /// Render, copy and write one version of a picture.
 struct Job {
   snap: Snapshot,
   format: Format,
-  path: Option<PathBuf>,
+  to: To,
   fonts: Fonts,
-  written: Arc<Mutex<u64>>,
+  written: Arc<Mutex<Written>>,
+}
+
+impl Snapshot {
+  /// What is in the frame, without what was drawn on it: only what hides
+  /// something hides it here, too.
+  fn bare(&self, fonts: &Fonts) -> image::RgbaImage {
+    let mut doc = self.doc.clone();
+    doc.items.retain(|i| {
+      let tool = i.shape.tool();
+      matches!(
+        tool,
+        Tool::Blur | Tool::Pixelate | Tool::Erase | Tool::Cover
+      )
+    });
+    let look = |l| self.look(l);
+    let art = Art {
+      fonts: fonts.get_or_init(load_fonts).clone(),
+      measure: self,
+      cursor: &look,
+    };
+    export::render(&*self.shot, self.frame, &doc, &art)
+  }
 }
 
 impl Job {
-  fn run(self) -> Result<PathBuf, String> {
+  fn run(self) -> Result<PathBuf, Missed> {
+    let tx = crate::i18n::tr();
+    let kept = |why: String| Missed {
+      what: tx.not_kept,
+      why,
+    };
     let fonts = self.fonts.get_or_init(load_fonts).clone();
     let snap = &self.snap;
     let look = |l| snap.look(l);
@@ -929,27 +1144,72 @@ impl Job {
       cursor: &look,
     };
     let img = export::render(&*snap.shot, snap.frame, &snap.doc, &art);
-    let png = export::png(&img).map_err(|e| e.to_string())?;
+    let png = export::png(&img).map_err(|e| kept(e.to_string()))?;
     let bytes = match self.format {
       Format::Png => None,
-      Format::Jpeg => Some(export::jpeg(&img).map_err(|e| e.to_string())?),
+      Format::Jpeg => Some(export::jpeg(&img).map_err(|e| kept(e.to_string()))?),
     };
-    let path = self.path.ok_or(crate::i18n::tr().nowhere_to_save)?;
     // Newer versions win: an older job finishing late changes nothing.
-    let mut written = self
-      .written
-      .lock()
-      .map_err(|_| crate::i18n::tr().failed_earlier)?;
-    if *written > snap.version {
-      return Ok(path);
+    let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(path) = written
+      .path
+      .as_ref()
+      .filter(|_| written.version > snap.version)
+    {
+      return Ok(path.clone());
     }
-    // A development run leaves the clipboard alone.
-    if !platform::dev_run() {
-      platform::copy_image(&img, &png)?;
+    // A development run leaves the clipboard alone, and so does a picture
+    // whose text the user has asked for since. Another program may hold
+    // it: that is no reason not to write the file.
+    let copied = if platform::dev_run() || written.text.is_some_and(|v| snap.version <= v) {
+      Ok(())
+    } else {
+      platform::copy_image(&img, &png)
+    };
+    let path = match written.path.clone() {
+      Some(path) => Ok(path),
+      None => self.to.path(self.format),
+    };
+    let saved = path.and_then(|path| {
+      let done = write(&path, bytes.as_deref().unwrap_or(&png));
+      if done.is_err() && written.path.is_none() && matches!(self.to, To::New(..) | To::Named(_)) {
+        // The empty one that held the name.
+        let _ = std::fs::remove_file(&path);
+      }
+      done.map(|()| path)
+    });
+    let path = saved.map_err(|e| kept(e.to_string()))?;
+    (written.version, written.path) = (snap.version, Some(path.clone()));
+    copied.map(|()| path).map_err(|why| Missed {
+      what: tx.not_copied,
+      why,
+    })
+  }
+}
+
+impl To {
+  /// The file itself. Waits for the disk.
+  fn path(&self, format: Format) -> std::io::Result<PathBuf> {
+    match self {
+      To::New(dir, at) => roll::new_path(&folder(dir), *at, format.ext()),
+      To::File(path) => Ok(path.clone()),
+      To::Named(path) => {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        for n in 1..1000 {
+          let more = if n > 1 {
+            format!(" ({n})")
+          } else {
+            String::new()
+          };
+          let path = path.with_file_name(format!("{name}{more}.{}", format.ext()));
+          match std::fs::File::create_new(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            made => return made.map(|_| path),
+          }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+      }
     }
-    write(&path, bytes.as_deref().unwrap_or(&png)).map_err(|e| e.to_string())?;
-    *written = snap.version;
-    Ok(path)
   }
 }
 
@@ -984,9 +1244,10 @@ fn take_shortcuts(settings: &shutter_core::settings::Settings) {
     (Hotkey::Frame, lithe::Shortcut::parse(&s.frame)),
     (Hotkey::Screen, lithe::Shortcut::parse(&s.screen)),
     (Hotkey::Again, lithe::Shortcut::parse(&s.again)),
+    (Hotkey::Record, lithe::Shortcut::parse(&s.record)),
   ];
   let tx = crate::i18n::tr();
-  let names = [tx.frame_something, tx.take_screen, tx.same_area];
+  let names = [tx.frame_something, tx.take_screen, tx.same_area, tx.record];
   let claimed = all.iter().zip(names);
   keys::claim(
     crate::ID,

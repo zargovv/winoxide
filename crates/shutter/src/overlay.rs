@@ -21,8 +21,8 @@ use shutter_core::{Grip, Pt, Rect};
 
 use crate::paint::{self, ItemArt, Xf};
 use crate::platform::Monitor;
-use crate::session::{Drag, PatchView, Phase, Session};
-use crate::theme::{Theme, VEIL, darkroom, ink};
+use crate::session::{Drag, PatchView, Phase, Purpose, Reading, Session};
+use crate::theme::{Theme, VEIL, darkroom, filming, ink};
 
 /// Zoom about a fixed point: `q` (capture) stays under `c` (window px).
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +54,8 @@ pub struct Overlay {
   /// The brackets as last drawn (they fade from there when cancelled).
   last_br: Option<Rect>,
   /// The hint strip as last shown (it fades out when leaving).
+  /// The lines of text read last, also while they go out.
+  lines: Vec<Rect>,
   pub last_hint: Vec<(&'static str, &'static str, bool)>,
   /// When a session was attached, until its first frame is drawn (traced).
   attached: Option<std::time::Instant>,
@@ -137,6 +139,7 @@ impl Overlay {
       font_select: lithe::Select::default(),
       fonts,
       last_br: None,
+      lines: Vec::new(),
       last_hint: Vec::new(),
       attached: None,
     }
@@ -385,7 +388,9 @@ impl Overlay {
       ("enter", ..) => s.confirm(cx),
       ("z", true, false) => s.undo(cx),
       ("z", true, true) | ("y", true, _) => s.redo(cx),
-      ("c", true, _) => cx.emit(crate::session::SessionEvent::Done),
+      ("c", true, _) => cx.emit(crate::session::SessionEvent::Copy),
+      ("t", true, _) => cx.emit(crate::session::SessionEvent::Read),
+      ("r", true, _) => s.record(cx),
       ("s", true, _) => cx.emit(crate::session::SessionEvent::SaveAs),
       ("a", true, _) => s.select_all(cx),
       ("d", true, _) => s.duplicate(cx),
@@ -623,6 +628,8 @@ impl Render for Overlay {
         )
       });
     }
+    let films = session.read(cx).purpose == Purpose::Film;
+    self.theme = if films { filming() } else { darkroom() };
     let t = self.theme;
     let xf = self.xf();
     let win = Bounds {
@@ -759,8 +766,9 @@ impl Render for Overlay {
     let cursor = cursor_for(s);
     let tray = crate::platform::tray_rect();
 
-    // Leaving: the picture flies to the tray, the rest fades.
-    let flight = frame.filter(|_| leaving > 0.001).map(|f| {
+    // Leaving: the picture flies to the tray, the rest fades. A recording
+    // has only begun.
+    let flight = frame.filter(|_| leaving > 0.001 && !films).map(|f| {
       let to = tray.unwrap_or(Rect::new(
         self.monitor.work.right() - 40.0,
         self.monitor.work.bottom() - 30.0,
@@ -772,6 +780,21 @@ impl Render for Overlay {
       let now = lithe::lerp_bounds(fb, tb, leaving.clamp(0.0, 1.0));
       lithe::expansion::zoom(fb, now)
     });
+
+    // What was read lights up, line by line, for as long as it is said.
+    let glow = match &s.reading {
+      Reading::Copied(lines, _) if phase == Phase::Framed => {
+        self.lines.clone_from(lines);
+        1.0
+      }
+      _ => 0.0,
+    };
+    let glow = self.m.spring("read.glow", glow, SpringCfg::DEFAULT);
+    let lines = if glow > 0.01 {
+      self.lines.clone()
+    } else {
+      Vec::new()
+    };
 
     let theme = t;
     let base_items = items.clone();
@@ -840,6 +863,7 @@ impl Render for Overlay {
         {
           paint::selection(window, xf, it, &*frozen, &theme);
         }
+        paint::found(window, xf, &lines, glow, &theme);
         paint::guides(window, bounds, xf, &guides, &theme);
         if let Some(r) = &rays {
           paint::rays(window, cx, xf, pointer, r, &theme);

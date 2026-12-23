@@ -8,13 +8,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_channel::{Receiver, Sender};
 
 use crate::job::{Job, Word};
+use crate::past::{self, End, Step};
 use crate::sys;
 
 /// The argument that makes our program a helper.
 pub const FLAG: &str = "--work";
 
 fn spawn() -> std::io::Result<Child> {
-  let mut command = Command::new(std::env::current_exe()?);
+  let mut command = Command::new(settings::ours::file()?);
   command
     .arg(FLAG)
     .stdin(Stdio::piped())
@@ -29,6 +30,13 @@ struct Slot {
   /// Open while the helper waits to be told what to choose.
   input: Option<ChildStdin>,
   given_up: bool,
+}
+
+/// What a job has done so far that can be taken back, and how much that can't.
+#[derive(Default)]
+struct Done {
+  steps: Vec<Step>,
+  stay: usize,
 }
 
 /// A job under way.
@@ -84,9 +92,15 @@ impl Helpers {
     let running = Running::default();
     let (helpers, slot) = (self.clone(), running.0.clone());
     std::thread::spawn(move || {
-      let last = helpers
-        .run(&job, &slot, &tx)
-        .unwrap_or_else(|e| Word::Failed(e.to_string()));
+      let mut done = Done::default();
+      let ran = helpers.run(&job, &slot, &tx, &mut done);
+      let end = match ran {
+        Ok(Word::Failed(_)) => End::Failed,
+        _ => End::Untouched,
+      };
+      // Whether or not there still is a window.
+      past::did(&job, done.steps, done.stay, end);
+      let last = ran.unwrap_or_else(|e| Word::Failed(e.to_string()));
       let given_up = slot.lock().unwrap_or_else(PoisonError::into_inner).given_up;
       // The window may be gone.
       let _ = tx.send_blocking(if given_up { Word::Done } else { last });
@@ -94,7 +108,13 @@ impl Helpers {
     (running, rx)
   }
 
-  fn run(&self, job: &Job, slot: &Mutex<Slot>, tx: &Sender<Word>) -> std::io::Result<Word> {
+  fn run(
+    &self,
+    job: &Job,
+    slot: &Mutex<Slot>,
+    tx: &Sender<Word>,
+    done: &mut Done,
+  ) -> std::io::Result<Word> {
     let spare = self
       .spare
       .lock()
@@ -130,8 +150,15 @@ impl Helpers {
           | Word::Offered
           | Word::Fact(_)
           | Word::Picture(..)
+          | Word::Did(_)
+          | Word::Stay(_)
           | Word::Folder(_)),
         ) => {
+          match &w {
+            Word::Did(step) => done.steps.push(step.clone()),
+            Word::Stay(count) => done.stay += count,
+            _ => {}
+          }
           let _ = tx.send_blocking(w);
         }
         Some(w) => last = w,

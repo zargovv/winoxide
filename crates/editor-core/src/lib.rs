@@ -2,18 +2,26 @@
 //! how loud things are, and the process that reads and writes media with
 //! Windows' codecs.
 
+pub mod aside;
 pub mod colors;
+pub mod compose;
 pub mod helper;
 pub mod loudness;
 pub mod media;
 pub mod mix;
 pub mod model;
+pub mod place;
 pub mod plan;
 pub mod saved;
 pub mod sys;
+pub mod turn;
 pub mod wire;
 
-pub use model::{Clip, Edge, Facts, History, Lane, Project, SECOND, Source, Track, Us};
+pub use model::{
+  Clip, Edge, Facts, History, Lane, Project, SECOND, Source, Style, Title, Track, Us,
+};
+pub use photos::{PHOTOS, is_photo};
+pub use place::{Place, Rect, Side};
 
 /// What Windows' codecs read, by the end of a file's name: video, then sound.
 pub const MEDIA: [&str; 26] = [

@@ -11,6 +11,7 @@ use std::{fs, io};
 
 use crate::groups::Group;
 use crate::order::Sort;
+use crate::path::same;
 
 const FILE: &str = "explorer-views.txt";
 
@@ -100,7 +101,8 @@ impl<T: Choice> Chosen<T> {
   }
 
   fn own(&self, folder: &Path) -> Option<T> {
-    self.0.iter().find(|(p, _)| p == folder).map(|(_, v)| *v)
+    let own = self.0.iter().find(|(p, _)| same(p, folder));
+    own.map(|(_, v)| *v)
   }
 
   /// What a folder has, of its own or from above.
@@ -112,7 +114,7 @@ impl<T: Choice> Chosen<T> {
   }
 
   fn set(&mut self, folder: &Path, it: T, below: bool) {
-    self.0.retain(|(p, _)| p != folder);
+    self.0.retain(|(p, _)| !same(p, folder));
     // What it has anyway needs no words.
     let has = if below {
       self.get(folder)

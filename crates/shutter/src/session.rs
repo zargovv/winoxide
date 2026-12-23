@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::{Add, Sub};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Context, EventEmitter, RenderImage};
 use image::RgbaImage;
@@ -34,6 +35,27 @@ pub enum Phase {
   Leaving,
 }
 
+/// Reading the text in the frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Reading {
+  #[default]
+  No,
+  Busy,
+  /// Where its lines are, and how many words there are. All of it is in the
+  /// clipboard.
+  Copied(Vec<Rect>, usize),
+  /// Why there is none.
+  None(String),
+}
+
+/// What something is framed for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+  Picture,
+  /// To be recorded: no picture is taken of it.
+  Film,
+}
+
 /// What the session asks of the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEvent {
@@ -41,6 +63,12 @@ pub enum SessionEvent {
   Taken { close: bool },
   /// Finished with a frame: copy the final picture, save it, leave.
   Done,
+  /// The same, but the picture is wanted, whatever was copied since.
+  Copy,
+  /// Copy the text in the frame.
+  Read,
+  /// Record what the frame shows from now on.
+  Record,
   /// Finished without a frame.
   Cancel,
   /// Save the picture somewhere chosen.
@@ -152,6 +180,7 @@ pub struct Session {
   /// Where the cursor was when captured (its hot spot).
   pub cursor_at: Option<Pt>,
   pub settings: Settings,
+  pub purpose: Purpose,
   pub phase: Phase,
   pub pointer: Pt,
   /// Capture px per logical px of the window under the pointer (for reach).
@@ -187,8 +216,17 @@ pub struct Session {
   jobs: RefCell<HashMap<u64, PatchKey>>,
   /// Patches asked for while drawing, started by `run_patches`.
   wanted: RefCell<Vec<Wanted>>,
-  /// The file this capture is saved to (overwritten as it changes).
-  pub saved: Option<std::path::PathBuf>,
+  pub reading: Reading,
+  /// The clipboard has the text of the picture as it is now.
+  pub texted: bool,
+  /// It is on its way to the clipboard and the disk, or there.
+  pub kept: bool,
+  /// The picture as it was when the text being typed into was opened, until
+  /// that changes.
+  untyped: Option<Doc>,
+  /// The items whose style changed last, and when: a slider dragged is one
+  /// step to undo.
+  styled: Option<(Vec<u64>, Instant)>,
 }
 
 impl EventEmitter<SessionEvent> for Session {}
@@ -199,6 +237,8 @@ const REACH: f32 = 7.0;
 const SLOP: f32 = 3.0;
 /// Snapping reach in logical px.
 const SNAP: f32 = 6.0;
+/// Changes of a style this close together are one.
+const STYLING: Duration = Duration::from_millis(700);
 
 impl Session {
   #[must_use]
@@ -238,6 +278,7 @@ impl Session {
       looks,
       cursor_at,
       settings,
+      purpose: Purpose::Picture,
       phase: Phase::Framing,
       pointer,
       unit,
@@ -265,7 +306,11 @@ impl Session {
       patches: RefCell::new(HashMap::new()),
       jobs: RefCell::new(HashMap::new()),
       wanted: RefCell::new(Vec::new()),
-      saved: None,
+      reading: Reading::No,
+      texted: false,
+      kept: false,
+      untyped: None,
+      styled: None,
     };
     s.retarget();
     s
@@ -331,6 +376,15 @@ impl Session {
 
   fn changed(&mut self) {
     self.version += 1;
+    self.reading = Reading::No;
+    self.texted = false;
+  }
+
+  /// The picture goes to the clipboard once more, over the text from it.
+  pub fn copy_again(&mut self) {
+    if self.texted {
+      self.changed();
+    }
   }
 
   fn reach(&self) -> f32 {
@@ -651,7 +705,13 @@ impl Session {
         } else {
           self.guides.clear();
         }
-        self.frame = Some(r.round());
+        let room = self.shot.bounds();
+        let r = r.round();
+        self.frame = Some(if *grip == Grip::Inside {
+          r.held_in(&room)
+        } else {
+          r.intersect(&room).unwrap_or(r)
+        });
       }
       Drag::Draw { tool, anchor, id } => {
         if mods.space {
@@ -858,6 +918,10 @@ impl Session {
     self.taken += 1;
     self.changed();
     self.settings.last_frame = self.frame;
+    if self.purpose == Purpose::Film {
+      cx.emit(SessionEvent::Record);
+      return;
+    }
     if self.settings.cursor_in_shots
       && let Some(at) = self.cursor_at
       && self.frame.is_some_and(|f| f.contains(at))
@@ -1022,6 +1086,18 @@ impl Session {
     cx.notify();
   }
 
+  /// Records what is framed, or what the brackets hold.
+  pub fn record(&mut self, cx: &mut Context<Self>) {
+    match self.phase {
+      Phase::Framing => {
+        self.purpose = Purpose::Film;
+        self.confirm(cx);
+      }
+      Phase::Framed => cx.emit(SessionEvent::Record),
+      Phase::Leaving => {}
+    }
+  }
+
   /// Start or stop typing into a text item (an empty one goes away).
   pub fn edit(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
     if self.editing == id {
@@ -1034,6 +1110,10 @@ impl Session {
       self.selected.retain(|s| *s != old);
     }
     self.editing = id;
+    // A new one's first word belongs to its making.
+    let written = |i: &Item| matches!(&i.shape, Shape::Text { text, .. } if !text.is_empty());
+    let opened = id.and_then(|id| self.doc.get(id)).is_some_and(written);
+    self.untyped = opened.then(|| self.doc.clone());
     self.changed();
     cx.notify();
   }
@@ -1044,6 +1124,10 @@ impl Session {
       && t != text
     {
       text.clone_into(t);
+      if let Some(before) = self.untyped.take() {
+        self.history.record(before);
+        self.styled = None;
+      }
       self.changed();
       cx.notify();
     }
@@ -1055,6 +1139,7 @@ impl Session {
     f(&mut self.doc, &sel);
     if before != self.doc {
       self.history.record(before);
+      self.styled = None;
       self.changed();
     }
     cx.notify();
@@ -1075,6 +1160,7 @@ impl Session {
 
   pub fn undo(&mut self, cx: &mut Context<Self>) {
     self.edit(None, cx);
+    self.styled = None;
     if self.history.undo(&mut self.doc) {
       self.selected.retain(|id| self.doc.get(*id).is_some());
       self.changed();
@@ -1083,6 +1169,8 @@ impl Session {
   }
 
   pub fn redo(&mut self, cx: &mut Context<Self>) {
+    self.edit(None, cx);
+    self.styled = None;
     if self.history.redo(&mut self.doc) {
       self.selected.retain(|id| self.doc.get(*id).is_some());
       self.changed();
@@ -1121,7 +1209,7 @@ impl Session {
         self.frame = Some(if self.mods.alt {
           Rect::new(f.x, f.y, (f.w + dx).max(1.0), (f.h + dy).max(1.0))
         } else {
-          f.translate(dx, dy)
+          f.translate(dx, dy).held_in(&self.shot.bounds())
         });
         self.changed();
         cx.notify();
@@ -1199,13 +1287,17 @@ impl Session {
       .filter(|id| self.doc.get(*id).is_some_and(|i| i.shape.tool() == tool))
       .collect();
     if !targets.is_empty() {
-      let before = self.doc.clone();
+      let (before, styled) = (self.doc.clone(), targets.clone());
       for id in targets {
         if let Some(it) = self.doc.get_mut(id) {
           it.style = style.clone();
         }
       }
-      self.history.record(before);
+      let going = self.styled.take();
+      if !going.is_some_and(|(of, at)| of == styled && at.elapsed() < STYLING) {
+        self.history.record(before);
+      }
+      self.styled = Some((styled, Instant::now()));
       self.changed();
     }
     self.settings.set_style(tool, style);

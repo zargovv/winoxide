@@ -77,6 +77,9 @@ impl Keys {
     }
     if !self.open {
       if key != TAB || !held.alt || held.other || !free() {
+        // It went down for the others, and comes up for them, whatever was
+        // missed before.
+        self.eaten.retain(|k| *k != key);
         return Heard::Pass;
       }
       self.open = true;

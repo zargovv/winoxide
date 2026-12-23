@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
+use crate::past::Step;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Job {
   /// Takes over a drag while the mouse button is held.
@@ -24,6 +26,8 @@ pub enum Job {
     path: PathBuf,
     name: OsString,
   },
+  /// Several at once: where each is, and the name it shall have.
+  RenameAll(Vec<(PathBuf, OsString)>),
   NewFolder {
     within: PathBuf,
     name: OsString,
@@ -42,6 +46,8 @@ pub enum Job {
     cut: bool,
   },
   Paste(PathBuf),
+  /// Takes back what a job did, or what this one did.
+  Undo(Vec<Step>),
   /// Asks which program opens it.
   OpenWith(PathBuf),
   /// Windows' own sheet about them.
@@ -101,12 +107,17 @@ impl Job {
       Job::Recycle(paths) => ("recycle", refs(None, paths)),
       Job::Erase(paths) => ("erase", refs(None, paths)),
       Job::Rename { path, name } => ("rename", vec![path.as_os_str(), name]),
+      Job::RenameAll(all) => {
+        let parts = all.iter().flat_map(|(path, name)| [path.as_os_str(), name]);
+        ("rename-all", parts.collect())
+      }
       Job::NewFolder { within, name } => ("folder", vec![within.as_os_str(), name]),
       Job::NewFile { within, name } => ("file", vec![within.as_os_str(), name]),
       Job::Open(path) => ("open", vec![path.as_os_str()]),
       Job::Reveal(path) => ("reveal", vec![path.as_os_str()]),
       Job::Keep { paths, cut } => (if *cut { "cut" } else { "keep" }, refs(None, paths)),
       Job::Paste(to) => ("paste", vec![to.as_os_str()]),
+      Job::Undo(steps) => ("undo", steps.iter().flat_map(Step::parts).collect()),
       Job::OpenWith(path) => ("with", vec![path.as_os_str()]),
       Job::Properties(paths) => ("properties", refs(None, paths)),
       Job::Facts(path) => ("facts", vec![path.as_os_str()]),
@@ -149,6 +160,25 @@ impl Job {
       "facts" => Job::Facts(next()?.into()),
       "reveal" => Job::Reveal(next()?.into()),
       "paste" => Job::Paste(next()?.into()),
+      "undo" => {
+        let mut steps = Vec::new();
+        while let Some(kind) = parts.next() {
+          let step = [
+            kind,
+            parts.next().ok_or_else(bad)?,
+            parts.next().ok_or_else(bad)?,
+          ];
+          steps.push(Step::of(step).ok_or_else(bad)?);
+        }
+        Job::Undo(steps)
+      }
+      "rename-all" => {
+        let mut all = Vec::new();
+        while let Some(path) = parts.next() {
+          all.push((path.into(), parts.next().ok_or_else(bad)?));
+        }
+        Job::RenameAll(all)
+      }
       "with" => Job::OpenWith(next()?.into()),
       "terminal" => Job::Terminal(next()?.into()),
       "properties" => Job::Properties(parts.map(PathBuf::from).collect()),
@@ -262,9 +292,25 @@ fn hex(bytes: &[u8]) -> String {
 /// A square picture, if all of it is there.
 fn pixels(side: u32, hex: &str) -> Option<Vec<u8>> {
   let whole = (1..=256).contains(&side) && hex.len() == (side * side * 8) as usize;
-  let bytes = hex.as_bytes().chunks(2).filter(|_| whole);
+  unhex(whole.then_some(hex)?)
+}
+
+fn unhex(hex: &str) -> Option<Vec<u8>> {
+  let bytes = hex.as_bytes().chunks(2);
   let bytes = bytes.map(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
-  bytes.collect::<Option<Vec<u8>>>().filter(|_| whole)
+  bytes.collect()
+}
+
+/// A path as text that is read back as the very same.
+fn exact(text: &OsStr) -> String {
+  hex(text.as_encoded_bytes())
+}
+
+fn inexact(hex: &str) -> Option<OsString> {
+  let bytes = unhex(hex)?;
+  // SAFETY: written by `exact`, by this same program: both ends of the pipe
+  // are one executable.
+  Some(unsafe { OsString::from_encoded_bytes_unchecked(bytes) })
 }
 
 fn one_line(s: &str) -> String {
@@ -316,6 +362,10 @@ pub enum Word {
   Picture(u32, Vec<u8>),
   /// What was to be opened leads to a folder, which is ours to show.
   Folder(PathBuf),
+  /// Something was done that can be taken back.
+  Did(Step),
+  /// And so many things that can't.
+  Stay(usize),
   /// That was all of them.
   Offered,
   Done,
@@ -331,6 +381,11 @@ impl Word {
       Word::Fact(f) => f.line(),
       Word::Picture(side, bytes) => format!("picture {side} {}", hex(bytes)),
       Word::Folder(path) => format!("folder {}", one_line(&path.to_string_lossy())),
+      Word::Did(step) => {
+        let [kind, a, b] = step.parts();
+        format!("did {} {} {}", kind.to_string_lossy(), exact(a), exact(b))
+      }
+      Word::Stay(count) => format!("stay {count}"),
       Word::Offered => "offered".into(),
       Word::Done => "done".into(),
       Word::Failed(why) => format!("failed {}", one_line(why)),
@@ -350,6 +405,13 @@ impl Word {
         pixels(side, bytes).map(|b| Word::Picture(side, b))
       }
       "folder" => Some(Word::Folder(rest.into())),
+      "did" => {
+        let mut parts = rest.split(' ');
+        let kind = parts.next()?.into();
+        let step = [kind, inexact(parts.next()?)?, inexact(parts.next()?)?];
+        Step::of(step).map(Word::Did)
+      }
+      "stay" => rest.parse().ok().map(Word::Stay),
       "offered" => Some(Word::Offered),
       "done" => Some(Word::Done),
       "failed" => Some(Word::Failed(rest.into())),
@@ -361,6 +423,20 @@ impl Word {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  fn steps() -> Vec<Step> {
+    vec![
+      Step::Moved {
+        from: "/a b/ü\n".into(),
+        to: "/c".into(),
+      },
+      Step::Made("/d e".into()),
+      Step::Binned {
+        from: "/f".into(),
+        bin: "/bin/$R1".into(),
+      },
+    ]
+  }
 
   #[test]
   fn jobs_survive_the_pipe() {
@@ -382,6 +458,10 @@ mod tests {
         path: to.clone(),
         name: "x".into(),
       },
+      Job::RenameAll(vec![
+        (to.clone(), "x".into()),
+        ("/a b/ü".into(), "ü".into()),
+      ]),
       Job::NewFolder {
         within: to.clone(),
         name: "x".into(),
@@ -398,6 +478,8 @@ mod tests {
       },
       Job::Keep { paths, cut: false },
       Job::Paste(to.clone()),
+      Job::Undo(steps()),
+      Job::Undo(Vec::new()),
       Job::OpenWith(to.clone()),
       Job::Terminal(to.clone()),
       Job::Properties(vec![to.clone()]),
@@ -433,7 +515,9 @@ mod tests {
 
   #[test]
   fn words_stay_on_their_line() {
-    for w in [
+    let did = steps().into_iter().map(Word::Did);
+    let words = [
+      Word::Stay(3),
       Word::Waiting("Paint - a b".into()),
       Word::Done,
       Word::Offered,
@@ -454,7 +538,8 @@ mod tests {
         label: "Width".into(),
         value: "640 pixels".into(),
       }),
-    ] {
+    ];
+    for w in did.chain(words) {
       assert_eq!(Word::parse(&w.line()), Some(w));
     }
     assert_eq!(Word::Failed("a\nb".into()).line(), "failed a b");

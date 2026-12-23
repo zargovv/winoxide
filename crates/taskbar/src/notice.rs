@@ -123,6 +123,20 @@ pub struct Entry {
   /// Its program added it before we were there, so not all of it is known. It
   /// may still add it again.
   pub early: bool,
+  /// The program of one that was found. Which of its windows has the icon is a
+  /// guess where the icon goes by an id of its own.
+  pub process: u32,
+}
+
+/// What a program is told of what it sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+  Yes,
+  /// There is no such icon. Most programs add it again then.
+  No,
+  /// What Explorer says: a new one doesn't have the icon that we still have,
+  /// and takes it, as it takes none twice.
+  Explorers,
 }
 
 /// An icon that was there before us, as far as it can be known.
@@ -131,7 +145,8 @@ pub struct Lost {
   pub window: u32,
   pub uid: u32,
   pub guid: Option<[u8; 16]>,
-  /// The file of its program.
+  /// Its program, and the file of that.
+  pub process: u32,
   pub program: String,
   pub tip: String,
   pub icon: Option<icons::Icon>,
@@ -145,41 +160,52 @@ pub struct Table {
 }
 
 impl Table {
-  /// Takes over what was sent. False if it makes no sense, which is what the
-  /// program is told: it adds its icon again then. `picture` and `program`
-  /// are asked for only where they are needed.
+  /// Takes over what was sent, and says what the program is told. `picture`
+  /// and `program` are asked for only where they are needed.
   pub fn heard(
     &mut self,
     wire: &Wire,
     picture: impl Fn(u32) -> Option<icons::Icon>,
     program: impl Fn(u32) -> String,
-  ) -> bool {
+  ) -> Answer {
     let at = self.all.iter().position(|e| wire.is(e));
     match (wire.verb, at) {
       (Verb::Add, None) => {
         let which = (wire.window, wire.uid, wire.guid);
         self.add(which, || program(wire.window)).take(wire, picture);
-        true
+        Answer::Yes
       }
-      (Verb::Add, Some(at)) if self.all[at].early => {
-        self.all[at].early = false;
-        self.all[at].take(wire, picture);
-        true
+      (Verb::Add, Some(at)) => {
+        let e = &mut self.all[at];
+        (e.window, e.uid) = (wire.window, wire.uid);
+        e.take(wire, picture);
+        if std::mem::take(&mut e.early) {
+          Answer::Yes
+        } else {
+          Answer::Explorers
+        }
       }
       (Verb::Modify, Some(at)) => {
-        self.all[at].take(wire, picture);
-        true
+        let e = &mut self.all[at];
+        // As long as it can't be pressed, its program is told that it isn't
+        // there: then it may add it again, with all that is missing.
+        let lacks = e.early && e.callback == 0;
+        if e.early {
+          (e.window, e.uid) = (wire.window, wire.uid);
+        }
+        e.take(wire, picture);
+        if lacks { Answer::No } else { Answer::Yes }
       }
       (Verb::SetVersion, Some(at)) => {
         self.all[at].version = wire.version;
-        true
+        Answer::Yes
       }
       (Verb::Delete, Some(at)) => {
         self.all.remove(at);
-        true
+        Answer::Yes
       }
-      (Verb::Other, _) => true,
-      _ => false,
+      (Verb::Other, _) => Answer::Yes,
+      _ => Answer::No,
     }
   }
 
@@ -205,6 +231,7 @@ impl Table {
       hidden: false,
       icon: None,
       early: false,
+      process: 0,
     });
     let last = self.all.len() - 1;
     &mut self.all[last]
@@ -247,6 +274,7 @@ impl Table {
       self.add((lost.window, lost.uid, lost.guid), || lost.program)
     };
     e.early = true;
+    e.process = lost.process;
     e.icon = lost.icon.map(Arc::new);
     if e.tip.is_empty() {
       e.tip = lost.tip;
@@ -411,7 +439,7 @@ mod tests {
     bytes
   }
 
-  fn table(all: &[(u32, u32, u32, &str)]) -> (Table, Vec<bool>) {
+  fn table(all: &[(u32, u32, u32, &str)]) -> (Table, Vec<Answer>) {
     let mut table = Table::default();
     let mut said = Vec::new();
     for (verb, uid, flags, tip) in all {
@@ -444,9 +472,10 @@ mod tests {
       (0, 1, all, "again"),
       (2, 2, 0, ""),
     ]);
-    assert_eq!(said, [false, true, true, true, false, true]);
+    let (yes, no, theirs) = (Answer::Yes, Answer::No, Answer::Explorers);
+    assert_eq!(said, [no, yes, yes, yes, theirs, yes]);
     let tips: Vec<String> = t.shown().into_iter().map(|n| n.tip).collect();
-    assert_eq!(tips, ["c"]);
+    assert_eq!(tips, ["again"], "what it says last counts");
     assert_eq!(t.all[0].key, "c:\\a.exe|1");
     assert_eq!(t.all[0].callback, 0x8001);
   }
@@ -457,6 +486,7 @@ mod tests {
       window: 77,
       uid: 1,
       guid: None,
+      process: 5,
       program: "C:\\A.exe".into(),
       tip: tip.into(),
       icon: Some(icons::Icon {
@@ -466,7 +496,8 @@ mod tests {
     };
     let mut t = Table::default();
     let change = Wire::read(&sent(1, 1, TIP, "new")).expect("it is whole");
-    assert!(!t.heard(&change, |_| None, |_| String::new()));
+    let told = t.heard(&change, |_| None, |_| String::new());
+    assert_eq!(told, Answer::No);
     t.adopt(&change, |_| None, |_| "C:\\A.exe".into());
     assert_eq!(t.shown(), [], "nothing to be seen of it yet");
     assert!(!t.knows(77, 1, None));
@@ -475,11 +506,35 @@ mod tests {
     let shown = t.shown();
     assert_eq!((shown.len(), shown[0].tip.as_str()), (1, "new"));
     assert_eq!(shown[0].key, "c:\\a.exe|1");
-    // Its program adds it after all, and now it can be pressed.
+    // Its program is asked to add it for as long as it can't be pressed.
+    let told = t.heard(&change, |_| None, |_| String::new());
+    assert_eq!(told, Answer::No);
     let add = Wire::read(&sent(0, 1, MESSAGE, "")).expect("it is whole");
-    assert!(t.heard(&add, |_| None, |_| String::new()));
-    assert!(!t.heard(&add, |_| None, |_| String::new()));
+    let told = [(); 2].map(|()| t.heard(&add, |_| None, |_| String::new()));
+    assert_eq!(told, [Answer::Yes, Answer::Explorers]);
     assert_eq!((t.all.len(), t.all[0].callback), (1, 0x8001));
+    let told = t.heard(&change, |_| None, |_| String::new());
+    assert_eq!(told, Answer::Yes);
+  }
+
+  #[test]
+  fn one_with_an_id_of_its_own_says_which_window_it_has() {
+    let mut t = Table::default();
+    t.find(Lost {
+      window: 5,
+      uid: 0,
+      guid: Some([7; 16]),
+      process: 5,
+      program: "C:\\A.exe".into(),
+      tip: String::new(),
+      icon: None,
+    });
+    let mut change = Wire::read(&sent(1, 1, MESSAGE, "")).expect("it is whole");
+    change.guid = Some([7; 16]);
+    let told = [(); 2].map(|()| t.heard(&change, |_| None, |_| String::new()));
+    assert_eq!(told, [Answer::No, Answer::Yes], "asked once");
+    let e = &t.all[0];
+    assert_eq!((e.window, e.uid, e.callback), (77, 1, 0x8001));
   }
 
   #[test]

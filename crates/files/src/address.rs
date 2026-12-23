@@ -100,8 +100,7 @@ impl Explorer {
         TextFieldEvent::Submitted => this.submit_address(window, cx),
       },
     );
-    let folders = self
-      .entries
+    let folders = self.entries[..self.deep.own]
       .iter()
       .filter(|e| e.folder)
       .map(|e| e.label.clone())

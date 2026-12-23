@@ -11,7 +11,7 @@ use look::{Face, Tone};
 use tasks_core::format;
 use tasks_core::tree::{self, Column, Kind, Row, Usage};
 
-use crate::app::{Fold, Tasks, on_press};
+use crate::app::{Ending, Fold, Tasks, on_press};
 
 pub const ROW: f32 = 32.0;
 const CELL: f32 = 92.0;
@@ -62,10 +62,12 @@ impl Tasks {
   pub fn processes(&mut self, cx: &mut Context<Self>) -> AnyElement {
     let chosen = self.chosen;
     let armed = chosen.is_some_and(|c| self.is_armed(c));
-    let label = if armed {
-      "Windows may need this. End anyway?"
-    } else {
-      "End task"
+    let ending = chosen.map(|c| self.ending(c));
+    let (glyph, label) = match ending {
+      Some(Ending::Shell(_)) => ("restart", "Restart"),
+      Some(Ending::Us) if armed => ("end", "This is Winoxide. Quit it?"),
+      _ if armed => ("end", "Windows may need this. End anyway?"),
+      _ => ("end", "End task"),
     };
     let tone = if armed { Tone::Danger } else { Tone::Quiet };
     let end = look::button(
@@ -73,7 +75,7 @@ impl Tasks {
       &self.theme.clone(),
       "end",
       Face {
-        glyph: Some("end"),
+        glyph: Some(glyph),
         label,
         tone,
         enabled: chosen.is_some(),
@@ -85,12 +87,16 @@ impl Tasks {
         }
       },
     );
-    let note = if self.holds_order() && self.sort.column != Column::Name {
-      "Order held while you point"
+    let note = if let Some(held) = self.held.as_ref().filter(|_| !self.rows.is_empty()) {
+      held.says()
+    } else if self.holds_order() && self.sort.column != Column::Name {
+      "Order held while you point".into()
     } else {
-      ""
+      String::new()
     };
-    let heading = self.heading("Processes", note.into(), Some(end));
+    let run = self.run_button(cx);
+    let end = div().flex().gap(px(8.)).child(run).child(end);
+    let heading = self.heading("Processes", note.into(), Some(end.into_any_element()));
     let head = self.column_heads(cx);
     let list = self.list(cx);
     div()
@@ -227,6 +233,8 @@ impl Tasks {
     if rows.is_empty() {
       let text = if self.snapshot.is_none() {
         String::new()
+      } else if let Some(held) = &self.held {
+        held.says()
       } else {
         format!("No process matches “{}”", self.query)
       };
@@ -381,7 +389,8 @@ impl Tasks {
           picture: leader.path.clone(),
           usage: g.usage,
           inset: 14.0,
-          fold: many.then(|| self.open.contains(&g.id)),
+          // Who has a file open is shown as it is.
+          fold: (many && self.held.is_none()).then(|| self.open.contains(&g.id)),
           hung: g.hung(),
           suspended: g.suspended(),
         })

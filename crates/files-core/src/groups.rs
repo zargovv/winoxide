@@ -13,6 +13,9 @@ pub enum Group {
   Modified,
   Type,
   Size,
+  /// What a search found here, and in the folders within. Not to be chosen:
+  /// it is so while there is a search and no other group.
+  Place,
 }
 
 impl Group {
@@ -20,13 +23,13 @@ impl Group {
 
   #[must_use]
   pub fn name(self) -> &'static str {
-    ["None", "Date modified", "Type", "Size"][self as usize]
+    ["None", "Date modified", "Type", "Size", "Place"][self as usize]
   }
 
   /// As it is written down.
   #[must_use]
   pub fn word(self) -> &'static str {
-    ["None", "Modified", "Type", "Size"][self as usize]
+    ["None", "Modified", "Type", "Size", "Place"][self as usize]
   }
 
   #[must_use]
@@ -39,6 +42,8 @@ impl Group {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
   Folders,
+  Here,
+  Below,
   /// Days since 1970, where the user is.
   Day(i64),
   NoDate,
@@ -77,6 +82,8 @@ pub struct Span {
 fn kind(entry: &Entry, by: Group, day: &impl Fn(SystemTime) -> Option<i64>) -> Kind {
   match by {
     Group::None => Kind::Folders,
+    Group::Place if entry.place().is_some() => Kind::Below,
+    Group::Place => Kind::Here,
     Group::Modified => entry.modified.and_then(day).map_or(Kind::NoDate, Kind::Day),
     _ if entry.folder => Kind::Folders,
     Group::Type => {
@@ -100,10 +107,10 @@ fn kind(entry: &Entry, by: Group, day: &impl Fn(SystemTime) -> Option<i64>) -> K
 /// names; folders before files.
 fn first(a: &Kind, b: &Kind) -> Ordering {
   let rank = |k: &Kind| match k {
-    Kind::Folders => 0,
+    Kind::Folders | Kind::Here => 0,
     Kind::Day(_) | Kind::Extension(_) | Kind::Size(_) => 1,
     Kind::NoExtension => 2,
-    Kind::NoDate => 3,
+    Kind::NoDate | Kind::Below => 3,
   };
   rank(a).cmp(&rank(b)).then_with(|| match (a, b) {
     (Kind::Day(a), Kind::Day(b)) => b.cmp(a),
@@ -160,6 +167,8 @@ pub fn group(
 pub fn label(span: &Span, today: Option<i64>, long: impl Fn(SystemTime) -> String) -> String {
   match &span.kind {
     Kind::Folders => "Folders".into(),
+    Kind::Here => "In this folder".into(),
+    Kind::Below => "In subfolders".into(),
     Kind::Day(day) if Some(*day) == today => "Today".into(),
     Kind::Day(day) if today.is_some_and(|t| t - 1 == *day) => "Yesterday".into(),
     Kind::Day(_) => span.when.map(long).unwrap_or_default(),

@@ -143,7 +143,6 @@ impl Editor {
       to,
       format: choice.format,
       height: choice.height,
-      bitrate: 0,
       most: choice.most << 20,
       normalize: choice.normalize,
       apart: choice.apart,

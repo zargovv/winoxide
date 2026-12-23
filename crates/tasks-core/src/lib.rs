@@ -6,7 +6,9 @@
 pub mod action;
 pub mod format;
 pub mod gpu;
+pub mod held;
 pub mod history;
+pub mod line;
 pub mod parse;
 pub mod rates;
 pub mod startup;
@@ -92,6 +94,8 @@ impl Memory {
 pub struct Snapshot {
   pub procs: Vec<Proc>,
   pub windows: HashMap<u32, WindowInfo>,
+  /// The process that is the desktop.
+  pub shell: Option<u32>,
   /// Executable paths by process; missing for the system's own.
   pub paths: HashMap<ProcId, String>,
   /// 0 to 100.
@@ -142,7 +146,8 @@ pub struct Counters {
 pub enum ServiceState {
   Running,
   Stopped,
-  /// Starting, stopping or paused.
+  Paused,
+  /// Starting or stopping.
   Between,
 }
 

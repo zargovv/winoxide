@@ -12,7 +12,7 @@ use lithe::{SpringCfg, hp, interactive, layer, mix, press_scale, video};
 use crate::app::{Editor, Exporting};
 use crate::view::clock;
 
-const HEAD: f32 = 40.0;
+pub const HEAD: f32 = 40.0;
 const TRANSPORT: f32 = 48.0;
 
 /// What a control of the transport row does.
@@ -96,12 +96,15 @@ impl Editor {
   }
 
   /// The picture, as large as fits.
-  pub fn stage(&mut self, _: &Window, cx: &Context<Self>) -> AnyElement {
+  pub fn stage(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
     let t = self.theme;
     let empty = self.project.length() == 0;
     let entity = cx.entity().downgrade();
+    let cell = self.stage_cell.clone();
+    let marks = self.hold_marks(window);
     let sizer = canvas(
       move |bounds, window, cx| {
+        cell.set(bounds);
         let scale = window.scale_factor();
         let room = (
           (f32::from(bounds.size.width) * scale) as u32,
@@ -132,11 +135,12 @@ impl Editor {
           div()
             .text_size(px(15.))
             .text_color(t.dim)
-            .child("Drop videos, songs or recordings here"),
+            .child("Drop videos, photos, songs or recordings here"),
         )
         .child("or press Ctrl+O to add them")
     });
     div()
+      .id("stage")
       .relative()
       .flex_1()
       .min_h(px(120.))
@@ -144,10 +148,12 @@ impl Editor {
       .rounded(px(10.))
       .overflow_hidden()
       .bg(gpui::black().opacity(if t.is_dark() { 0.45 } else { 0.85 }))
+      .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::stage_pressed))
       .child(sizer)
       .when(!empty, |el| {
         el.child(div().absolute().inset_0().child(video(self.frame.clone())))
       })
+      .children(marks)
       .children(hint)
       .into_any_element()
   }
@@ -215,6 +221,11 @@ impl Editor {
       .gap(px(2.));
     row = row
       .child(self.knob(&knob("add", "plus", "Add media (Ctrl+O)"), cx, Editor::pick))
+      .child(self.knob(
+        &knob("title", "text", "Add a title (T)"),
+        cx,
+        Editor::add_title,
+      ))
       .child(self.knob(&play, cx, Editor::toggle_play))
       .child(
         div()

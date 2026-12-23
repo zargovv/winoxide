@@ -37,11 +37,18 @@ use windows::core::{BOOL, PCWSTR, w};
 
 use super::aside;
 use crate::buttons::{Shelf, read};
+use crate::sys::Event;
+use crate::told::Tales;
 
 /// By this name a taskbar tells where its part for the apps is.
 const NAME: PCWSTR = w!("TaskbandHWND");
 
-/// What is sent there. None of it is documented.
+/// What is sent there. None of it is documented. First how far a window is
+/// with something, how it stands with that, and the picture on its icon: they
+/// come as plain numbers.
+const VALUE: u32 = WM_USER + 64;
+const STAND: u32 = WM_USER + 65;
+const BADGE: u32 = WM_USER + 79;
 const ADD: u32 = WM_USER + 76;
 const UPDATE: u32 = WM_USER + 77;
 const IMAGES: u32 = WM_USER + 78;
@@ -57,6 +64,7 @@ const LATE: Duration = Duration::from_millis(2500);
 
 thread_local! {
   static SHELF: RefCell<Shelf> = RefCell::default();
+  static TALES: RefCell<Tales> = RefCell::default();
   /// The windows there are: those that are new, since when.
   static KNOWN: RefCell<HashMap<isize, Option<Instant>>> = RefCell::default();
 }
@@ -134,6 +142,9 @@ impl Band {
     let there = |w: isize| unsafe { IsWindow(Some(super::hwnd(w))) }.as_bool();
     if SHELF.with_borrow_mut(|s| s.keep(there)) {
       tell();
+    }
+    if TALES.with_borrow_mut(|t| t.keep(there)) {
+      say();
     }
   }
 }
@@ -215,18 +226,45 @@ impl Drop for Band {
       let _ = DestroyWindow(self.window);
     }
     SHELF.take();
+    TALES.take();
     KNOWN.take();
   }
 }
 
 fn tell() {
-  super::tray::say_buttons(SHELF.with_borrow(Shelf::all));
+  super::tray::say(Event::Buttons(SHELF.with_borrow(Shelf::all)));
+}
+
+fn say() {
+  super::tray::say(Event::Told(TALES.with_borrow(Tales::clone)));
+}
+
+/// True if it was one of these.
+fn told(msg: u32, window: isize, what: isize) -> bool {
+  let new = TALES.with_borrow_mut(|t| match msg {
+    VALUE => Some(t.value(window, what as usize)),
+    STAND => Some(t.stand(window, what as usize)),
+    // Only lent for as long as the app waits, like the buttons' pictures.
+    BADGE => {
+      let picture = (what != 0).then(|| icons::of_handle(what)).flatten();
+      Some(t.badge(window, picture))
+    }
+    _ => None,
+  });
+  if new == Some(true) {
+    trace(|| format!("{window:x} told {}: {what:x}", msg - WM_USER));
+    say();
+  }
+  new.is_some()
 }
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
   if !(WM_USER..0xC000).contains(&msg) {
     // SAFETY: the default for our own window.
     return unsafe { DefWindowProcW(h, msg, wp, lp) };
+  }
+  if told(msg, wp.0 as isize, lp.0) {
+    return LRESULT(pass_on(msg, wp, lp).unwrap_or_default());
   }
   let ours = matches!(msg, ADD | UPDATE | IMAGES);
   if lp.0 == 0 || !(ours || OTHERS.contains(&msg)) {

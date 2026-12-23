@@ -23,8 +23,10 @@ use tasks_core::startup::StartupItem;
 use tasks_core::tree::{self, Column, Group, Kind, Order, Row, Sort};
 use tasks_core::{Counters, Machine, ProcId, Service, Snapshot, Update, sys};
 
+use crate::held::Held;
 use crate::menu::Do;
 use crate::processes::ROW;
+use crate::run::Running;
 use crate::split::Flow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +106,18 @@ impl Resource {
   }
 }
 
+/// What ending something comes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+  Task,
+  /// Windows may need it.
+  Windows,
+  /// The desktop: it is started again.
+  Shell(ProcId),
+  /// Winoxide itself, with this window.
+  Us,
+}
+
 pub struct Notice {
   pub text: SharedString,
   /// Something to do again with admin rights.
@@ -157,6 +171,9 @@ pub struct Tasks {
   pub search: Entity<TextField>,
   pub page: Page,
   pub query: String,
+  /// The file the search is about, if it is a path, and who has it open.
+  pub held: Option<Held>,
+  pub run: Running,
 
   pub machine: Machine,
   pub snapshot: Option<Box<Snapshot>>,
@@ -254,7 +271,10 @@ impl Tasks {
     cx: &mut Context<Self>,
   ) -> Self {
     let theme = Theme::of(window.appearance());
-    let search = cx.new(|cx| TextField::new(theme.search(), window, cx).placeholder("Search"));
+    let search = cx.new(|cx| {
+      TextField::new(theme.search(), window, cx)
+        .placeholder("Search, or drop a file to see what has it open")
+    });
     let mut m = Motion::new();
     m.set_reduced(lithe::platform::reduced_motion("TASKS_REDUCED_MOTION"));
     let subs = vec![
@@ -267,9 +287,11 @@ impl Tasks {
         this.theme = Theme::of(window.appearance());
         let style = this.theme.search();
         this.search.update(cx, |s, cx| s.set_style(style, cx));
+        this.run.restyle(&this.theme, cx);
         cx.notify();
       }),
     ];
+    let run = Running::new(&theme, window, cx);
     let focus = cx.focus_handle();
     window.focus(&focus, cx);
     // Kept by the window: detached, it and the workers would outlive it.
@@ -281,6 +303,7 @@ impl Tasks {
           while let Ok(more) = updates.try_recv() {
             this.take(more);
           }
+          this.look_again(cx);
           cx.notify();
         });
         if applied.is_err() {
@@ -298,6 +321,8 @@ impl Tasks {
       search,
       page: Page::Processes,
       query: String::new(),
+      held: None,
+      run,
       machine: Machine::default(),
       snapshot: None,
       counters: Box::default(),
@@ -445,8 +470,8 @@ impl Tasks {
     self.refold();
   }
 
-  fn refold(&mut self) {
-    self.rows = tree::rows(&self.groups, &self.open, &self.closed, &self.query);
+  pub fn refold(&mut self) {
+    self.rows = tree::rows(&self.groups, &self.open, &self.closed, self.sought());
     // Only what can be seen can be chosen, or End task would end something
     // a search or a folded line hides. What has ended goes the same way.
     let chosen = tree::still_shown(
@@ -463,6 +488,7 @@ impl Tasks {
 
   pub fn searched(&mut self, cx: &mut Context<Self>) {
     self.query = self.search.read(cx).text().to_string();
+    self.follow_file(cx);
     if self.page == Page::Performance && !self.query.is_empty() {
       self.page = Page::Processes;
     }
@@ -525,6 +551,9 @@ impl Tasks {
 
   /// Folds something open or shut, from wherever it is.
   pub fn set_fold(&mut self, fold: Fold, open: bool, cx: &mut Context<Self>) {
+    if self.held.is_some() && matches!(fold, Fold::Group(_)) {
+      return;
+    }
     let changed = match (fold, open) {
       (Fold::Section(k), true) => self.closed.remove(&k),
       (Fold::Section(k), false) => self.closed.insert(k),
@@ -587,7 +616,7 @@ impl Tasks {
         }
       }
     }
-    tree::rows(&self.groups, &open, &closed, &self.query)
+    tree::rows(&self.groups, &open, &closed, self.sought())
   }
 
   /// Chooses a line; the mark slides there.
@@ -639,22 +668,49 @@ impl Tasks {
     g.members.iter().find(|m| m.id == c.id)?.path.clone()
   }
 
+  /// What End task means for what is chosen.
+  pub fn ending(&self, c: Chosen) -> Ending {
+    let Some(g) = self.group_of(c) else {
+      return Ending::Task;
+    };
+    let is_in = |pid: u32| {
+      let mut members = g.members.iter().filter(|m| c.whole || m.id == c.id);
+      members.find(|m| m.id.pid == pid).map(|m| m.id)
+    };
+    let shell = self.snapshot.as_ref().and_then(|s| s.shell);
+    if is_in(std::process::id()).is_some() {
+      Ending::Us
+    } else if let Some(id) = shell.and_then(is_in) {
+      Ending::Shell(id)
+    } else if g.kind == Kind::Windows {
+      Ending::Windows
+    } else {
+      Ending::Task
+    }
+  }
+
   pub fn is_armed(&self, c: Chosen) -> bool {
     self.armed.is_some_and(|(a, _)| a == c)
   }
 
-  /// Ends what is chosen; Windows' own processes are asked about once more.
+  /// Ends what is chosen; Windows' own processes are asked about once more,
+  /// and so are we.
   pub fn end(&mut self, c: Chosen, cx: &mut Context<Self>) {
     let Some(g) = self.group_of(c) else { return };
     let ids = if c.whole { g.ids() } else { vec![c.id] };
-    let windows = g.kind == Kind::Windows;
-    if windows && !self.is_armed(c) {
+    let ending = self.ending(c);
+    if matches!(ending, Ending::Windows | Ending::Us) && !self.is_armed(c) {
       self.armed = Some((c, Instant::now() + CONFIRM));
       cx.notify();
       return;
     }
     self.armed = None;
-    self.act(Action::End(ids), false, cx);
+    match ending {
+      // Only it knows how to put everything back.
+      Ending::Us => self.home.quit(),
+      Ending::Shell(id) => self.act(Action::RestartShell(id), false, cx),
+      Ending::Task | Ending::Windows => self.act(Action::End(ids), false, cx),
+    }
   }
 
   /// Hands an action to a worker thread and reports how it went.
@@ -782,8 +838,16 @@ impl Tasks {
   fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
     let typing = self.search.read(cx).focus_handle(cx).is_focused(window);
     let k = &e.keystroke;
+    if self.run.open {
+      // The rest is typed into it.
+      if k.key == "escape" {
+        self.ask_to_run(false, window, cx);
+      }
+      return;
+    }
     if k.modifiers.control {
       match k.key.as_str() {
+        "n" => self.ask_to_run(true, window, cx),
         "f" => {
           let field = self.search.read(cx).focus_handle(cx);
           window.focus(&field, cx);
@@ -912,6 +976,11 @@ impl Tasks {
           self.reveal(path, cx);
         }
       }
+      // Only shown: a demo runs nothing.
+      "run" => {
+        self.run.open = arg != "shut";
+        cx.notify();
+      }
       "shut" => {
         self.menus.shut();
         cx.notify();
@@ -933,6 +1002,7 @@ impl Tasks {
         self.theme = Theme::of(gpui::WindowAppearance::Light);
         let style = self.theme.search();
         self.search.update(cx, |s, cx| s.set_style(style, cx));
+        self.run.restyle(&self.theme, cx);
         cx.notify();
       }
       _ => eprintln!("unknown step: {action}"),
@@ -983,6 +1053,9 @@ impl Render for Tasks {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     let drawing = Instant::now();
     self.m.begin_frame();
+    if std::mem::take(&mut self.run.is_over) {
+      window.focus(&self.focus, cx);
+    }
     let t = self.theme;
     let (base, page) = t.over_mica();
     let pages = self.pages(cx);
@@ -1001,7 +1074,13 @@ impl Render for Tasks {
       .font_family(FONT)
       .text_size(px(13.))
       .on_key_down(cx.listener(Self::key))
+      .on_drop(cx.listener(|this, files: &gpui::ExternalPaths, _, cx| this.dropped(files, cx)))
       .child(lithe::any_press(cx, |this, e, cx| {
+        if this.run.open && !this.run.holds(e.position) {
+          this.run.open = false;
+          this.run.is_over = true;
+          cx.notify();
+        }
         if !this.menus.contains(e.position) && this.menus.shut() {
           cx.notify();
         }

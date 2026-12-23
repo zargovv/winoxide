@@ -30,6 +30,7 @@ use crate::plan::{
 };
 use crate::state::{ICON, When};
 use crate::sys::{Battery, Layout, Net, Volume};
+use crate::told::{Progress, Stand};
 use crate::widgets::{MEDIA, PLAYS};
 
 /// How the bar settles on the edge. It is the widest thing on the screen, so
@@ -45,6 +46,8 @@ const PUSH: f32 = 175.0;
 const NOD: SpringCfg = SpringCfg::new(0.42, 0.6);
 /// On an app that asks for the user.
 const DOT: f32 = 8.0;
+/// The picture an app has on its icon.
+const BADGE: f32 = 15.0;
 const NODS: &str = ".nod";
 const FORWARD: f32 = 2.4;
 const BACK: f32 = -1.2;
@@ -282,8 +285,12 @@ impl View {
       (_, _) if entry.front => 20.0,
       _ => 12.0,
     };
+    let (told, badge) = self.state.read(cx).told(entry);
+    let mark = if told.is_some() { ICON } else { mark };
     let mark = self.m.px(name.join(".mark"), mark, SpringCfg::DEFAULT);
     let mark = mark.max(0.0);
+    let (works, done, its) = self.works(name, told, t);
+    let badge = self.badge(&entry.app, name, badge);
     let scale = self.monitor.scale;
     let picture = self.state.read(cx).known.get(&entry.app);
     let picture = picture.and_then(|k| k.icon.at(ICON, scale));
@@ -304,21 +311,26 @@ impl View {
       let dot = dot.size(px(DOT)).rounded_full().bg(t.calls);
       layer(dot).scale(wants.max(0.0)).offset(0.0, swing)
     });
-    let line = paint(
-      move |laid| {
-        let from = laid.center().x - px(mark / 2.0);
-        Bounds::new(point(from, laid.bottom() - px(4.)), size(px(mark), px(3.)))
-      },
-      Body {
-        fill: mix(
-          mix(t.faint, t.calls, wants.clamp(0.0, 1.0)),
-          t.accent,
-          front,
-        ),
-        radius: 1.5,
-        ..Body::default()
-      },
-    );
+    // As long as it is at something, the mark fills up with that.
+    let line = |part: f32, fill: Hsla| {
+      let line = paint(
+        move |laid| {
+          let from = laid.center().x - px(mark / 2.0);
+          let wide = px((mark * part).max(mark.min(3.0)));
+          Bounds::new(point(from, laid.bottom() - px(4.)), size(wide, px(3.)))
+        },
+        Body {
+          fill,
+          radius: 1.5,
+          ..Body::default()
+        },
+      );
+      line.absolute().inset_0()
+    };
+    let plain = mix(t.faint, t.calls, wants.clamp(0.0, 1.0));
+    let plain = mix(plain, t.accent, front);
+    let under = line(1.0, mix(plain, t.faint.opacity(t.faint.a * 0.5), works));
+    let over = (works > 0.01).then(|| line(done, its.opacity(works)));
     div()
       .size(px(BUTTON))
       .relative()
@@ -327,7 +339,64 @@ impl View {
       .justify_center()
       .child(picture)
       .children(dot)
-      .child(line.absolute().inset_0())
+      .children(badge.map(|b| layer(b).offset(0.0, swing)))
+      .child(under)
+      .children(over)
+  }
+
+  /// Whether an app is at something, how far it is, and the color of that.
+  fn works(&mut self, name: Key, told: Option<Progress>, t: &Theme) -> (f32, f32, Hsla) {
+    let works = self
+      .m
+      .spring(name.join(".works"), on(told.is_some()), SpringCfg::DEFAULT);
+    let works = works.clamp(0.0, 1.0);
+    // Where nobody knows how far, all of it is lit, but less.
+    let (part, color) = match told {
+      Some(Progress {
+        stand: Stand::Busy, ..
+      }) => (1.0, t.accent.opacity(0.55)),
+      Some(p) => {
+        let color = match p.stand {
+          Stand::Failed => t.danger,
+          Stand::Paused => t.calls,
+          Stand::Busy | Stand::Going => t.accent,
+        };
+        (f32::from(p.done) / 100.0, color)
+      }
+      // It went, and most often because it was through.
+      None => (1.0, t.accent),
+    };
+    let key = name.join(".done");
+    if works < 0.01 {
+      self.m.set(key, part);
+    }
+    let done = self.m.spring(key, part, SpringCfg::DEFAULT);
+    let color = self.m.color(name.join(".its"), color, SpringCfg::SNAPPY);
+    (works, done.clamp(0.0, 1.0), color)
+  }
+
+  /// The small picture an app has on its icon, as long as any of it is seen.
+  fn badge(
+    &mut self,
+    app: &str,
+    name: Key,
+    now: Option<Arc<RenderImage>>,
+  ) -> Option<impl IntoElement + use<>> {
+    let there = name.join(".badge");
+    let there = self.m.spring(there, on(now.is_some()), SpringCfg::PLAYFUL);
+    if let Some(now) = now {
+      self.badges.insert(app.into(), now);
+    } else if there < 0.02 {
+      self.badges.remove(app);
+    }
+    let picture = self.badges.get(app)?.clone();
+    let at = div().absolute().right(px(3.)).bottom(px(7.));
+    let badge = at.child(img(picture).size(px(BADGE)));
+    Some(
+      layer(badge)
+        .scale(there.max(0.0))
+        .opacity(there.clamp(0.0, 1.0)),
+    )
   }
 
   /// The button of an app, `wide` as it is on its way in or out. True if it

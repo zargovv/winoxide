@@ -158,6 +158,7 @@ impl View {
       return;
     }
     self.panel = to;
+    self.search.rest();
     let columns = to.map_or(&[][..], |b| self.columns(b, cx));
     let sound = columns.contains(&Column::Sound);
     let links = columns.contains(&Column::Links) || columns.contains(&Column::Power);

@@ -25,6 +25,7 @@ viewer.workspace = true
 viewer-core.workspace = true
 editor.workspace = true
 editor-core.workspace = true
+recorder.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 lithe.workspace = true
@@ -38,6 +39,7 @@ windows = { version = "0.61", features = [
   "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",
+  "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",

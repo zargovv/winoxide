@@ -74,6 +74,23 @@ windows/elements. A snapped guide is drawn as a thin amber line.
 
 Nothing waits for an animation. Input acts on the model at once.
 
+**The text in a picture** (the dock's "Copy the text", `Ctrl+T`) goes to the clipboard as text: what the frame
+shows, in the lines it is in there. Windows reads it, on this computer (`crates/words`), in the languages the user has.
+
+**Recording.** The frame that takes a picture also records: `Ctrl+Shift+Print Screen`, or "Record something" in the
+menu, frames as ever and the click begins. From then on:
+
+- A thin line is around what is recorded, and a **small bar** beside it: how long it is, the computer's sound, the
+  microphone, pause, stop. Neither is in the recording. The bar can be dragged away, and stands on the
+  frame's inside only where there is no room outside.
+- The same shortcut stops it. The file is kept in the pictures' folder and put on the clipboard; the
+  bar says so, leads to it, to the Editor and the folder, and folds away by itself.
+- Sound can be switched on and off meanwhile. The microphone is off until it is chosen, and the choice is kept.
+- Recordings are never tidied away as old pictures are.
+- Whatever becomes of Winoxide, what was recorded is put into its file (`crates/recorder`, decision 148).
+- Windows 10, and Windows 11 where its privacy settings say so, draws a yellow line around the screen that is
+  captured. It isn't in the recording.
+
 ## 4. Colour
 
 The overlay sits on top of arbitrary screens, so its chrome is always the

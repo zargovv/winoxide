@@ -39,14 +39,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
   PostThreadMessageW, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, SetTimer,
   WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST,
   WM_QUIT, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW,
-  WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+  WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PWSTR, w};
 
 use super::aside::Tell;
 use super::tray::Nudge;
 use super::typing::Typing;
-use crate::model::{Seen, Win, screen_of};
+use crate::model::{Filled, Layer, Seen, Win, screen_of};
 use crate::sys::Event;
 
 /// How long news are gathered before the windows are looked at again.
@@ -135,6 +135,9 @@ struct Watcher {
   last: Seen,
   known: HashMap<isize, Known>,
   wants: Vec<isize>,
+  /// Those that filled their screen while they were in front. Others that
+  /// do, such as what a program lays over everything, don't count.
+  full: Vec<isize>,
   /// The window the user is moving or resizing.
   moving: Option<isize>,
   typing: Typing,
@@ -155,6 +158,7 @@ fn serve(events: Events<Event>, bars: Tell) {
       last: Seen::default(),
       known: HashMap::new(),
       wants: Vec::new(),
+      full: Vec::new(),
       moving: None,
       typing: Typing::default(),
     };
@@ -250,12 +254,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     WM_ENDSESSION if wp.0 != 0 => super::put_back(),
     _ => with(|w| {
       if msg == w.shell_hook && wp.0 & 0xFFFF == FLASH {
-        w.wants.push(lp.0);
+        if !w.wants.contains(&lp.0) {
+          w.wants.push(lp.0);
+        }
         w.soon();
       } else if msg == w.shell_hook && wp.0 == LANGUAGE {
         w.look_at_typing();
       } else if msg == w.explorer_is_new {
-        w.bars.shown();
+        w.bars.new_explorer();
       }
     }),
   }
@@ -355,11 +361,15 @@ impl Watcher {
       let _ = EnumWindows(Some(each), LPARAM(&raw mut all as isize));
       GetForegroundWindow()
     };
-    all.retain(|h| belongs(*h));
+    let screens: Vec<Bounds<f32>> = desktop::monitors().iter().map(|m| m.rect).collect();
+    let mut stack: Vec<(HWND, bool)> = all.into_iter().map(|h| (h, belongs(h))).collect();
+    // A game may not be one that belongs on the bar.
+    stack.retain(|(h, belongs)| *belongs || self.full.contains(&(h.0 as isize)));
+    let all: Vec<HWND> = stack.iter().filter(|(_, b)| *b).map(|(h, _)| *h).collect();
+    let stack: Vec<HWND> = stack.into_iter().map(|(h, _)| h).collect();
     self
       .known
       .retain(|id, _| all.iter().any(|h| h.0 as isize == *id));
-    let screens: Vec<Bounds<f32>> = desktop::monitors().iter().map(|m| m.rect).collect();
     let front_id = front.0 as isize;
     // One that went in the middle of it doesn't say that it is over.
     self
@@ -380,9 +390,9 @@ impl Watcher {
     let name = program.rsplit('\\').next().unwrap_or_default();
     let start = ["StartMenuExperienceHost.exe", "SearchHost.exe"];
     let filled = if keeps {
-      self.last.filled
+      self.last.filled.clone()
     } else {
-      filled(front, &screens)
+      self.filled(front, &stack, &screens)
     };
     Seen {
       ours: ours || between && self.last.ours,
@@ -396,6 +406,32 @@ impl Watcher {
       filled,
       windows,
     }
+  }
+
+  /// The screens that are filled. `stack` has the windows from the front.
+  fn filled(&mut self, front: HWND, stack: &[HWND], screens: &[Bounds<f32>]) -> Filled {
+    let front_id = front.0 as isize;
+    let of_front = filled(front, screens);
+    self
+      .full
+      .retain(|id| *id != front_id && stack.iter().any(|h| h.0 as isize == *id));
+    if of_front.is_some() {
+      self.full.push(front_id);
+    }
+    let layers = stack.iter().filter_map(|h| {
+      // SAFETY: plain queries.
+      let (small, on_top) = unsafe {
+        let ex = GetWindowLongPtrW(*h, GWL_EXSTYLE) as u32;
+        (IsIconic(*h).as_bool(), ex & WS_EX_TOPMOST.0 != 0)
+      };
+      let screen = monitor(*h).and_then(|m| screen_of(m, screens))?;
+      (!small).then(|| Layer {
+        screen,
+        fills: self.full.contains(&(h.0 as isize)) && filled(*h, screens).is_some(),
+        on_top,
+      })
+    });
+    Filled::of(of_front, layers)
   }
 
   fn window(&mut self, h: HWND, screens: &[Bounds<f32>]) -> Option<Win> {

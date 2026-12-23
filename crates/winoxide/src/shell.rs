@@ -18,8 +18,8 @@ use crate::apps::{App, Change, Doors};
 use crate::popup::{Popup, SHADOW};
 use crate::shortcuts;
 use crate::summon::OWED;
-use crate::sys;
 use crate::wish::Wish;
+use crate::{crash, sys};
 
 /// Room around the pointer, whichever way the menu opens, with a panel beside
 /// it and another beside that.
@@ -46,6 +46,8 @@ pub enum Event {
   View(At),
   /// And videos and sound, in the editor.
   Edit(At),
+  /// All of it is to end.
+  Quit,
 }
 
 /// What plugins have from us: the tray icon, what it says, and the menu.
@@ -78,6 +80,10 @@ impl Home for AtTray {
     if let Some(at) = At::file(file) {
       let _ = self.1.try_send(Event::View(at));
     }
+  }
+
+  fn quit(&self) {
+    let _ = self.1.try_send(Event::Quit);
   }
 
   fn pick(&self, picking: plugin::pick::Picking) {
@@ -221,6 +227,19 @@ impl Shell {
     .detach();
   }
 
+  /// Our settings' folder, in our Explorer.
+  pub fn show_kept(cx: &mut Context<Self>) {
+    let found = cx.background_spawn(async {
+      let kept = crash::file().or_else(|| settings::path("winoxide.txt"));
+      kept.and_then(|f| At::file(&f))
+    });
+    cx.spawn(async move |this, cx| {
+      let at = found.await;
+      let _ = this.update(cx, |this, cx| this.launch(App::Explorer, at, false, cx));
+    })
+    .detach();
+  }
+
   pub fn say(&self, title: &str, body: &str) {
     self.tray.notify(title, body);
   }
@@ -239,6 +258,7 @@ impl Shell {
       }
       Event::View(at) => return self.launch(App::Viewer, Some(at), false, cx),
       Event::Edit(at) => return self.launch(App::Editor, Some(at), false, cx),
+      Event::Quit => return Self::quit(cx),
       Event::Show(at) => return self.launch(App::Explorer, Some(at), true, cx),
       Event::Wish(_) => desktop::cursor(),
     };
@@ -360,15 +380,42 @@ impl Shell {
 
   /// The only way to get back an app that is stuck: a thread can't be ended
   /// by itself.
-  pub fn restart(&mut self, cx: &mut Context<Self>) {
-    let ours = std::process::id().to_string();
-    match sys::start_ourselves(&[crate::wish::AFTER, &ours]) {
-      Ok(()) => self.quit(cx),
-      Err(e) => self.say("Winoxide could not be restarted", &e.to_string()),
-    }
+  pub fn restart(cx: &mut Context<Self>) {
+    Self::end_with(cx, |this, cx| {
+      let ours = std::process::id().to_string();
+      match sys::start_ourselves(&[crate::wish::AFTER, &ours]) {
+        Ok(()) => this.end(cx),
+        Err(e) => this.say("Winoxide could not be restarted", &e.to_string()),
+      }
+    });
   }
 
-  pub fn quit(&mut self, cx: &mut Context<Self>) {
+  pub fn quit(cx: &mut Context<Self>) {
+    Self::end_with(cx, Self::end);
+  }
+
+  /// Ends it in this way, once every window with something unsaved agrees.
+  fn end_with(cx: &mut Context<Self>, how: fn(&mut Self, &mut Context<Self>)) {
+    cx.spawn(async move |this, cx| {
+      let timers = cx.background_executor().clone();
+      let later = move |after: Duration, then: Box<dyn FnOnce() + Send>| {
+        let up = timers.timer(after);
+        timers
+          .spawn(async move {
+            up.await;
+            then();
+          })
+          .detach();
+      };
+      if plugin::unsaved::may_end(later).await {
+        let _ = this.update(cx, how);
+      }
+    })
+    .detach();
+  }
+
+  fn end(&mut self, cx: &mut Context<Self>) {
+    sys::ending();
     self.tray.stop();
     cx.spawn(async move |_, cx| {
       cx.background_executor().timer(FAREWELL).await;
@@ -424,7 +471,7 @@ impl Shell {
           self.change(Change::Set(app, id, value));
         }
       }
-      "quit" => self.quit(cx),
+      "quit" => Self::quit(cx),
       "key" => {
         let key = arg.to_string();
         if let Some(popup) = popup {

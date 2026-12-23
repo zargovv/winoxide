@@ -2,6 +2,9 @@
 //! whole microseconds, so that cuts stay exactly where they were made.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::place::Place;
 
 /// A time, or a length of time, in microseconds.
 pub type Us = i64;
@@ -9,6 +12,8 @@ pub type Us = i64;
 pub const SECOND: Us = 1_000_000;
 /// Nothing is shorter than this: a frame at 50 per second.
 pub const SHORTEST: Us = SECOND / 50;
+/// So long a photo or a title is seen at first.
+pub const STILL: Us = 5 * SECOND;
 /// So many steps can be taken back.
 const UNDOS: usize = 200;
 
@@ -16,12 +21,29 @@ const UNDOS: usize = 200;
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Facts {
   pub length: Us,
-  /// Pictures: how large, and how many a second.
+  /// Pictures: how large, and how many a second. A photo has none: it lasts
+  /// as long as it is told to.
   pub video: Option<(u32, u32, f32)>,
   /// Sound: how many samples a second, and channels, of its first track.
   pub audio: Option<(u32, u16)>,
   /// How many tracks of sound it has, such as a game's and a voice.
   pub sounds: u8,
+}
+
+impl Facts {
+  /// A photo, so large.
+  #[must_use]
+  pub fn photo((wide, high): (u32, u32)) -> Self {
+    Self {
+      video: Some((wide, high, 0.0)),
+      ..Self::default()
+    }
+  }
+
+  #[must_use]
+  pub fn is_photo(&self) -> bool {
+    self.video.is_some_and(|(_, _, fps)| fps <= 0.0)
+  }
 }
 
 /// A file brought in.
@@ -39,10 +61,34 @@ pub enum Lane {
   Audio,
 }
 
+/// How a title stands out from what is under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Style {
+  Plain,
+  #[default]
+  Shadow,
+  /// On a dark plate.
+  Plate,
+}
+
+impl Style {
+  pub const ALL: [Self; 3] = [Self::Plain, Self::Shadow, Self::Plate];
+}
+
+/// Words over the picture.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Title {
+  pub text: String,
+  pub style: Style,
+  /// Red, green and blue, as `0xRRGGBB`.
+  pub color: u32,
+}
+
 /// A piece of a file on a track.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Clip {
   pub id: u32,
+  /// The file; none, 0, for a title.
   pub source: u32,
   /// Where it begins on the timeline.
   pub start: Us,
@@ -52,7 +98,7 @@ pub struct Clip {
   /// Louder or quieter, in decibels.
   pub gain: f32,
   /// How long its sound comes up at the start, and goes down at the end. A
-  /// picture fades from and to black.
+  /// picture fades from and to what is under it, or black.
   pub fade_in: Us,
   pub fade_out: Us,
   /// The clips cut from the same place of one file, such as a video's picture
@@ -60,6 +106,10 @@ pub struct Clip {
   pub link: Option<u32>,
   /// Which of the file's tracks of sound it plays, from 0.
   pub stream: u8,
+  /// Where its picture is in the frame.
+  pub place: Place,
+  /// It is no file's, but these words.
+  pub title: Option<Arc<Title>>,
 }
 
 impl Clip {
@@ -142,6 +192,8 @@ pub struct Project {
   /// Pictures first, the lowest first: a higher one covers a lower one.
   /// Sound after them, all heard together.
   pub tracks: Vec<Track>,
+  /// The frame's shape, such as 9 by 16; none: as the first video's.
+  pub shape: Option<(u32, u32)>,
   next: u32,
 }
 
@@ -160,6 +212,7 @@ impl Project {
     Self {
       sources,
       tracks,
+      shape: None,
       next,
     }
   }
@@ -239,6 +292,12 @@ impl Project {
     all.into_iter().find(|c| c.id == id)
   }
 
+  /// Whether the same is on it, whatever was tried and taken back since.
+  #[must_use]
+  pub fn is_as(&self, other: &Self) -> bool {
+    self.sources == other.sources && self.tracks == other.tracks && self.shape == other.shape
+  }
+
   /// These clips and those linked to them.
   #[must_use]
   pub fn with_links(&self, ids: &[u32]) -> Vec<u32> {
@@ -272,7 +331,11 @@ impl Project {
     let Some(facts) = self.source(source).map(|s| s.facts) else {
       return Vec::new();
     };
-    let len = facts.length.max(SHORTEST);
+    let len = if facts.is_photo() {
+      STILL
+    } else {
+      facts.length.max(SHORTEST)
+    };
     let at = at.max(0);
     let sounds = if facts.audio.is_some() {
       facts.sounds.max(1)
@@ -302,19 +365,42 @@ impl Project {
         id,
         source,
         start: at,
-        from: 0,
         len,
-        gain: 0.0,
-        fade_in: 0,
-        fade_out: 0,
         link,
         stream,
+        ..Clip::default()
       };
       self.tracks[track].clips.push(clip);
       self.tracks[track].sort();
       made.push(id);
     }
     made
+  }
+
+  /// Puts a title on the timeline at `at`, above all there is then.
+  pub fn place_title(&mut self, title: Title, at: Us) -> u32 {
+    let (at, end) = (at.max(0), at.max(0) + STILL);
+    let is_free = |t: &Track| t.free(at, end, &[]);
+    let videos = self.tracks.iter().take_while(|t| t.lane == Lane::Video);
+    let above = videos.enumerate().filter(|(_, t)| !is_free(t)).last();
+    let track = self.room(Lane::Video, at, STILL, above.map_or(0, |(i, _)| i + 1));
+    let id = self.id();
+    let clip = Clip {
+      id,
+      start: at,
+      len: STILL,
+      title: Some(Arc::new(title)),
+      ..Clip::default()
+    };
+    self.tracks[track].clips.push(clip);
+    self.tracks[track].sort();
+    id
+  }
+
+  /// It doesn't move and lasts as long as it is told to: a photo or a title.
+  #[must_use]
+  pub fn is_still(&self, c: &Clip) -> bool {
+    c.title.is_some() || self.source(c.source).is_some_and(|s| s.facts.is_photo())
   }
 
   /// Cuts in two, at `at`, these clips, or every clip there if none are
@@ -501,12 +587,13 @@ impl Project {
         by = self.room_to_trim(track, c, edge, by);
       }
     }
+    let still = self.is_still(&clip);
     for o in together {
       if let Some(c) = self.clip_mut(o) {
         match edge {
           Edge::Start => {
             c.start += by;
-            c.from += by;
+            c.from += if still { 0 } else { by };
             c.len -= by;
           }
           Edge::End => c.len += by,
@@ -519,26 +606,59 @@ impl Project {
   }
 
   fn room_to_trim(&self, track: &Track, c: &Clip, edge: Edge, by: Us) -> Us {
-    let length = self.source(c.source).map_or(Us::MAX, |s| s.facts.length);
+    // How much there is before and after what is seen of it.
+    let (before, after) = if self.is_still(c) {
+      (Us::MAX, Us::MAX)
+    } else {
+      let length = self.source(c.source).map_or(Us::MAX, |s| s.facts.length);
+      (c.from, length - c.from - c.len)
+    };
     let others = track.clips.iter().filter(|o| o.id != c.id);
     match edge {
       Edge::Start => {
-        let before = others.filter(|o| o.end() <= c.start).map(Clip::end).max();
-        let least = (-c.from).max(before.unwrap_or(0) - c.start).max(-c.start);
+        let other = others.filter(|o| o.end() <= c.start).map(Clip::end).max();
+        let least = (-before).max(other.unwrap_or(0) - c.start).max(-c.start);
         by.clamp(least.min(0), (c.len - SHORTEST).max(0))
       }
       Edge::End => {
-        let after = others.filter(|o| o.start >= c.end()).map(|o| o.start).min();
-        let most = (length - c.from - c.len).min(after.map_or(Us::MAX, |a| a - c.end()));
+        let other = others.filter(|o| o.start >= c.end()).map(|o| o.start).min();
+        let most = after.min(other.map_or(Us::MAX, |a| a - c.end()));
         by.clamp(SHORTEST - c.len, most.max(0))
       }
     }
   }
 
-  /// Changes a clip, and those linked, in place.
-  pub fn change(&mut self, ids: &[u32], mut how: impl FnMut(&mut Clip)) {
-    for id in self.with_links(ids) {
-      if let Some(c) = self.clip_mut(id) {
+  /// Changes clips, and those linked to them, in place.
+  pub fn change(&mut self, ids: &[u32], how: impl FnMut(&mut Clip)) {
+    self.change_only(&self.with_links(ids), how);
+  }
+
+  /// The sound among these clips; or, where only pictures were chosen, the
+  /// sound that goes with them. A voice is chosen without the game that was
+  /// recorded with it.
+  #[must_use]
+  pub fn sounds(&self, ids: &[u32]) -> Vec<u32> {
+    let only = |ids: &[u32]| -> Vec<u32> {
+      let is_sound = |id: &u32| self.clip(*id).is_some_and(|(t, _)| t.lane == Lane::Audio);
+      ids.iter().copied().filter(is_sound).collect()
+    };
+    let chosen = only(ids);
+    if chosen.is_empty() {
+      only(&self.with_links(ids))
+    } else {
+      chosen
+    }
+  }
+
+  /// Sets how loud these clips' sound is.
+  pub fn set_gain(&mut self, ids: &[u32], gain: f32) {
+    self.change_only(&self.sounds(ids), |c| c.gain = gain);
+  }
+
+  /// Changes just these clips in place.
+  pub fn change_only(&mut self, ids: &[u32], mut how: impl FnMut(&mut Clip)) {
+    for id in ids {
+      if let Some(c) = self.clip_mut(*id) {
         how(c);
         c.fade_in = c.fade_in.clamp(0, c.len);
         c.fade_out = c.fade_out.clamp(0, c.len - c.fade_in);
@@ -571,16 +691,22 @@ impl Project {
       .min_by_key(|e| (e - at).abs())
   }
 
-  /// What is seen at a time: the clip on the highest picture track there.
-  #[must_use]
-  pub fn seen_at(&self, at: Us) -> Option<&Clip> {
+  /// What is seen at a time, the highest first: each covers those after it.
+  pub fn seen_at(&self, at: Us) -> impl Iterator<Item = &Clip> {
     let video = self
       .tracks
       .iter()
       .filter(|t| t.lane == Lane::Video && !t.muted);
     video
       .rev()
-      .find_map(|t| t.clips.iter().find(|c| c.start <= at && at < c.end()))
+      .filter_map(move |t| t.clips.iter().find(|c| c.start <= at && at < c.end()))
+  }
+
+  /// There is something to see in it.
+  #[must_use]
+  pub fn has_pictures(&self) -> bool {
+    let mut video = self.tracks.iter().filter(|t| t.lane == Lane::Video);
+    video.any(|t| !t.clips.is_empty())
   }
 
   /// The pieces of sound heard between two times, each with its gain.
@@ -637,7 +763,7 @@ impl History {
     let Some(was) = self.back.pop() else {
       return false;
     };
-    self.forth.push(std::mem::replace(now, was));
+    self.forth.push(turn_to(now, was));
     true
   }
 
@@ -645,9 +771,18 @@ impl History {
     let Some(next) = self.forth.pop() else {
       return false;
     };
-    self.back.push(std::mem::replace(now, next));
+    self.back.push(turn_to(now, next));
     true
   }
+}
+
+/// Goes to how it was or will be, and gives how it is. Numbers given out
+/// meanwhile stay used: what is kept by number, such as a file's thumbnails,
+/// never meets another thing under it.
+fn turn_to(now: &mut Project, to: Project) -> Project {
+  let was = std::mem::replace(now, to);
+  now.next = now.next.max(was.next);
+  was
 }
 
 #[cfg(test)]
@@ -789,27 +924,53 @@ mod tests {
     let b = p.add_source("b.mp4".into(), video(2));
     p.place(a, 0, None);
     p.place(b, 3 * SECOND, None);
-    assert_eq!(p.seen_at(SECOND).map(|c| c.source), Some(a));
-    assert_eq!(p.seen_at(4 * SECOND).map(|c| c.source), Some(b));
-    assert_eq!(p.seen_at(11 * SECOND), None);
+    let seen = |p: &Project, at: Us| p.seen_at(at).map(|c| c.source).collect::<Vec<_>>();
+    assert_eq!(seen(&p, SECOND), [a]);
+    assert_eq!(seen(&p, 4 * SECOND), [b, a]);
+    assert_eq!(seen(&p, 11 * SECOND), Vec::<u32>::new());
     assert_eq!(p.heard(3 * SECOND, 4 * SECOND).len(), 2);
     p.tracks[1].muted = true;
-    assert_eq!(p.seen_at(4 * SECOND).map(|c| c.source), Some(a), "hidden");
+    assert_eq!(seen(&p, 4 * SECOND), [a], "hidden");
+  }
+
+  #[test]
+  fn photos_and_titles_last_as_long_as_they_are_told_to() {
+    let mut p = Project::new();
+    let s = p.add_source("a.jpg".into(), Facts::photo((4000, 3000)));
+    let photo = p.place(s, 10 * SECOND, None)[0];
+    assert_eq!(clips(&p, Lane::Video), [(10, 15)]);
+    assert_eq!(p.trim(photo, Edge::End, 60 * SECOND), 60 * SECOND);
+    assert_eq!(p.trim(photo, Edge::Start, -20 * SECOND), -10 * SECOND);
+    let (_, c) = p.clip(photo).expect("there");
+    assert_eq!((c.start, c.end(), c.from), (0, 75 * SECOND, 0));
+    // A title goes above what is there, and next to another title.
+    let title = |text: &str| Title {
+      text: text.into(),
+      ..Title::default()
+    };
+    let one = p.place_title(title("One"), 2 * SECOND);
+    let two = p.place_title(title("Two"), 20 * SECOND);
+    let over = p.place_title(title("Over"), 4 * SECOND);
+    let track = |id| p.clip(id).map(|(t, _)| t.id);
+    assert_eq!(track(one), track(two));
+    assert_ne!(track(one), track(photo));
+    let seen: Vec<u32> = p.seen_at(5 * SECOND).map(|c| c.id).collect();
+    assert_eq!(seen, [over, one, photo]);
+    // A title beyond everything needs no track of its own.
+    let far = p.place_title(title("End"), 100 * SECOND);
+    assert_eq!(
+      p.clip(far).map(|(t, _)| t.id),
+      p.clip(photo).map(|(t, _)| t.id)
+    );
   }
 
   #[test]
   fn fades_shape_the_level() {
     let c = Clip {
-      id: 1,
-      source: 1,
-      start: 0,
-      from: 0,
       len: 10 * SECOND,
-      gain: 0.0,
       fade_in: 2 * SECOND,
       fade_out: 4 * SECOND,
-      link: None,
-      stream: 0,
+      ..Clip::default()
     };
     assert!((c.level(SECOND) - 0.5).abs() < 1e-6);
     assert!((c.level(5 * SECOND) - 1.0).abs() < 1e-6);
@@ -829,6 +990,40 @@ mod tests {
     assert!(h.redo(&mut p));
     assert_eq!(p, placed);
     assert!(!h.redo(&mut p));
+  }
+
+  #[test]
+  fn a_number_is_never_given_twice() {
+    let mut p = Project::new();
+    let mut h = History::default();
+    let empty = p.clone();
+    h.keep(&p);
+    let s = p.add_source("a.mp3".into(), song(5));
+    let first = p.place(s, 0, None);
+    assert!(h.undo(&mut p));
+    assert!(p.is_as(&empty), "nothing is different to the user");
+    let other = p.add_source("b.mp3".into(), song(5));
+    assert_ne!(other, s);
+    assert!(p.place(other, 0, None).iter().all(|c| !first.contains(c)));
+  }
+
+  #[test]
+  fn a_voice_is_made_louder_without_the_game() {
+    let mut p = Project::new();
+    let two = Facts {
+      sounds: 2,
+      ..video(10)
+    };
+    let s = p.add_source("game.mp4".into(), two);
+    let made = p.place(s, 0, None);
+    let gains = |p: &Project| -> Vec<i32> {
+      let of = |id: &u32| p.clip(*id).map_or(0.0, |(_, c)| c.gain);
+      made.iter().map(of).map(|g| g as i32).collect()
+    };
+    p.set_gain(&made[2..], 6.0);
+    assert_eq!(gains(&p), [0, 0, 6], "just the one chosen");
+    p.set_gain(&made[..1], 3.0);
+    assert_eq!(gains(&p), [0, 3, 3], "the picture stands for its sound");
   }
 
   #[test]

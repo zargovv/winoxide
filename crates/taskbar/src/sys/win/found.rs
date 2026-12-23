@@ -49,6 +49,7 @@ pub(super) fn lost(known: impl Fn(u32, u32, Option<[u8; 16]>) -> bool) -> Vec<Lo
         window: window.0 as usize as u32,
         uid: kept.uid,
         guid: kept.guid.map(bytes),
+        process: process_of(*window),
         program: path.clone(),
         tip: kept.tip(),
         icon: kept.picture(),
@@ -71,6 +72,12 @@ fn windows() -> Vec<HWND> {
   all
 }
 
+/// Some window of a program, for as long as it runs.
+pub(super) fn window_of(process: u32) -> Option<HWND> {
+  let mut all = everything().into_iter();
+  all.find(|h| process_of(*h) == process)
+}
+
 /// The window the user sees of a program, if there is one.
 pub(super) fn seen_of(process: u32) -> Option<HWND> {
   // SAFETY: plain queries.
@@ -82,9 +89,8 @@ pub(super) fn seen_of(process: u32) -> Option<HWND> {
   all.find(|h| process_of(*h) == process && seen(h))
 }
 
-/// All windows there are, also those that are never shown, by the file name of
-/// their program. Windows' and our own icons are not among the lost.
-fn running() -> HashMap<String, Vec<(HWND, String)>> {
+/// All windows there are, also those that are never shown.
+fn everything() -> Vec<HWND> {
   let mut all = windows();
   let mut last = None;
   // SAFETY: plain queries.
@@ -97,6 +103,13 @@ fn running() -> HashMap<String, Vec<(HWND, String)>> {
       break;
     }
   }
+  all
+}
+
+/// All windows by the file name of their program. Windows' and our own icons
+/// are not among the lost.
+fn running() -> HashMap<String, Vec<(HWND, String)>> {
+  let all = everything();
   let names = names();
   let mut programs: HashMap<u32, String> = HashMap::new();
   let mut out: HashMap<String, Vec<(HWND, String)>> = HashMap::new();

@@ -1,11 +1,12 @@
 //! The bar of one screen.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-  AppContext as _, Bounds, Context, Entity, FocusHandle, Pixels, Point, ScrollHandle, SharedString,
-  Subscription, Task, Window, point, px,
+  AppContext as _, Bounds, Context, Entity, FocusHandle, Pixels, Point, RenderImage, ScrollHandle,
+  SharedString, Subscription, Task, Window, point, px,
 };
 use lithe::platform::InputRegion;
 use lithe::platform::desktop::{self, Monitor};
@@ -19,7 +20,7 @@ use crate::brought::Files;
 use crate::drag::{Grab, Held, Spots, Track};
 use crate::draw::{Ghost, Tip};
 use crate::jump::{Group, Jump, Kind};
-use crate::model::{Click, Entry, Seen, Shown, click, covered, focused, follow, swung};
+use crate::model::{Click, Entry, Seen, Shown, click, covered, focused, follow, press, swung};
 use crate::notes::Listed;
 use crate::notice::Press;
 use crate::panel::BUTTONS;
@@ -94,6 +95,8 @@ pub struct View {
   pub(crate) menus: Menus<Do>,
   pub(crate) focus: FocusHandle,
   pub(crate) shown: Vec<Shown>,
+  /// The pictures on apps' icons, also while they go.
+  pub(crate) badges: HashMap<String, Arc<RenderImage>>,
   /// The windows as they were last time, to see which went down or came up.
   seen: Seen,
   /// The pointer is on the bar, or was a moment ago.
@@ -318,6 +321,7 @@ impl View {
       menus: Menus::default(),
       focus: cx.focus_handle(),
       shown: Vec::new(),
+      badges: HashMap::new(),
       seen: Seen::default(),
       near: false,
       leaving: None,
@@ -491,6 +495,21 @@ impl View {
         let rows = self.windows(entry, cx);
         self.open_menu(&key_of(entry), rows, window, cx);
       }
+    }
+  }
+
+  /// The Windows key with its number: its next window, or `another` one.
+  pub(crate) fn press_app(&mut self, at: usize, another: bool, cx: &mut Context<Self>) {
+    let mut there = self.shown.iter().filter(|s| !s.gone);
+    let Some(entry) = there.nth(at).map(|s| s.entry.clone()) else {
+      return;
+    };
+    self.peeks.shut(None);
+    let does = press(&entry, &self.state.read(cx).seen);
+    match does {
+      Click::Forward(id) if !another => Self::aside(cx, move || _ = sys::forward(id)),
+      Click::Minimize(id) if !another => sys::minimize(id),
+      _ => self.state.update(cx, |s, cx| s.launch(&entry.app, cx)),
     }
   }
 
@@ -706,7 +725,7 @@ impl View {
   pub(crate) fn steps_aside(&self, cx: &Context<Self>) -> (bool, bool) {
     let s = self.state.read(cx);
     // Over what fills the screen it comes out with its Start, and only then.
-    let filled = s.seen.filled == Some(self.monitor.index) && !self.starts();
+    let filled = s.seen.filled.has(self.monitor.index) && !self.starts();
     let away = s.lent || filled;
     // Under a menu of ours, Winoxide's too, it stays as it is.
     let wanted = self.near || self.busy() || s.seen.start || s.seen.ours && self.out;

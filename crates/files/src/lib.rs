@@ -4,6 +4,7 @@ mod address;
 mod app;
 mod choosing;
 mod chrome;
+mod deep;
 mod drag;
 mod erase;
 mod folding;
@@ -13,10 +14,12 @@ mod list;
 mod menu;
 mod pictures;
 mod places;
+mod several;
 mod sheet;
 mod sweep;
 mod tabs;
 mod thumbs;
+mod undo;
 mod views;
 
 use std::time::Instant;
@@ -61,7 +64,9 @@ const ICONS: lithe::assets::Files = lithe::embed!(
   "plus.svg",
   "rename.svg",
   "reset.svg",
+  "redo.svg",
   "restart.svg",
+  "undo.svg",
   "search.svg",
   "sort.svg",
   "tab.svg",

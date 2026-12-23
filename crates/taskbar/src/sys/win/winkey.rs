@@ -1,7 +1,8 @@
 //! The Windows key opens our Start: only pressed by itself, and only while
-//! this is there and asked to. Every shortcut with it stays as it is, and
-//! nothing in Windows is set: gone, for whatever reason, the key opens
-//! Windows' own again.
+//! this is there and asked to. With a number it is for the apps on our bar,
+//! where Windows would count those on its own, which isn't seen. Every other
+//! shortcut with it stays as it is, and nothing in Windows is set: gone, for
+//! whatever reason, all of it is Windows' again.
 //!
 //! With the window of an administrator's program in front, Windows doesn't
 //! tell us of keys. Then its own Start opens.
@@ -15,9 +16,10 @@ use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-  GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-  KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, SendInput,
-  UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_SHIFT,
+  GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+  KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+  RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN,
+  VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
   CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
@@ -26,24 +28,28 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::act::OURS;
-use crate::lone::{Lone, Others};
+use crate::lone::{Digit, Digits, Lone, Others};
 use crate::sys::Event;
 
 /// No keyboard has it, and Windows does nothing with it.
 const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
-const HOTKEY: i32 = 1;
+const HOTKEYS: [(i32, HOT_KEY_MODIFIERS); 2] = [
+  (1, MOD_WIN),
+  (2, HOT_KEY_MODIFIERS(MOD_WIN.0 | MOD_SHIFT.0)),
+];
 
-/// A press is for us now.
-static ASKED: AtomicBool = AtomicBool::new(false);
+/// A press is for us now: by itself, and with a number.
+static ASKED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 
 struct Ear {
   lone: Lone,
+  digits: Digits,
   events: Events<Event>,
   /// Windows tells of [`NOTHING`] with the Windows key, and lets us come in
   /// front with that.
   hotkey: bool,
-  /// It was pressed by itself, and that is on its way.
-  due: bool,
+  /// What was pressed, while that is on its way.
+  due: Option<Event>,
 }
 
 thread_local! {
@@ -73,9 +79,11 @@ impl WinKey {
     })
   }
 
-  /// Whether presses are for us now.
-  pub fn ask(on: bool) {
-    ASKED.store(on, Ordering::Relaxed);
+  /// Whether presses are for us now: by itself, and with a number.
+  pub fn ask(start: bool, digits: bool) {
+    for (asked, on) in ASKED.iter().zip([start, digits]) {
+      asked.store(on, Ordering::Relaxed);
+    }
   }
 }
 
@@ -99,12 +107,15 @@ fn serve(events: Events<Event>, ready: &std::sync::mpsc::Sender<Option<u32>>) {
     super::hurry();
     // Has Windows make the queue.
     let _ = PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE);
-    let hotkey = RegisterHotKey(None, HOTKEY, MOD_WIN | MOD_NOREPEAT, u32::from(NOTHING.0));
+    let hotkeys = HOTKEYS.map(|(id, with)| {
+      RegisterHotKey(None, id, with | MOD_NOREPEAT, u32::from(NOTHING.0)).is_ok()
+    });
     EAR.set(Some(Ear {
       lone: Lone::default(),
+      digits: Digits::default(),
       events,
-      hotkey: hotkey.is_ok(),
-      due: false,
+      hotkey: hotkeys == [true; 2],
+      due: None,
     }));
     let module = GetModuleHandleW(None).ok().map(Into::into);
     let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(heard), module, 0);
@@ -114,20 +125,28 @@ fn serve(events: Events<Event>, ready: &std::sync::mpsc::Sender<Option<u32>>) {
         if msg.message == WM_HOTKEY {
           EAR.with_borrow_mut(|e| {
             if let Some(e) = e
-              && std::mem::take(&mut e.due)
+              && let Some(due) = e.due.take()
             {
-              let _ = e.events.try_send(Event::Start);
+              let _ = e.events.try_send(due);
             }
           });
         }
       }
       let _ = UnhookWindowsHookEx(hook);
     }
-    if hotkey.is_ok() {
-      let _ = UnregisterHotKey(None, HOTKEY);
+    for ((id, _), there) in HOTKEYS.into_iter().zip(hotkeys) {
+      if there {
+        let _ = UnregisterHotKey(None, id);
+      }
     }
     EAR.set(None);
   }
+}
+
+/// Until the key that is told of now.
+fn held(key: u16) -> bool {
+  // SAFETY: a plain query.
+  unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
 }
 
 fn others() -> Others {
@@ -141,9 +160,17 @@ fn others() -> Others {
   }
 }
 
-/// The key comes up for Windows as well, but with another pressed before: it
-/// was a shortcut then, and opens nothing.
-fn instead(key: u16) -> bool {
+/// The Windows key is down with nothing or Shift, as for a number. Whether
+/// Shift is.
+fn with() -> Option<bool> {
+  let down = |key: VIRTUAL_KEY| held(key.0);
+  let windows = down(VK_LWIN) || down(VK_RWIN);
+  (windows && !down(VK_CONTROL) && !down(VK_MENU)).then(|| down(VK_SHIFT))
+}
+
+/// Another key is pressed with the Windows key: it was a shortcut then, and
+/// opens nothing when it comes up. Which it does here at once, if it is told.
+fn instead(up: Option<u16>) -> bool {
   let one = |key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
     r#type: INPUT_KEYBOARD,
     Anonymous: INPUT_0 {
@@ -155,11 +182,11 @@ fn instead(key: u16) -> bool {
       },
     },
   };
-  let all = [
+  let mut all = vec![
     one(NOTHING, KEYBD_EVENT_FLAGS(0)),
     one(NOTHING, KEYEVENTF_KEYUP),
-    one(VIRTUAL_KEY(key), KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY),
   ];
+  all.extend(up.map(|key| one(VIRTUAL_KEY(key), KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)));
   // SAFETY: the list goes with the size of its parts.
   let sent = unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
   sent as usize == all.len()
@@ -171,15 +198,25 @@ unsafe extern "system" fn heard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
     let up = matches!(wp.0 as u32, WM_KEYUP | WM_SYSKEYUP);
     let key = k.vkCode as u16;
+    let [start, digits] = [&ASKED[0], &ASKED[1]].map(|a| a.load(Ordering::Relaxed));
     // What was sent by ourselves isn't the user's.
-    let alone = k.dwExtraInfo != OURS
-      && EAR.with(|e| {
-        let Ok(mut e) = e.try_borrow_mut() else {
-          return false;
-        };
-        e.as_mut().is_some_and(|e| e.lone.key(key, up, others))
-      });
-    if alone && ASKED.load(Ordering::Relaxed) && taken(key) {
+    let (alone, digit) = EAR.with(|e| {
+      let e = e.try_borrow_mut().ok().filter(|_| k.dwExtraInfo != OURS);
+      let Some(mut e) = e else {
+        return (false, Digit::No);
+      };
+      e.as_mut().map_or((false, Digit::No), |e| {
+        let alone = e.lone.key(key, up, held, others);
+        let with = || with().filter(|_| digits);
+        (alone, e.digits.key(key, up, k.time, with))
+      })
+    });
+    let kept = match digit {
+      Digit::No => alone && start && taken(Event::Start, Some(key)),
+      Digit::Ours => true,
+      Digit::Press(at, shift) => taken(Event::Digit(at, shift), None),
+    };
+    if kept {
       return LRESULT(1);
     }
   }
@@ -187,21 +224,24 @@ unsafe extern "system" fn heard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
   unsafe { CallNextHookEx(None, code, wp, lp) }
 }
 
-/// Opens ours, unless Windows can't be kept from opening its own: never both.
-fn taken(key: u16) -> bool {
+/// Does what is ours, unless Windows can't be kept from doing its own: never
+/// both.
+fn taken(what: Event, up: Option<u16>) -> bool {
   // Before it is sent: the answer may be there at once.
   EAR.with_borrow_mut(|e| {
     if let Some(e) = e {
-      e.due = e.hotkey;
+      e.due = Some(what);
     }
   });
-  let sent = instead(key);
+  let sent = instead(up);
   EAR.with_borrow_mut(|e| {
     let Some(e) = e else { return };
     if !sent {
-      e.due = false;
-    } else if !e.hotkey {
-      let _ = e.events.try_send(Event::Start);
+      e.due = None;
+    } else if !e.hotkey
+      && let Some(due) = e.due.take()
+    {
+      let _ = e.events.try_send(due);
     }
   });
   sent

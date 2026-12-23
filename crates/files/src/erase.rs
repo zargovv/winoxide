@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use files_core::job::Job;
 use gpui::{Context, SharedString, Window};
-use look::{AskHost, Asked, Question};
+use look::{AskHost, Asked, Question, Tone};
 
-use crate::app::Explorer;
+use crate::app::{Explorer, names};
 use crate::drag::describe;
 
 /// So many are named in the question.
@@ -34,8 +34,15 @@ impl Explorer {
   /// To the Recycle Bin.
   pub fn recycle(&mut self, cx: &mut Context<Self>) {
     if !self.paths.is_empty() {
+      self.mark_place();
       self.start(Job::Recycle(self.paths.to_vec()), cx);
     }
+  }
+
+  /// The keyboard goes on beside what is about to go.
+  fn mark_place(&mut self) {
+    let entries = self.entries.clone();
+    self.picked.will_go(&names(&entries, &self.shown));
   }
 
   /// Asks whether what is selected is to be gone for good. The answer is about
@@ -56,6 +63,8 @@ impl Explorer {
       words,
       yes: "Delete permanently",
       act: paths,
+      other: None,
+      tone: Tone::Danger,
     });
     cx.notify();
   }
@@ -69,6 +78,9 @@ impl AskHost for Explorer {
   }
 
   fn agreed(&mut self, paths: Vec<PathBuf>, _: &mut Window, cx: &mut Context<Self>) {
+    if paths == *self.paths {
+      self.mark_place();
+    }
     self.start(Job::Erase(paths), cx);
   }
 }

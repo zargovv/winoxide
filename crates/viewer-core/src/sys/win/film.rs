@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use photos::fitted;
 use windows::Win32::Foundation::{RECT, S_OK};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Media::MediaFoundation::{
@@ -29,7 +30,6 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTask
 use windows::core::{BSTR, Error, HSTRING, Interface as _, Result};
 
 use super::stage::{Shared, Stage};
-use crate::fitted;
 use crate::helper::{Voice, Word};
 use crate::wire::{Facts, Kind, Said, Sound};
 

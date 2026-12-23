@@ -13,7 +13,8 @@ use files_core::groups::{self, Group, Span};
 use files_core::helper::{Helpers, Running};
 use files_core::job::{Job, Word};
 use files_core::order::{self, Column, Sort};
-use files_core::path::bad_name;
+use files_core::past::Way;
+use files_core::path::{bad_name, same};
 use files_core::pins::{self, Edit};
 use files_core::selection::{Reach, Selection};
 use files_core::session::{self, Session};
@@ -31,10 +32,13 @@ use look::{AskHost as _, Asked, FONT, Menus, Pressed, Reply, Theme, Wave};
 use plugin::{At, More};
 
 use crate::address::{Address, Typed};
+use crate::deep::Deep;
 use crate::drag::{Aim, describe, title};
+use crate::kept::{self, Turn};
 use crate::menu::{Do, MenuOf, Offered};
 use crate::pictures::{Fetched, Pictures};
 use crate::places::Pins;
+use crate::several::Several;
 use crate::sweep::Sweep;
 use crate::tabs::Tabs;
 use crate::thumbs::Thumbs;
@@ -62,7 +66,13 @@ pub struct Under {
   pub job: Job,
   /// The program that hasn't answered.
   pub waiting: Option<String>,
+  /// How much it has done, and couldn't take back.
+  pub did: (usize, usize),
   pub running: Running,
+  /// Where it was asked for: the tab, and the folder it showed.
+  from: (u64, PathBuf),
+  /// It puts something on the clipboard, which is ours for as long.
+  _turn: Option<Turn>,
 }
 
 pub struct Notice {
@@ -77,6 +87,8 @@ enum Wish {
   Address,
   /// Pressed outside what was being typed in.
   Settle,
+  /// The new names of all that is selected: give them, or not.
+  Names(bool),
   Choose(Do),
   CloseTab,
 }
@@ -124,7 +136,9 @@ pub struct Explorer {
   /// Counts folders opened, so that late answers are told apart.
   pub visit: u64,
   pub state: State,
+  /// What the folder holds, and after it what a search found further down.
   pub entries: Arc<Vec<Entry>>,
+  pub deep: Deep,
   /// What is listed, from the top: indices into `entries`.
   pub shown: Vec<usize>,
   pub sort: Sort,
@@ -186,6 +200,8 @@ pub struct Explorer {
   pub jobs: Vec<Under>,
   next_job: u64,
   pub notice: Option<Notice>,
+  /// What is being taken back or done again, as the user is told then.
+  pub undoing: Option<String>,
   pub aim: Option<Aim>,
   pub tabs: Tabs,
   pub menus: Menus<Do>,
@@ -203,9 +219,10 @@ pub struct Explorer {
   /// The rows of the folder just opened haven't been shown yet.
   fresh: bool,
   pub renaming: Option<Renaming>,
+  pub several: Option<Several>,
   wish: Option<Wish>,
-  /// A folder that is opened once its new name is there.
-  pub after_rename: Option<PathBuf>,
+  /// A folder that is opened once its new name is there, and from where.
+  after_rename: Option<((u64, PathBuf), PathBuf)>,
   /// The folder the window's title names.
   titled: PathBuf,
 
@@ -248,13 +265,13 @@ impl Explorer {
     m.set_reduced(lithe::platform::reduced_motion("FILES_REDUCED_MOTION"));
     let subs = Self::hear(&search, window, cx);
     let focus = cx.focus_handle();
-    window.focus(&focus, cx);
+    focus.focus(window, cx);
     let (pictures, fetched) = Pictures::new();
     let (looks, seen) = Thumbs::new();
     let follows = Self::follows(fetched, seen, cx);
     let usual = sys::places();
     let places = pins::load(&usual);
-    let first = usual.first().map(|p| p.path.clone());
+    let first = home(&usual);
     let helpers = Helpers::default();
     helpers.warm();
     let mut new = Self {
@@ -274,6 +291,7 @@ impl Explorer {
       visit: 0,
       state: State::Ready,
       entries: Arc::default(),
+      deep: Deep::default(),
       shown: Vec::new(),
       sort: SORT,
       hidden: state::hidden_shown(),
@@ -306,6 +324,7 @@ impl Explorer {
       jobs: Vec::new(),
       next_job: 0,
       notice: None,
+      undoing: None,
       aim: None,
       tabs: Tabs::default(),
       menus: Menus::default(),
@@ -322,6 +341,7 @@ impl Explorer {
       marked: (0, SORT, 0),
       fresh: true,
       renaming: None,
+      several: None,
       wish: None,
       after_rename: None,
       titled: PathBuf::new(),
@@ -336,7 +356,6 @@ impl Explorer {
       _subs: subs,
       chooser: None,
     };
-    let first = first.unwrap_or_else(|| PathBuf::from("/"));
     new.begin(start, last, first, cx);
     new
   }
@@ -434,17 +453,17 @@ impl Explorer {
   }
 
   pub fn is_pinned(&self, path: &Path) -> bool {
-    self.places.iter().any(|p| p.path == path)
+    self.places.iter().any(|p| same(&p.path, path))
   }
 
   /// Opens a folder and remembers the one we leave.
   pub fn go(&mut self, to: &Path, cx: &mut Context<Self>) {
     // Renamed a moment ago, it isn't there yet under its new name.
     if self.is_being_named(to) {
-      self.after_rename = Some(to.to_path_buf());
+      self.after_rename = Some((self.here(), to.to_path_buf()));
       return;
     }
-    if to == self.path {
+    if same(to, &self.path) {
       self.reload(cx);
       return;
     }
@@ -455,6 +474,22 @@ impl Explorer {
     self.back.push(from);
     self.forward.clear();
     self.enter(to, cx);
+  }
+
+  /// The tab that is shown, and its folder.
+  fn here(&self) -> (u64, PathBuf) {
+    let tab = self.tabs.id_at(self.tabs.at).unwrap_or_default();
+    (tab, self.path.clone())
+  }
+
+  /// Opens a folder that took a while to be found, in the tab it was asked
+  /// for in, unless that has gone on to another one.
+  fn go_from(&mut self, from: &(u64, PathBuf), to: &Path, cx: &mut Context<Self>) {
+    if *from == self.here() {
+      self.go(to, cx);
+    } else {
+      self.send_tab(from, to);
+    }
   }
 
   /// Whether a folder, or one it is in, is being given the name in `to`.
@@ -511,12 +546,13 @@ impl Explorer {
     self.visit += 1;
     // At once: what is listed must never belong to another folder.
     self.entries = Arc::default();
+    self.deep = Deep::default();
     self.shown.clear();
     self.picked.clear();
     self.paths = Arc::default();
     self.close_menu();
     self.fresh = true;
-    self.renaming = None;
+    (self.renaming, self.several) = (None, None);
     self.close_address(cx);
     self.sorter = Task::ready(());
     if !self.query.is_empty() {
@@ -537,7 +573,7 @@ impl Explorer {
       lead: self.picked.lead().map(OsStr::to_os_string),
       down: -self.list.offset().y,
     };
-    self.left.retain(|(path, _)| *path != self.path);
+    self.left.retain(|(path, _)| !same(path, &self.path));
     self.left.push((self.path.clone(), left));
     if self.left.len() > REMEMBERED {
       self.left.remove(0);
@@ -547,7 +583,8 @@ impl Explorer {
   /// Back in a folder: what was pointed at is again, as far down as it was.
   /// Going up without having been here, the folder come from is pointed at.
   fn come_back(&mut self) {
-    let Some((_, left)) = self.left.iter().find(|(path, _)| *path == self.path) else {
+    let left = self.left.iter().find(|(path, _)| same(path, &self.path));
+    let Some((_, left)) = left else {
       return;
     };
     if let Some(lead) = &left.lead {
@@ -567,9 +604,15 @@ impl Explorer {
     self.reader = cx.spawn(async move |this, cx| {
       while let Ok(news) = news.recv().await {
         let taken = this.update(cx, |this, cx| match news {
+          News::At(real) => {
+            this.path = real;
+            this.refresh_paths();
+            cx.notify();
+          }
           News::Read(entries) => this.arrange(entries, cx),
           News::Failed(why) => {
             this.entries = Arc::default();
+            this.deep = Deep::default();
             this.state = State::Failed(why.into());
             this.refilter();
             cx.notify();
@@ -604,7 +647,11 @@ impl Explorer {
         })
         .await;
       let _ = this.update(cx, |this, cx| {
-        this.entries = Arc::new(entries);
+        if this.sort != sort {
+          // Another order was chosen meanwhile.
+          return this.arrange(entries, cx);
+        }
+        this.set_own(entries);
         this.state = State::Ready;
         // A new folder's rows come in one by one; a refresh changes in place.
         if std::mem::take(&mut this.fresh) {
@@ -640,12 +687,17 @@ impl Explorer {
       }
     })
     .detach();
-    self.arrange(self.entries.to_vec(), cx);
+    // What is still being read is ordered so once it is there.
+    if !matches!(self.state, State::Reading(_)) {
+      self.arrange(self.entries[..self.deep.own].to_vec(), cx);
+    }
+    self.sort_found();
     cx.notify();
   }
 
   fn searched(&mut self, cx: &mut Context<Self>) {
     self.query = self.search.read(cx).text().to_string();
+    self.look_deeper(false, cx);
     self.refilter();
     self.list.set_offset(Point::default());
     cx.notify();
@@ -653,6 +705,7 @@ impl Explorer {
 
   pub fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
     self.hidden = !self.hidden;
+    self.look_deeper(false, cx);
     self.refilter();
     state::show_hidden(self.hidden);
     let saved = cx.background_spawn(async { state::save_hidden() });
@@ -710,13 +763,12 @@ impl Explorer {
   pub fn refilter(&mut self) {
     self.shown = order::shown(&self.entries, &self.query, self.hidden);
     let entries = self.entries.clone();
-    self.spans = groups::group(
-      &entries,
-      &mut self.shown,
-      self.group,
-      &self.fold.shut,
-      sys::day,
-    );
+    let searching = !self.query.trim().is_empty();
+    let by = match self.group {
+      Group::None if searching => Group::Place,
+      chosen => chosen,
+    };
+    self.spans = groups::group(&entries, &mut self.shown, by, &self.fold.shut, sys::day);
     self.picked.keep(&names(&entries, &self.shown));
     self.refresh_paths();
   }
@@ -732,6 +784,7 @@ impl Explorer {
         .map(|n| self.path.join(n))
         .collect(),
     );
+    self.plan_names();
   }
 
   fn meet_expected(&mut self, cx: &mut Context<Self>) {
@@ -747,14 +800,30 @@ impl Explorer {
       self.expected = Some((name, rename));
       return;
     };
-    self.pick(&name, Reach::Only, cx);
+    self.mark(&name, Reach::Only, cx);
     self.to_show = Some((at, 0));
     if rename {
       self.wish = Some(Wish::Rename);
     }
   }
 
+  /// The user selects something: what was waited for isn't anymore.
   pub fn pick(&mut self, name: &OsStr, reach: Reach, cx: &mut Context<Self>) {
+    self.forget_expected();
+    self.mark(name, reach, cx);
+  }
+
+  pub fn pick_none(&mut self) {
+    self.forget_expected();
+    self.picked.clear();
+    self.refresh_paths();
+  }
+
+  fn forget_expected(&mut self) {
+    (self.expected, self.to_show) = (None, None);
+  }
+
+  fn mark(&mut self, name: &OsStr, reach: Reach, cx: &mut Context<Self>) {
     let entries = self.entries.clone();
     self.picked.pick(&names(&entries, &self.shown), name, reach);
     self.refresh_paths();
@@ -762,6 +831,7 @@ impl Explorer {
   }
 
   fn step(&mut self, by: isize, reach: Reach, cx: &mut Context<Self>) {
+    self.forget_expected();
     let entries = self.entries.clone();
     if let Some(at) = self.picked.step(&names(&entries, &self.shown), by, reach) {
       self.show_row(at);
@@ -834,14 +904,18 @@ impl Explorer {
   pub fn open_selected(&mut self, cx: &mut Context<Self>) {
     /// More at once is rather a slip than a wish.
     const MOST: usize = 15;
-    let chosen: Vec<(PathBuf, bool)> = self
+    let chosen: Vec<(PathBuf, bool, bool)> = self
       .shown
       .iter()
       .map(|i| &self.entries[*i])
       .filter(|e| self.picked.has(&e.name))
-      .map(|e| (self.path.join(&e.name), e.folder))
+      .map(|e| {
+        let path = self.path.join(&e.name);
+        let seen = !e.folder && viewer_core::is_ours(&path) && !e.is_typescript();
+        (path, e.folder, seen)
+      })
       .collect();
-    if let [(path, true)] = chosen.as_slice() {
+    if let [(path, true, _)] = chosen.as_slice() {
       self.go(path, cx);
       return;
     }
@@ -857,8 +931,8 @@ impl Explorer {
     }
     // One window shows them one after the other: the first is enough.
     let mut viewed = false;
-    for (path, folder) in chosen {
-      if !folder && state::is_viewed_here() && viewer_core::is_ours(&path) {
+    for (path, folder, seen) in chosen {
+      if seen && state::is_viewed_here() {
         if !std::mem::replace(&mut viewed, true) {
           self.more.home().view(&path);
         }
@@ -899,6 +973,10 @@ impl Explorer {
 
   /// Hands a job to a helper process and listens for its answer.
   pub fn start(&mut self, job: Job, cx: &mut Context<Self>) -> u64 {
+    self.start_at(job, None, cx)
+  }
+
+  fn start_at(&mut self, job: Job, turn: Option<Turn>, cx: &mut Context<Self>) -> u64 {
     let (running, words) = self.helpers.start(job.clone());
     let id = self.next_job;
     self.next_job += 1;
@@ -906,7 +984,10 @@ impl Explorer {
       id,
       job,
       waiting: None,
+      did: (0, 0),
       running,
+      from: self.here(),
+      _turn: turn,
     });
     cx.spawn(async move |this, cx| {
       while let Ok(word) = words.recv().await {
@@ -927,20 +1008,41 @@ impl Explorer {
       Word::Offer(offer) => self.offered.take(id, offer),
       // Not for a job of this window.
       Word::Fact(_) | Word::Picture(..) => {}
-      Word::Folder(to) => self.go(&to, cx),
+      Word::Did(step) => {
+        self.jobs[at].did.0 += 1;
+        self.forget_found(&step, cx);
+      }
+      Word::Stay(count) => self.jobs[at].did.1 += count,
+      Word::Folder(to) => {
+        let from = self.jobs[at].from.clone();
+        self.go_from(&from, &to, cx);
+      }
       Word::Offered => self.show_offers(id, cx),
       Word::Done => {
-        let Under { job, .. } = self.jobs.remove(at);
-        match job {
-          Job::Keep { .. } => crate::kept::kept(),
-          Job::Paste(_) => crate::kept::pasted(),
-          _ => {}
+        let Under { job, did, .. } = self.jobs.remove(at);
+        if let Job::Undo(_) = &job {
+          self.undone(did, cx);
         }
-        if let Some(to) = self.after_rename.take() {
+        // A reading in between may have missed some.
+        if let Job::RenameAll(all) = &job {
+          self.pick_renamed(all);
+        }
+        if let Job::Keep { paths, cut } = &job {
+          let what = describe(paths);
+          self.tell(
+            if *cut {
+              format!("{what} will move where you paste")
+            } else {
+              format!("{what} copied")
+            },
+            cx,
+          );
+        }
+        if let Some((from, to)) = self.after_rename.take() {
           if self.is_being_named(&to) {
-            self.after_rename = Some(to);
+            self.after_rename = Some((from, to));
           } else {
-            self.go(&to, cx);
+            self.go_from(&from, &to, cx);
           }
         }
         // Where Windows can't tell us of changes, as on some shares.
@@ -958,6 +1060,7 @@ impl Explorer {
             | Job::Offers { .. }
         ) {
           self.reload(cx);
+          self.look_deeper(true, cx);
         }
       }
       Word::Failed(why) => {
@@ -967,11 +1070,20 @@ impl Explorer {
           self.offers_failed(id);
           return;
         }
-        self.expected = None;
+        if matches!(
+          job,
+          Job::Rename { .. } | Job::NewFolder { .. } | Job::NewFile { .. }
+        ) {
+          self.expected = None;
+        }
         if matches!(job, Job::Keep { .. }) {
           crate::kept::lost();
         }
-        if matches!(job, Job::Rename { .. }) {
+        if matches!(job, Job::Undo(_)) {
+          self.undoing = None;
+          self.reload(cx);
+        }
+        if matches!(job, Job::Rename { .. } | Job::RenameAll(_)) {
           self.after_rename = None;
           // The old name is back in the list.
           self.reload(cx);
@@ -986,22 +1098,27 @@ impl Explorer {
     if self.paths.is_empty() {
       return;
     }
-    let what = describe(&self.paths);
     let paths = self.paths.to_vec();
-    crate::kept::keep(paths.clone(), cut);
-    self.start(Job::Keep { paths, cut }, cx);
-    self.tell(
-      if cut {
-        format!("{what} will move where you paste")
-      } else {
-        format!("{what} copied")
-      },
-      cx,
-    );
+    let n = kept::keep(paths.clone(), cut);
+    cx.spawn(async move |this, cx| {
+      let turn = kept::turn(Some(n)).await;
+      let _ = this.update(cx, |this, cx| {
+        this.start_at(Job::Keep { paths, cut }, Some(turn), cx);
+      });
+    })
+    .detach();
+    cx.notify();
   }
 
   pub fn paste(&mut self, cx: &mut Context<Self>) {
-    self.start(Job::Paste(self.path.clone()), cx);
+    let to = self.path.clone();
+    cx.spawn(async move |this, cx| {
+      drop(kept::turn(None).await);
+      let _ = this.update(cx, |this, cx| {
+        this.start(Job::Paste(to), cx);
+      });
+    })
+    .detach();
   }
 
   pub fn new_folder(&mut self, cx: &mut Context<Self>) {
@@ -1024,7 +1141,8 @@ impl Explorer {
     if !matches!(self.state, State::Ready) {
       return None;
     }
-    let taken = |n: &str| self.entries.iter().any(|e| e.label.eq_ignore_ascii_case(n));
+    let own = &self.entries[..self.deep.own];
+    let taken = |n: &str| own.iter().any(|e| e.label.eq_ignore_ascii_case(n));
     let mut name = format!("{stem}{end}");
     let mut n = 2;
     while taken(&name) {
@@ -1036,6 +1154,9 @@ impl Explorer {
   }
 
   pub fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    if self.picked.len() > 1 {
+      return self.rename_all(window, cx);
+    }
     let Some(entry) = self
       .picked
       .lead()
@@ -1081,23 +1202,26 @@ impl Explorer {
     window.focus(&self.focus, cx);
     let text = r.field.read(cx).text().trim().to_string();
     cx.notify();
-    if !keep || text == r.name.to_string_lossy() {
+    let was = Path::new(&r.name);
+    if !keep || was.file_name() == Some(OsStr::new(&text)) {
       return;
     }
     if let Some(why) = bad_name(&text) {
       self.tell(why, cx);
       return;
     }
-    self.expected = Some((text.clone().into(), false));
+    // One found further down stays in its folder.
+    let name: OsString = was.with_file_name(&text).into();
     // Shown, and opened, by its new name at once.
     let mut entries = self.entries.to_vec();
     if let Some(e) = entries.iter_mut().find(|e| e.name == r.name) {
-      e.name = text.clone().into();
+      e.name.clone_from(&name);
       e.label.clone_from(&text);
     }
     self.entries = Arc::new(entries);
     self.refilter();
-    self.pick(OsStr::new(&text), Reach::Only, cx);
+    self.pick(&name, Reach::Only, cx);
+    self.expected = Some((name, false));
     self.start(
       Job::Rename {
         path: self.path.join(&r.name),
@@ -1107,9 +1231,21 @@ impl Explorer {
     );
   }
 
+  /// Goes to the folder something is in, and points at it.
+  pub fn locate(&mut self, path: &Path, cx: &mut Context<Self>) {
+    if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
+      self.go(folder, cx);
+      (self.expected, self.resume) = (Some((name.into(), false)), None);
+    }
+  }
+
   /// Another window, at this folder.
   pub fn new_window(&self, at: &Path) {
     self.more.window(at.to_path_buf());
+  }
+
+  pub fn wish_names(&mut self, keep: bool) {
+    self.wish = Some(Wish::Names(keep));
   }
 
   /// Done with the next frame, which has the window.
@@ -1121,6 +1257,7 @@ impl Explorer {
     let shift = e.keystroke.modifiers.shift;
     match e.keystroke.key.as_str() {
       "a" => {
+        self.forget_expected();
         let entries = self.entries.clone();
         self.picked.all(&names(&entries, &self.shown));
         self.refresh_paths();
@@ -1149,6 +1286,9 @@ impl Explorer {
         }
       }
       "h" => self.toggle_hidden(cx),
+      "z" if e.keystroke.modifiers.shift => self.go_through(Way::Again, cx),
+      "z" => self.go_through(Way::Back, cx),
+      "y" => self.go_through(Way::Again, cx),
       "r" => self.reload(cx),
       "l" => self.edit_address(window, cx),
       "f" | "e" => {
@@ -1185,10 +1325,13 @@ impl Explorer {
       return;
     }
     let searching = self.search.read(cx).focus_handle(cx).is_focused(window);
-    if self.renaming.is_some() || self.address.is_some() {
+    let typing = self.renaming.is_some() || self.address.is_some();
+    if self.several_key(&k.key, window, cx) || typing || self.names_several(window, cx) {
       return;
     }
-    if k.modifiers.alt {
+    // Ctrl+Alt is how some keyboards type a character, but for this one.
+    let new_file = k.modifiers.control && k.key == "n";
+    if k.modifiers.alt && !new_file {
       match k.key.as_str() {
         "left" => self.go_back(cx),
         "right" => self.go_forward(cx),
@@ -1200,7 +1343,7 @@ impl Explorer {
     }
     if k.modifiers.control {
       // In the search field these are about its text.
-      if !searching || !matches!(k.key.as_str(), "a" | "c" | "x" | "v") {
+      if !searching || !matches!(k.key.as_str(), "a" | "c" | "x" | "v" | "y" | "z") {
         self.control_key(e, window, cx);
       }
       return;
@@ -1245,12 +1388,13 @@ impl Explorer {
   fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     if self.renaming.is_some() {
       self.finish_rename(false, window, cx);
+    } else if self.several.is_some() {
+      self.finish_all(false, window, cx);
     } else if self.close_address(cx) {
       window.focus(&self.focus, cx);
     } else if !self.undo_grab() && !self.undo_sweep() {
       if self.query.is_empty() {
-        self.picked.clear();
-        self.refresh_paths();
+        self.pick_none();
       } else {
         self.search.update(cx, |s, cx| s.set_text("", cx));
         self.searched(cx);
@@ -1482,6 +1626,10 @@ impl Explorer {
   fn demo_typing(&mut self, name: &str, arg: &str, cx: &mut Context<Self>) -> bool {
     match name {
       "leave" => self.wish = Some(Wish::Settle),
+      "names" => self.type_names(arg, cx),
+      "give" => self.wish_names(true),
+      "undo" => self.go_through(Way::Back, cx),
+      "redo" => self.go_through(Way::Again, cx),
       "typed" => self.type_address(arg, cx),
       "offer" => drop(self.step_offer(arg.parse().unwrap_or(1), cx)),
       "complete" => drop(self.complete_offer(cx)),
@@ -1520,6 +1668,12 @@ impl Explorer {
   }
 }
 
+/// Where a window opens that isn't told where.
+fn home(usual: &[Place]) -> PathBuf {
+  let first = usual.first();
+  first.map_or_else(|| PathBuf::from("/"), |p| p.path.clone())
+}
+
 /// The names listed, from the top.
 pub fn names<'a>(entries: &'a [Entry], shown: &[usize]) -> Vec<&'a OsStr> {
   shown.iter().map(|i| entries[*i].name.as_os_str()).collect()
@@ -1533,6 +1687,7 @@ fn about(job: &Job) -> String {
     Job::Move { paths, to } => format!("{} not moved to {}", describe(paths), title(to)),
     Job::Recycle(p) | Job::Erase(p) => format!("{} not deleted", describe(p)),
     Job::Rename { path, .. } => format!("{} not renamed", title(path)),
+    Job::RenameAll(_) => "Not all of it renamed".into(),
     Job::NewFolder { .. } => "No new folder".into(),
     Job::NewFile { .. } => "No new file".into(),
     Job::Open(p) | Job::OpenWith(p) | Job::Reveal(p) | Job::Terminal(p) => {
@@ -1540,6 +1695,7 @@ fn about(job: &Job) -> String {
     }
     Job::Keep { paths, .. } => format!("{} not on the clipboard", describe(paths)),
     Job::Paste(_) => "Not pasted".into(),
+    Job::Undo(_) => "Not all of it undone".into(),
     Job::Properties(p) => format!("No properties of {}", describe(p)),
     Job::Offers { .. } | Job::Facts(_) => "Not done".into(),
   }
@@ -1557,6 +1713,7 @@ impl Render for Explorer {
           window.focus(&self.focus, cx);
         }
       }
+      Some(Wish::Names(keep)) => self.finish_all(keep, window, cx),
       Some(Wish::Choose(act)) => look::choose(self, act, window, cx),
       Some(Wish::CloseTab) => self.close_tab(self.tabs.at, window, cx),
       None => {}

@@ -34,6 +34,39 @@ impl Colors {
   }
 }
 
+/// What a stream says of its colors, in Windows' numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Said {
+  pub matrix: Option<u32>,
+  pub range: Option<u32>,
+  pub primaries: Option<u32>,
+  pub transfer: Option<u32>,
+}
+
+impl Said {
+  /// With what it leaves out as players take it: of the standard its matrix
+  /// is of, or else of the one its lines suggest.
+  #[must_use]
+  pub fn whole(self, lines: u32) -> Self {
+    // 1 and 2 are BT.709 and BT.601.
+    let matrix = self.matrix.filter(|m| *m != 0);
+    let matrix = matrix.unwrap_or(if lines < 720 { 2 } else { 1 });
+    // BT.709's and SMPTE 170M's.
+    let primaries = match matrix {
+      1 => Some(2),
+      2 => Some(5),
+      _ => None,
+    };
+    let known = primaries.is_some();
+    Self {
+      matrix: Some(matrix),
+      range: self.range.filter(|r| *r != 0).or(Some(2)),
+      primaries: self.primaries.filter(|p| *p != 0).or(primaries),
+      transfer: self.transfer.filter(|t| *t != 0).or(known.then_some(5)),
+    }
+  }
+}
+
 /// `Kr` and `Kb` of a standard.
 fn weights(bt601: bool) -> (f32, f32) {
   if bt601 {
@@ -63,6 +96,23 @@ fn to_ycc(rgb: [f32; 3], bt601: bool) -> [f32; 3] {
     (b - y) / (2.0 * (1.0 - kb)),
     (r - y) / (2.0 * (1.0 - kr)),
   ]
+}
+
+/// The luma of a point of red, green and blue, as [`Colors::VIDEO`] has it. Of
+/// one that is only partly there (`a` of 255, the colors multiplied by it),
+/// as much.
+#[must_use]
+pub fn luma(rgb: [u8; 3], a: u8) -> u8 {
+  let [y, ..] = to_ycc(rgb.map(f32::from), false);
+  ((16.0 * f32::from(a) + 219.0 * y) / 255.0).round() as u8
+}
+
+/// The two colors of such a point.
+#[must_use]
+pub fn chroma(rgb: [u8; 3], a: u8) -> [u8; 2] {
+  let [_, cb, cr] = to_ycc(rgb.map(|v| f32::from(v) / 255.0), false);
+  let none = 128.0 * f32::from(a) / 255.0;
+  [cb, cr].map(|c| (none + 224.0 * c).round().clamp(0.0, 255.0) as u8)
 }
 
 /// The matrix taking luma and color of one standard to BT.709's: columns
@@ -134,6 +184,25 @@ mod tests {
     let luma = (off + ys * y).round() as u8;
     let chroma = |c: f32| (128.0 + cs * c).round() as u8;
     vec![luma, luma, luma, luma, chroma(cb), chroma(cr)]
+  }
+
+  #[test]
+  fn what_a_file_leaves_out_is_of_one_standard() {
+    let said = |m, r, p, t| Said {
+      matrix: m,
+      range: r,
+      primaries: p,
+      transfer: t,
+    };
+    let nothing = Said::default();
+    let hd = said(Some(1), Some(2), Some(2), Some(5));
+    assert_eq!(nothing.whole(1080), hd);
+    let sd = said(Some(2), Some(2), Some(5), Some(5));
+    assert_eq!(nothing.whole(480), sd);
+    let only = said(Some(1), Some(1), None, None).whole(480);
+    assert_eq!(only, said(Some(1), Some(1), Some(2), Some(5)));
+    let wide = said(Some(4), Some(2), Some(9), Some(15));
+    assert_eq!(wide.whole(2160), wide, "as it is");
   }
 
   #[test]

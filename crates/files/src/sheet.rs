@@ -431,11 +431,19 @@ impl Sheet {
       job,
       move |this, cx| {
         // It may have been called off, or got another name for being taken.
-        if std::fs::symlink_metadata(&to).is_ok() {
-          this.paths = vec![to];
-          this.look(cx);
-          this.ask(cx);
-        }
+        let there = cx.background_spawn(async move {
+          let found = std::fs::symlink_metadata(&to).is_ok();
+          found.then_some(to)
+        });
+        this.work.push(cx.spawn(async move |this, cx| {
+          let Some(to) = there.await else { return };
+          let _ = this.update(cx, |this, cx| {
+            this.paths = vec![to];
+            this.look(cx);
+            this.ask(cx);
+            cx.notify();
+          });
+        }));
       },
       cx,
     );

@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::core::{Error, HSTRING, Interface as _, Result, w};
+use windows::core::{Error, GUID, HSTRING, Interface as _, Result, w};
 
 use crate::fitted;
 use crate::turn::Turn;
@@ -32,6 +32,7 @@ pub struct Photo {
 }
 
 /// As large as a photo of that size is ever read.
+#[must_use]
 pub fn largest(full: (u32, u32)) -> (u32, u32) {
   let pixels = f64::from(full.0) * f64::from(full.1);
   let scale = (MOST_PIXELS / pixels.max(1.0)).sqrt().min(1.0);
@@ -49,12 +50,18 @@ pub struct Reader {
 }
 
 impl Reader {
-  /// Reads photos to be shown.
+  /// Reads photos to be shown. COM has to be started on the thread.
+  ///
+  /// # Errors
+  /// If Windows' imaging isn't there.
   pub fn new() -> Result<Self> {
     Self::with(largest)
   }
 
   /// Reads them to be kept, however large they are.
+  ///
+  /// # Errors
+  /// As for [`Reader::new`].
   pub fn in_full() -> Result<Self> {
     Self::with(|full| full)
   }
@@ -66,11 +73,23 @@ impl Reader {
     Ok(Self { factory, most })
   }
 
-  /// Reads a photo to fit into `room`, or, without one, as large as it is.
-  pub fn read(&self, path: &Path, room: Option<(u32, u32)>, quarters: u8) -> Result<Photo> {
-    // SAFETY: of all the calls here: the objects free themselves, what is asked
-    // for goes to variables of our own, and the pixels to a buffer that is as
-    // large as is said.
+  /// How large a photo is, the right way up. Only the file's head is read.
+  ///
+  /// # Errors
+  /// If Windows can't read it.
+  pub fn size(&self, path: &Path) -> Result<(u32, u32)> {
+    // SAFETY: as in `read`.
+    unsafe {
+      let (_, frame, turn) = self.opened(path)?;
+      let (mut wide, mut tall) = (0, 0);
+      frame.GetSize(&raw mut wide, &raw mut tall)?;
+      Ok(turn.size((wide, tall)))
+    }
+  }
+
+  /// A file's picture, and how it has to be turned.
+  unsafe fn opened(&self, path: &Path) -> Result<(GUID, IWICBitmapFrameDecode, Turn)> {
+    // SAFETY: as in `read`.
     unsafe {
       let name = HSTRING::from(path.as_os_str());
       let decoder = self.factory.CreateDecoderFromFilename(
@@ -87,7 +106,22 @@ impl Reader {
       } else {
         orientation(&frame)
       };
-      let turn = Turn::of_exif(exif).and_quarters(quarters);
+      Ok((container, frame, Turn::of_exif(exif)))
+    }
+  }
+
+  /// Reads a photo to fit into `room`, or, without one, as large as it is,
+  /// turned by so many quarters.
+  ///
+  /// # Errors
+  /// If Windows can't read it.
+  pub fn read(&self, path: &Path, room: Option<(u32, u32)>, quarters: u8) -> Result<Photo> {
+    // SAFETY: of all the calls here: the objects free themselves, what is asked
+    // for goes to variables of our own, and the pixels to a buffer that is as
+    // large as is said.
+    unsafe {
+      let (container, frame, turn) = self.opened(path)?;
+      let turn = turn.and_quarters(quarters);
       let (mut wide, mut tall) = (0, 0);
       frame.GetSize(&raw mut wide, &raw mut tall)?;
       let full = turn.size((wide, tall));

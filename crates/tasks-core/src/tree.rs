@@ -350,21 +350,43 @@ pub fn arrange(groups: &mut [Group], sort: Sort, held: Option<&Order>) {
   });
 }
 
+/// What the list is narrowed to.
+#[derive(Clone, Copy, Debug)]
+pub enum Sought<'a> {
+  /// Those that match; all, if it is empty.
+  Words(&'a str),
+  /// These processes; none while they aren't known.
+  These(Option<&'a HashSet<ProcId>>),
+}
+
 /// The lines to show for arranged `groups`.
 #[must_use]
 pub fn rows<S: BuildHasher>(
   groups: &[Group],
   open: &HashSet<ProcId, S>,
   closed_sections: &HashSet<Kind, S>,
-  search: &str,
+  sought: Sought,
 ) -> Vec<Row> {
-  let needle = search.trim().to_lowercase();
+  let needle = match sought {
+    Sought::Words(words) => words.trim().to_lowercase(),
+    Sought::These(_) => String::new(),
+  };
+  let these = match sought {
+    Sought::These(ids) => Some(ids),
+    Sought::Words(_) => None,
+  };
+  let is_one = |id: &ProcId| these.is_none_or(|ids| ids.is_some_and(|ids| ids.contains(id)));
+  let fits = |g: &Group| match these {
+    Some(_) => g.members.iter().any(|m| is_one(&m.id)),
+    None => needle.is_empty() || g.matches(&needle),
+  };
+  let all = these.is_none() && needle.is_empty();
   let mut out = Vec::with_capacity(groups.len() + 3);
   for kind in Kind::ALL {
     let shown: Vec<usize> = groups
       .iter()
       .enumerate()
-      .filter(|(_, g)| g.kind == kind && (needle.is_empty() || g.matches(&needle)))
+      .filter(|(_, g)| g.kind == kind && fits(g))
       .map(|(i, _)| i)
       .collect();
     if shown.is_empty() {
@@ -372,13 +394,16 @@ pub fn rows<S: BuildHasher>(
     }
     out.push(Row::Section(kind));
     // A search looks everywhere, folded sections included.
-    if needle.is_empty() && closed_sections.contains(&kind) {
+    if all && closed_sections.contains(&kind) {
       continue;
     }
     for i in shown {
       out.push(Row::Group(i));
-      if groups[i].members.len() > 1 && open.contains(&groups[i].id) {
-        out.extend((0..groups[i].members.len()).map(|m| Row::Member(i, m)));
+      let members = &groups[i].members;
+      // Which one it is, is what was asked.
+      if members.len() > 1 && (these.is_some() || open.contains(&groups[i].id)) {
+        let shown = (0..members.len()).filter(|m| is_one(&members[*m].id));
+        out.extend(shown.map(|m| Row::Member(i, m)));
       }
     }
   }
@@ -647,17 +672,17 @@ mod tests {
     ]));
     arrange(&mut g, CPU, None);
     let none = HashSet::new();
-    let shut = rows(&g, &none, &HashSet::new(), "");
+    let shut = rows(&g, &none, &HashSet::new(), Sought::Words(""));
     assert_eq!(
       shut,
       [Row::Section(Kind::Background), Row::Group(0), Row::Group(1)]
     );
     let open = HashSet::from([g[0].id]);
-    assert_eq!(rows(&g, &open, &HashSet::new(), "").len(), 5);
+    assert_eq!(rows(&g, &open, &HashSet::new(), Sought::Words("")).len(), 5);
     let folded = HashSet::from([Kind::Background]);
-    assert_eq!(rows(&g, &open, &folded, "").len(), 1);
-    assert_eq!(rows(&g, &none, &folded, "TOOL").len(), 2);
-    assert_eq!(rows(&g, &none, &folded, "nothing"), []);
+    assert_eq!(rows(&g, &open, &folded, Sought::Words("")).len(), 1);
+    assert_eq!(rows(&g, &none, &folded, Sought::Words("TOOL")).len(), 2);
+    assert_eq!(rows(&g, &none, &folded, Sought::Words("nothing")), []);
   }
 
   #[test]
@@ -670,12 +695,17 @@ mod tests {
     arrange(&mut g, CPU, None);
     let (none, all) = (HashSet::new(), HashSet::new());
     let (app, child) = (g[0].id, g[0].members[1].id);
-    let shut = rows(&g, &none, &all, "");
+    let shut = rows(&g, &none, &all, Sought::Words(""));
     assert!(still_shown(&shut, &g, Some((app, true))));
     assert!(!still_shown(&shut, &g, Some((child, false))), "folded away");
-    let open = rows(&g, &HashSet::from([app]), &all, "");
+    let open = rows(&g, &HashSet::from([app]), &all, Sought::Words(""));
     assert!(still_shown(&open, &g, Some((child, false))));
-    let searched = rows(&g, &none, &all, "tool");
+    // Those that have a file open, with the one of a group that does.
+    let by = HashSet::from([g[0].members[0].id]);
+    let held = rows(&g, &none, &all, Sought::These(Some(&by)));
+    assert!(held.contains(&Row::Group(0)) && held.len() <= 3, "{held:?}");
+    assert_eq!(rows(&g, &none, &all, Sought::These(None)), []);
+    let searched = rows(&g, &none, &all, Sought::Words("tool"));
     assert!(!still_shown(&searched, &g, Some((app, true))));
     assert!(still_shown(&searched, &g, None));
   }

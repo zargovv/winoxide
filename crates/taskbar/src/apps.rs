@@ -68,7 +68,7 @@ impl App {
 }
 
 /// How well a name fits, less is better. None: it doesn't.
-fn fits(name: &str, wanted: &str) -> Option<u32> {
+pub fn fits(name: &str, wanted: &str) -> Option<u32> {
   let name = name.to_lowercase();
   if name.starts_with(wanted) {
     return Some(0);
@@ -106,11 +106,25 @@ pub fn found<'a>(all: &'a [App], typed: &str) -> Vec<&'a App> {
   scored.into_iter().map(|(_, a)| a).collect()
 }
 
-/// A line of the list: a letter, or an app.
+/// A line of the list: a letter, what the next ones are, or an app.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Line<'a> {
   Letter(char),
+  Head(&'static str),
   App(&'a App),
+}
+
+/// What a search found besides apps, below them.
+#[must_use]
+pub fn beside<'a>(parts: [(&'static str, &'a [&'a App]); 2]) -> Vec<Line<'a>> {
+  let mut all = Vec::new();
+  for (name, found) in parts {
+    if !found.is_empty() {
+      all.push(Line::Head(name));
+      all.extend(found.iter().map(|a| Line::App(a)));
+    }
+  }
+  all
 }
 
 /// With a letter before the first of each, unless something was searched.
@@ -229,7 +243,7 @@ mod tests {
       .iter()
       .filter_map(|l| match l {
         Line::Letter(c) => Some(*c),
-        Line::App(_) => None,
+        Line::App(_) | Line::Head(_) => None,
       })
       .collect();
     assert_eq!(letters, "#AБ");

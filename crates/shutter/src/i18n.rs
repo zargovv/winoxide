@@ -80,6 +80,8 @@ pub struct Text {
   pub frame_in_3: &'static str,
   pub take_screen: &'static str,
   pub same_area: &'static str,
+  pub record: &'static str,
+  pub stop_recording: &'static str,
   pub recent: &'static str,
   pub open_folder: &'static str,
   pub settings: &'static str,
@@ -121,12 +123,40 @@ pub struct Text {
   pub shortcut_unknown: &'static str,
   /// Before the action that already has it: "Already: Take this screen".
   pub shortcut_taken: &'static str,
+  // Recording.
+  pub recordings: &'static str,
+  pub pointer_in_films: &'static str,
+  /// Before the number of pictures: "30 a second".
+  pub a_second: &'static str,
+  pub record_this: &'static str,
+  /// The hint while framing: "Click record it".
+  pub record_it: &'static str,
+  pub pause: &'static str,
+  pub go_on: &'static str,
+  pub stop: &'static str,
+  pub sound_on: &'static str,
+  pub sound_off: &'static str,
+  pub microphone_on: &'static str,
+  pub microphone_off: &'static str,
+  pub no_microphone: &'static str,
+  pub finishes: &'static str,
+  pub play: &'static str,
+  pub edit: &'static str,
+  pub show_file: &'static str,
+  pub close: &'static str,
+  pub not_recorded: &'static str,
+  /// Why, if the program that records just ended.
+  pub recorder_gone: &'static str,
   // The dock.
   pub adjust: &'static str,
   pub undo: &'static str,
   pub redo: &'static str,
   pub save_as: &'static str,
   pub done: &'static str,
+  pub copy_words: &'static str,
+  pub reading: &'static str,
+  pub nothing_said: &'static str,
+  pub no_reader: &'static str,
   pub right_click_style: &'static str,
   pub label: &'static str,
   pub fill: &'static str,
@@ -184,8 +214,6 @@ pub struct Text {
     expect(dead_code, reason = "read by Windows-only code")
   )]
   pub clipboard_memory: &'static str,
-  pub nowhere_to_save: &'static str,
-  pub failed_earlier: &'static str,
 }
 
 pub static EN: Text = Text {
@@ -193,6 +221,8 @@ pub static EN: Text = Text {
   frame_in_3: "Frame in 3 seconds",
   take_screen: "Take this screen",
   same_area: "Same area again",
+  record: "Record something",
+  stop_recording: "Stop recording",
   recent: "Recent pictures",
   open_folder: "Open the folder",
   settings: "Settings",
@@ -228,11 +258,35 @@ pub static EN: Text = Text {
   shortcut_never: "Windows never lets go of this one",
   shortcut_unknown: "This key can't be taken from anywhere",
   shortcut_taken: "Already used for",
+  recordings: "Recordings",
+  pointer_in_films: "Show the pointer",
+  a_second: "a second",
+  record_this: "Record this",
+  record_it: "record it",
+  pause: "Pause",
+  go_on: "Go on",
+  stop: "Stop",
+  sound_on: "The computer's sound is recorded",
+  sound_off: "The computer's sound isn't recorded",
+  microphone_on: "The microphone is recorded",
+  microphone_off: "The microphone isn't recorded",
+  no_microphone: "No microphone",
+  finishes: "Putting it together…",
+  play: "Play",
+  edit: "Edit",
+  show_file: "Show in its folder",
+  close: "Close",
+  not_recorded: "Not recorded",
+  recorder_gone: "the recorder stopped working",
   adjust: "Adjust",
   undo: "Undo",
   redo: "Redo",
   save_as: "Save as…",
   done: "Done",
+  copy_words: "Copy the text",
+  reading: "Reading…",
+  nothing_said: "There is no text here",
+  no_reader: "Windows can't read text in your languages. More are in its settings, under Language & region.",
   right_click_style: "right-click for its style",
   label: "Label",
   fill: "Fill",
@@ -256,7 +310,7 @@ pub static EN: Text = Text {
   zoom: "zoom",
   cancel: "cancel",
   constrain: "constrain",
-  from_centre: "from the centre",
+  from_centre: "from the center",
   space: "Space",
   move_it: "move it",
   snap: "snap",
@@ -274,8 +328,6 @@ pub static EN: Text = Text {
   not_saved: "Couldn't save",
   clipboard_busy: "the clipboard is busy",
   clipboard_memory: "could not lock clipboard memory",
-  nowhere_to_save: "nowhere to save",
-  failed_earlier: "a save failed earlier",
 };
 
 pub static RU: Text = Text {
@@ -283,6 +335,8 @@ pub static RU: Text = Text {
   frame_in_3: "Снять через 3 секунды",
   take_screen: "Снять весь экран",
   same_area: "Та же область",
+  record: "Записать видео",
+  stop_recording: "Остановить запись",
   recent: "Недавние снимки",
   open_folder: "Открыть папку",
   settings: "Настройки",
@@ -318,11 +372,35 @@ pub static RU: Text = Text {
   shortcut_never: "Windows не отдаёт это сочетание",
   shortcut_unknown: "Эту клавишу нельзя занять везде",
   shortcut_taken: "Уже занято:",
+  recordings: "Запись видео",
+  pointer_in_films: "Показывать курсор",
+  a_second: "в секунду",
+  record_this: "Записать это",
+  record_it: "записать",
+  pause: "Пауза",
+  go_on: "Продолжить",
+  stop: "Стоп",
+  sound_on: "Звук компьютера записывается",
+  sound_off: "Звук компьютера не записывается",
+  microphone_on: "Микрофон записывается",
+  microphone_off: "Микрофон не записывается",
+  no_microphone: "Микрофона нет",
+  finishes: "Собираю файл…",
+  play: "Воспроизвести",
+  edit: "Редактировать",
+  show_file: "Показать в папке",
+  close: "Закрыть",
+  not_recorded: "Не записано",
+  recorder_gone: "программа записи перестала работать",
   adjust: "Рамка",
   undo: "Отменить",
   redo: "Повторить",
   save_as: "Сохранить как…",
   done: "Готово",
+  copy_words: "Скопировать текст",
+  reading: "Читаю…",
+  nothing_said: "Текста здесь нет",
+  no_reader: "Windows не умеет читать текст на ваших языках. Добавить можно в её параметрах: «Язык и регион».",
   right_click_style: "правый щелчок — стиль",
   label: "Подложка",
   fill: "Заливка",
@@ -364,8 +442,6 @@ pub static RU: Text = Text {
   not_saved: "Не удалось сохранить файл",
   clipboard_busy: "буфер обмена занят",
   clipboard_memory: "не удалось получить память буфера обмена",
-  nowhere_to_save: "некуда сохранить",
-  failed_earlier: "предыдущее сохранение не удалось",
 };
 
 /// "12 pictures", with the language's plural forms.
@@ -443,6 +519,33 @@ pub fn tool(t: Tool) -> &'static str {
       Tool::Cursor => "Курсор",
       Tool::Measure => "Линейка",
     },
+  }
+}
+
+/// The text was copied: so many words of it.
+#[must_use]
+pub fn words_copied(n: usize) -> String {
+  match lang() {
+    Lang::En if n == 1 => "Copied 1 word".into(),
+    Lang::En => format!("Copied {n} words"),
+    Lang::Ru => {
+      let words = ru_plural(n, "слово", "слова", "слов");
+      format!("Скопировано: {n} {words}")
+    }
+  }
+}
+
+/// A recording is kept, and on the clipboard: how long it is, and how large.
+#[must_use]
+pub fn recorded(long: &str, bytes: u64) -> String {
+  let mb = bytes as f64 / 1_048_576.0;
+  let digits = usize::from(mb < 10.0);
+  match lang() {
+    Lang::En => format!("Copied  ·  {long}  ·  {mb:.digits$} MB"),
+    Lang::Ru => {
+      let mb = format!("{mb:.digits$}").replace('.', ",");
+      format!("Скопировано  ·  {long}  ·  {mb} МБ")
+    }
   }
 }
 

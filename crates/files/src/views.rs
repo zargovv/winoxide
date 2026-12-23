@@ -254,11 +254,11 @@ impl Explorer {
     let t = self.theme;
     let faint = self.is_faint(&entry.name, entry.folder, entry.hidden);
     let path = self.path.join(&entry.name);
-    let key = format!("file:{}", entry.label);
+    let key = format!("file:{}", entry.key());
     let (hover, _) = hp(self, &key);
     let picked = self.picked.has(&entry.name);
     let lit = self.m.spring(
-      Key::from(("lit", self.visit as usize)).join(&entry.label),
+      Key::from(("lit", self.visit as usize)).join(&entry.key()),
       f32::from(u8::from(picked)),
       SpringCfg::SNAPPY,
     );
@@ -282,7 +282,8 @@ impl Explorer {
         .text_center()
         .text_size(px(12.))
         .line_height(px(16.))
-        .child(entry.label.clone())
+        .when(self.new_name(entry).is_some(), |d| d.text_color(t.accent))
+        .child(self.new_name(entry).unwrap_or(&entry.label).clone())
         .on_mouse_down(
           MouseButton::Left,
           cx.listener(|this, _, _, _| this.press = Press::Name),
@@ -349,7 +350,7 @@ impl Explorer {
   /// How far an entry still is from its place.
   fn travel(&mut self, entry: &Entry, i: usize) -> (f32, f32) {
     let to = self.layout.at(i);
-    let key = Key::from(("at", self.visit as usize * 4 + self.view as usize)).join(&entry.label);
+    let key = Key::from(("at", self.visit as usize * 4 + self.view as usize)).join(&entry.key());
     // A fold moves it itself.
     let folding = self.fold.now.is_some();
     let mut off = |key: Key, to: f32| {

@@ -10,6 +10,11 @@ pub struct Selection {
   anchor: Option<OsString>,
   /// What the keyboard moves from.
   lead: Option<OsString>,
+  /// The lead only marks the place where something was: the first step comes
+  /// to it, not past it.
+  rests: bool,
+  /// Where the keyboard goes on once what is selected is gone.
+  heir: Option<OsString>,
 }
 
 /// How a press or a key changes the selection.
@@ -24,6 +29,18 @@ pub enum Reach {
 }
 
 impl Selection {
+  /// All of these, the keyboard at the first.
+  #[must_use]
+  pub fn of(names: Vec<OsString>) -> Self {
+    let first = names.first().cloned();
+    Self {
+      names: names.into_iter().collect(),
+      anchor: first.clone(),
+      lead: first,
+      ..Self::default()
+    }
+  }
+
   #[must_use]
   pub fn has(&self, name: &OsStr) -> bool {
     self.names.contains(name)
@@ -76,6 +93,18 @@ impl Selection {
       }
     }
     self.lead = Some(name.into());
+    (self.rests, self.heir) = (false, None);
+  }
+
+  /// What is selected is about to be deleted: the keyboard then goes on from
+  /// what comes after it, or before it at the end.
+  pub fn will_go(&mut self, order: &[&OsStr]) {
+    let Some(last) = order.iter().rposition(|n| self.has(n)) else {
+      return;
+    };
+    let after = order[last..].iter().find(|n| !self.has(n));
+    let before = || order[..last].iter().rfind(|n| !self.has(n));
+    self.heir = after.or_else(before).map(|n| (*n).to_owned());
   }
 
   /// Moves by lines; the index of the line it came to.
@@ -86,6 +115,7 @@ impl Selection {
       .as_deref()
       .and_then(|l| order.iter().position(|o| *o == l));
     let next = match now {
+      Some(i) if self.rests && by != isize::MIN && by != isize::MAX => i,
       Some(i) => i.saturating_add_signed(by).min(last),
       // From nowhere, up starts at the bottom, and so does going to the end.
       None if by == -1 || by == isize::MAX => last,
@@ -120,6 +150,7 @@ impl Selection {
     let (anchor, lead) = if down { ends } else { (ends.1, ends.0) };
     self.anchor = anchor.map(|n| (*n).to_owned());
     self.lead = lead.map(|n| (*n).to_owned());
+    self.rests = false;
   }
 
   pub fn all(&mut self, order: &[&OsStr]) {
@@ -134,6 +165,13 @@ impl Selection {
       if mark.as_deref().is_some_and(|m| !shown.contains(m)) {
         *mark = None;
       }
+    }
+    if self.names.is_empty()
+      && self.lead.is_none()
+      && let Some(heir) = self.heir.take_if(|h| shown.contains(h.as_os_str()))
+    {
+      (self.anchor, self.lead) = (Some(heir.clone()), Some(heir));
+      self.rests = true;
     }
   }
 }
@@ -174,6 +212,30 @@ mod tests {
     assert_eq!(s.step(&o, -1, Reach::Range), Some(2));
     assert_eq!(picked(&s), "cd");
     assert_eq!(s.step(&[], 1, Reach::Only), None);
+  }
+
+  #[test]
+  fn the_keyboard_goes_on_where_something_was_deleted() {
+    let (o, mut s) = (order(), Selection::default());
+    s.pick(&o, o[1], Reach::Only);
+    s.pick(&o, o[2], Reach::Range);
+    s.will_go(&o);
+    s.keep(&o);
+    assert_eq!(picked(&s), "bc", "they are still there");
+    let left = [o[0], o[3]];
+    s.keep(&left);
+    assert!(s.is_empty(), "deleting again does nothing");
+    let (mut up, mut down) = (s.clone(), s.clone());
+    assert_eq!(down.step(&left, 1, Reach::Only), Some(1));
+    assert_eq!(up.step(&left, -1, Reach::Only), Some(1));
+    assert_eq!(up.step(&left, -1, Reach::Only), Some(0));
+    assert_eq!(s.step(&left, isize::MIN, Reach::Only), Some(0));
+
+    let mut end = Selection::default();
+    end.pick(&o, o[3], Reach::Only);
+    end.will_go(&o);
+    end.keep(&o[..3]);
+    assert_eq!(end.lead(), Some(o[2]), "nothing comes after it");
   }
 
   #[test]

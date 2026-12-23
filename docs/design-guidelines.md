@@ -61,6 +61,9 @@ field, in the title bar, searching the current page.
   pieces of the same picture, edge to edge, and each draws the curve together
   into its own as the gaps open, from the top left on. "Overall" is the way
   back, last out first in. Any of it can turn around half way.
+- "Run new task" is a button that becomes its panel: one line, and whether as administrator.
+- **Who has this open?** is answered by the list itself: a file dropped on the window goes into the search,
+  and only the processes that have it open are left, looked for again as long as it is there.
 - Everything has a menu: processes, the list and its heads, services, startup
   apps, resources. Copy and Look up are in every line's strip, at its end.
 - Ending a Windows process asks once more, in the same button.
@@ -166,6 +169,11 @@ leads somewhere by itself.
 - One color for pictures (the accent), one for sound. The chosen clips have a light outline. A fade is a
   shade over its length; a gain is written beside the name.
 - What a control does is said in the strip at the top while the pointer is on it, with its key.
+- **A picture is placed where it is seen.** The chosen one has a thin outline and handles on the stage:
+  dragged it moves, corners make it larger, sides cut it. It holds on to the frame's edges and middle, and a line
+  says at which. What is under the pointer is taken, the highest first.
+- A title is a clip like others. Its words, look and color are in one row under the stage, which is there only
+  while a title is chosen, and never moves the picture while something is held.
 - Export is the one primary button. Its menu keeps the choices (format, size, a size limit, loudness)
   and stays open while they are changed; while it writes, the button fills with its progress and cancels.
 - The window never waits: files are read and written by a process of its own, which can crash alone.
@@ -174,6 +182,7 @@ leads somewhere by itself.
 - The project's name is the head's first word, a button to its menu; an accent dot beside it says it
   changed since it was saved.
 - Files are chosen in our Explorer, never in Windows' dialogs.
+- What would be lost is asked about once, with Save as the primary answer.
 
 ## Choosing files (Explorer for another app)
 

@@ -164,6 +164,13 @@ impl Viewer {
       this.theme = Theme::of(window.appearance());
       cx.notify();
     });
+    // One the user deleted goes, also if the next never came to show.
+    let closed = cx.on_release(|this: &mut Self, _| {
+      if let Some(path) = this.doomed.take() {
+        this.player.give_up();
+        let _ = this.helpers.start(Job::Recycle(vec![path]));
+      }
+    });
     let mut m = Motion::new();
     m.set_reduced(lithe::platform::reduced_motion("WINOXIDE_REDUCED_MOTION"));
     let mut new = Self {
@@ -214,7 +221,7 @@ impl Viewer {
       following: None,
       keeping: None,
       _news: hearing,
-      _subs: vec![dressed],
+      _subs: vec![dressed, closed],
     };
     new.remember(file, cx);
     new

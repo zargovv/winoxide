@@ -47,6 +47,8 @@ pub struct Shortcuts {
   pub screen: String,
   /// Take the last frame again at once.
   pub again: String,
+  /// Record something, and stop.
+  pub record: String,
 }
 
 impl Default for Shortcuts {
@@ -55,18 +57,24 @@ impl Default for Shortcuts {
       frame: "printscreen".into(),
       screen: "ctrl-printscreen".into(),
       again: "shift-printscreen".into(),
+      record: "ctrl-shift-printscreen".into(),
     }
   }
 }
 
 impl Shortcuts {
   #[must_use]
-  pub fn all(&self) -> [&str; 3] {
-    [&self.frame, &self.screen, &self.again]
+  pub fn all(&self) -> [&str; 4] {
+    [&self.frame, &self.screen, &self.again, &self.record]
   }
 
-  pub fn all_mut(&mut self) -> [&mut String; 3] {
-    [&mut self.frame, &mut self.screen, &mut self.again]
+  pub fn all_mut(&mut self) -> [&mut String; 4] {
+    [
+      &mut self.frame,
+      &mut self.screen,
+      &mut self.again,
+      &mut self.record,
+    ]
   }
 
   /// None at all.
@@ -76,6 +84,7 @@ impl Shortcuts {
       frame: String::new(),
       screen: String::new(),
       again: String::new(),
+      record: String::new(),
     }
   }
 }
@@ -95,6 +104,17 @@ impl Format {
       Format::Jpeg => "jpg",
     }
   }
+
+  /// What a file's name asks for, if it is one we write.
+  #[must_use]
+  pub fn of(path: &Path) -> Option<Self> {
+    let end = path.extension()?.to_str()?.to_ascii_lowercase();
+    match end.as_str() {
+      "png" => Some(Format::Png),
+      "jpg" | "jpeg" => Some(Format::Jpeg),
+      _ => None,
+    }
+  }
 }
 
 /// What releasing the mouse on a frame does.
@@ -105,6 +125,31 @@ pub enum After {
   Edit,
   /// Copy, save and close: the quickest shot.
   Close,
+}
+
+/// How the screen is recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Film {
+  /// Pictures a second.
+  pub fps: u32,
+  /// With the pointer.
+  pub pointer: bool,
+  /// With what the computer plays, and what the microphone hears: as it was
+  /// left the last time.
+  pub sound: bool,
+  pub microphone: bool,
+}
+
+impl Default for Film {
+  fn default() -> Self {
+    Self {
+      fps: 30,
+      pointer: true,
+      sound: true,
+      microphone: false,
+    }
+  }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,6 +178,7 @@ pub struct Settings {
   pub styles: BTreeMap<Tool, Style>,
   /// Saved styles per tool, in the order they were saved.
   pub presets: BTreeMap<Tool, Vec<Style>>,
+  pub film: Film,
   /// The last frame taken, for "capture the same area again".
   pub last_frame: Option<Rect>,
   /// The first-run hint was shown.
@@ -154,6 +200,7 @@ impl Default for Settings {
       shortcuts: Shortcuts::default(),
       styles: BTreeMap::new(),
       presets: BTreeMap::new(),
+      film: Film::default(),
       last_frame: None,
       welcomed: false,
       language: Language::System,

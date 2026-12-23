@@ -498,6 +498,20 @@ pub fn selection(window: &mut Window, xf: Xf, it: &Item, m: &dyn Measure, t: &Th
   }
 }
 
+/// Lines of text that were read, lit from the first to the last.
+pub fn found(window: &mut Window, xf: Xf, lines: &[Rect], glow: f32, t: &Theme) {
+  let last = lines.len().max(1) as f32;
+  for (i, line) in lines.iter().enumerate() {
+    let lit = (glow * 1.6 - i as f32 / last * 0.6).clamp(0.0, 1.0);
+    let color = Hsla {
+      a: 0.34 * lit,
+      ..t.accent
+    };
+    let at = xf.r(line.inset(-3.0 / xf.k));
+    window.paint_quad(gpui::fill(at, color).corner_radii(px(4.)));
+  }
+}
+
 /// The darkroom veil around `hole` (none: everywhere), over `win`.
 ///
 /// Drawn as bands that meet on whole device pixels: two translucent quads

@@ -25,6 +25,9 @@ impl Verb {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
   End(Vec<ProcId>),
+  /// Ends Windows Explorer and has it start again: without it there is no
+  /// desktop.
+  RestartShell(ProcId),
   Service {
     name: String,
     verb: Verb,
@@ -42,6 +45,63 @@ pub struct Failure {
   pub message: String,
   /// The same action may work with admin rights.
   pub needs_admin: bool,
+  /// What an elevated copy of us ends with, to say the same: Windows' number
+  /// for the error, or that of a [`Reason`].
+  pub code: u32,
+}
+
+impl Failure {
+  /// One that can't be told by its number.
+  pub fn plain(message: impl Into<String>) -> Self {
+    Self {
+      message: message.into(),
+      needs_admin: false,
+      code: 1,
+    }
+  }
+}
+
+/// Reasons that aren't Windows'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+  Ourselves,
+  Critical,
+  NoAnswer,
+}
+
+impl Reason {
+  const ALL: [Self; 3] = [Self::Ourselves, Self::Critical, Self::NoAnswer];
+  /// Windows leaves numbers with this bit to programs.
+  const FIRST: u32 = 1 << 29;
+
+  #[must_use]
+  pub fn text(self) -> &'static str {
+    match self {
+      Self::Ourselves => "This is Winoxide itself: quit it from its menu in the tray",
+      Self::Critical => "Windows can't run without this process: ending it would crash the PC",
+      Self::NoAnswer => "The service didn't answer in time",
+    }
+  }
+
+  #[must_use]
+  pub fn of(code: u32) -> Option<Self> {
+    Self::ALL.into_iter().find(|r| r.code() == code)
+  }
+
+  #[must_use]
+  pub fn code(self) -> u32 {
+    Self::FIRST + self as u32
+  }
+}
+
+impl From<Reason> for Failure {
+  fn from(reason: Reason) -> Self {
+    Self {
+      message: reason.text().into(),
+      needs_admin: false,
+      code: reason.code(),
+    }
+  }
 }
 
 /// The argument that marks a run that performs one action and exits.
@@ -56,6 +116,9 @@ impl Action {
       Action::End(ids) => {
         args.push("end".into());
         args.extend(ids.iter().map(|id| format!("{}:{}", id.pid, id.created)));
+      }
+      Action::RestartShell(id) => {
+        args.extend(["restart-shell".into(), format!("{}:{}", id.pid, id.created)]);
       }
       Action::Service { name, verb } => {
         args.extend(["service".into(), verb.code().into(), name.clone()]);
@@ -79,18 +142,19 @@ impl Action {
   #[must_use]
   pub fn from_args(args: &[String]) -> Option<Self> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let process = |id: &&str| {
+      let (pid, created) = id.split_once(':')?;
+      Some(ProcId {
+        pid: pid.parse().ok()?,
+        created: created.parse().ok()?,
+      })
+    };
     match args.as_slice() {
-      [flag, "end", ids @ ..] if *flag == FLAG && !ids.is_empty() => ids
-        .iter()
-        .map(|id| {
-          let (pid, created) = id.split_once(':')?;
-          Some(ProcId {
-            pid: pid.parse().ok()?,
-            created: created.parse().ok()?,
-          })
-        })
-        .collect::<Option<Vec<_>>>()
-        .map(Action::End),
+      [flag, "end", ids @ ..] if *flag == FLAG && !ids.is_empty() => {
+        let ids: Option<Vec<_>> = ids.iter().map(process).collect();
+        ids.map(Action::End)
+      }
+      [flag, "restart-shell", id] if *flag == FLAG => process(id).map(Action::RestartShell),
       [flag, "service", verb, name] if *flag == FLAG => {
         let verb = [Verb::Start, Verb::Stop, Verb::Restart]
           .into_iter()
@@ -157,6 +221,7 @@ mod tests {
         },
         ProcId { pid: 8, created: 1 },
       ]),
+      Action::RestartShell(ProcId { pid: 8, created: 1 }),
       Action::Service {
         name: "Spooler".into(),
         verb: Verb::Restart,
@@ -169,6 +234,16 @@ mod tests {
     ];
     for a in all {
       assert_eq!(Action::from_args(&a.to_args()), Some(a));
+    }
+  }
+
+  #[test]
+  fn a_reason_survives_as_a_number() {
+    for reason in Reason::ALL {
+      assert_eq!(Reason::of(reason.code()), Some(reason));
+    }
+    for code in [0, 1, 5, 101, 0xC000_0005] {
+      assert_eq!(Reason::of(code), None);
     }
   }
 

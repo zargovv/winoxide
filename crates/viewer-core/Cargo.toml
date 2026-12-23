@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 files-core.workspace = true
 lithe.workspace = true
+photos.workspace = true
+settings.workspace = true
 async-channel.workspace = true
 image = { workspace = true, features = ["gif", "png", "webp"] }
 

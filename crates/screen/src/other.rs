@@ -14,6 +14,12 @@ pub fn window_id(_: &gpui::Window) -> Option<isize> {
 
 pub fn place_overlay(_: isize, _: Rect) {}
 
+pub fn float(_: isize, _: Rect, _: bool) {}
+
+pub fn shift(_: isize, _: Pt) {}
+
+pub fn keep_out(_: isize, _: bool) {}
+
 pub fn focus(window: &gpui::Window) {
   window.activate_window();
 }

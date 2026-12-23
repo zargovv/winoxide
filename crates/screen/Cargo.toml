@@ -13,6 +13,7 @@ gpui.workspace = true
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+lithe.workspace = true
 plugin.workspace = true
 windows = { version = "0.61", features = [
   "Win32_Foundation",

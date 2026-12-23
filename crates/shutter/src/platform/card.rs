@@ -30,6 +30,12 @@ pub fn monitor(real: Option<&Monitor>) -> Monitor {
   }
 }
 
+/// `SHUTTER_CARD` names a picture that lies on it.
+fn picture() -> Option<image::RgbaImage> {
+  let path = std::env::var_os("SHUTTER_CARD")?;
+  Some(image::open(path).ok()?.to_rgba8())
+}
+
 /// The card's two "windows", relative to the monitor's size.
 fn windows(m: &Monitor) -> [Rect; 2] {
   let r = m.rect;
@@ -85,6 +91,18 @@ pub fn capture(monitors: &[Monitor]) -> Vec<OwnedPlane> {
             ),
           };
           bgra.extend_from_slice(&[b, g, r, 255]);
+        }
+      }
+      if let Some(picture) = picture() {
+        let (left, top) = (w / 6, h / 6);
+        for (x, y, p) in picture.enumerate_pixels() {
+          let at = ((y + top) * w + x + left) as usize * 4;
+          let [r, g, b, _] = p.0;
+          if x + left < w
+            && let Some(to) = bgra.get_mut(at..at + 4)
+          {
+            to.copy_from_slice(&[b, g, r, 255]);
+          }
         }
       }
       OwnedPlane {

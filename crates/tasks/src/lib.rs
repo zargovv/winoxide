@@ -3,13 +3,14 @@
 mod app;
 mod chrome;
 mod graph;
+mod held;
 mod lists;
 mod menu;
 mod performance;
 mod processes;
+mod run;
 mod split;
 
-use std::process::ExitCode;
 use std::time::Instant;
 
 use gpui::AppContext as _;
@@ -95,16 +96,18 @@ impl Plugin for TaskManager {
 
 /// Performs the one action the arguments describe, in a process of its own:
 /// that is how a single action gets admin rights (see `tasks_core::action`).
-pub fn perform(args: &[String]) -> ExitCode {
+/// The number is what the process is to end with: 0 if it was done.
+#[must_use]
+pub fn perform(args: &[String]) -> u32 {
   match Action::from_args(args).map(|a| sys::perform(&a)) {
-    Some(Ok(())) => ExitCode::SUCCESS,
+    Some(Ok(())) => 0,
     Some(Err(e)) => {
       eprintln!("{}", e.message);
-      ExitCode::FAILURE
+      e.code
     }
     None => {
       eprintln!("not an action: {args:?}");
-      ExitCode::from(2)
+      1
     }
   }
 }

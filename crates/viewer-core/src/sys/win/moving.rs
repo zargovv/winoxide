@@ -20,9 +20,11 @@ const USUAL: Duration = Duration::from_millis(100);
 pub struct Moving {
   path: PathBuf,
   frames: Frames<'static>,
-  /// The one after the one that is shown, and when it is due.
+  /// The one after the one that is shown.
   next: Option<Frame>,
-  pub due: Instant,
+  /// When that is due. None if there is none: the file is gone, and the last
+  /// one stays.
+  pub due: Option<Instant>,
   pub size: (u32, u32),
 }
 
@@ -36,7 +38,7 @@ impl Moving {
       path: path.into(),
       frames,
       next: Some(next),
-      due: Instant::now() + pause(&first),
+      due: Some(Instant::now() + pause(&first)),
       size: first.buffer().dimensions(),
     };
     Some((moving, pixels(first)))
@@ -45,13 +47,16 @@ impl Moving {
   /// The next picture, once it is due. None if there are no more to be had.
   pub fn turn(&mut self) -> Option<Vec<u8>> {
     let shown = self.next.take()?;
+    let now = Instant::now();
     // Not behind for ever after a pause.
-    self.due = self.due.max(Instant::now().checked_sub(FASTEST)?) + pause(&shown);
+    let on_time = self.due.unwrap_or(now);
+    let since = on_time.max(now.checked_sub(FASTEST).unwrap_or(now));
     self.next = self.frames.next().and_then(Result::ok).or_else(|| {
       // Around again.
       self.frames = frames(&self.path).ok()??;
       self.frames.next()?.ok()
     });
+    self.due = self.next.is_some().then(|| since + pause(&shown));
     Some(pixels(shown))
   }
 }
@@ -98,4 +103,35 @@ fn pixels(frame: Frame) -> Vec<u8> {
     (p[0], p[1], p[2]) = (with(p[2]), with(p[1]), with(p[0]));
   }
   all
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use image::codecs::gif::{GifEncoder, Repeat};
+  use image::{Delay, RgbaImage};
+
+  #[test]
+  fn one_that_is_gone_rests_on_its_last_picture() {
+    let file = std::env::temp_dir().join(format!("winoxide-moving-{}.gif", std::process::id()));
+    {
+      let mut to = GifEncoder::new(File::create(&file).expect("a file"));
+      to.set_repeat(Repeat::Infinite).expect("said");
+      for red in [0, 90, 180] {
+        let picture = RgbaImage::from_pixel(4, 4, image::Rgba([red, 0, 0, 255]));
+        let delay = Delay::from_numer_denom_ms(20, 1);
+        let frame = Frame::from_parts(picture, 0, 0, delay);
+        to.encode_frame(frame).expect("written");
+      }
+    }
+    let (mut moving, _) = Moving::open(&file).expect("it moves");
+    for _ in 0..7 {
+      assert!(moving.turn().is_some(), "around and around");
+      assert!(moving.due.is_some());
+    }
+    std::fs::remove_file(&file).expect("deleted while it is shown");
+    let left = std::iter::from_fn(|| moving.turn()).count();
+    assert!(left <= 3, "what was read already");
+    assert_eq!(moving.due, None, "nothing to wake up for");
+  }
 }

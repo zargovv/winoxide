@@ -38,13 +38,21 @@ pub fn file_name(at: Stamp, ext: &str, taken: u32) -> String {
   format!("{PREFIX}{year:04}-{month:02}-{day:02} at {hour:02}.{minute:02}.{second:02}{n}.{ext}")
 }
 
-/// A free path for a new capture in `dir`.
-#[must_use]
-pub fn new_path(dir: &Path, at: Stamp, ext: &str) -> PathBuf {
-  (1..1000)
-    .map(|n| dir.join(file_name(at, ext, n)))
-    .find(|p| !p.exists())
-    .unwrap_or_else(|| dir.join(file_name(at, ext, 1000)))
+/// A free path for a new capture in `dir`, held by an empty file: two taken
+/// within one second don't get the same.
+///
+/// # Errors
+/// If nothing can be written there.
+pub fn new_path(dir: &Path, at: Stamp, ext: &str) -> std::io::Result<PathBuf> {
+  std::fs::create_dir_all(dir)?;
+  let mut n = 1;
+  loop {
+    let path = dir.join(file_name(at, ext, n));
+    match std::fs::File::create_new(&path) {
+      Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+      made => return made.map(|_| path),
+    }
+  }
 }
 
 /// One capture on disk.
@@ -126,11 +134,10 @@ mod tests {
     );
     let dir = std::env::temp_dir().join(format!("shutter-roll-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let a = new_path(&dir, AT, "png");
-    std::fs::write(&a, b"x").expect("write");
-    let b = new_path(&dir, AT, "png");
+    let a = new_path(&dir, AT, "png").expect("a name");
+    assert!(a.exists(), "held before anything is written");
+    let b = new_path(&dir, AT, "png").expect("another");
     assert!(b.to_string_lossy().ends_with("09.03.07 (2).png"));
-    std::fs::write(&b, b"x").expect("write");
     std::fs::write(dir.join("holiday.png"), b"x").expect("write");
     let list = recent(&dir, 10);
     assert_eq!(list.len(), 2, "only ours");

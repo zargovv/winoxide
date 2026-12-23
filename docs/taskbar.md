@@ -92,9 +92,9 @@ like a drop and flows back, on springs.
 | Choosing what plays the sound | Windows' own page, by its shortcut | no official way to do it ourselves |
 | Start, all quick settings, notifications | Windows' own, opened by their shortcuts | where they appear: to try |
 | Pins | our own list | Windows' can't be read officially |
-| Progress and badges on buttons | - | **lost**: only Explorer is told |
+| Progress and badges on buttons | what programs send the taskbar, beside their tray icons | not documented; without it, nothing is shown |
 | Other apps' jump lists | - | **lost**; our own menu instead |
-| Windows+1..9 | - | keeps following Windows' own pins |
+| Windows+1..9 | the hook that has the Windows key | ours, or switched off: Windows' own pins |
 | Closing windows of admin apps | one admin prompt | as in Task Manager |
 
 **Each screen shows apps**: *Open on that screen* (default; a pin with windows
@@ -128,7 +128,7 @@ How way 3 is built (`sys/win/tray.rs`, and `notice.rs` for what is sent):
   not on a timer.
 - When it comes, programs are told that there is a new taskbar, as Explorer
   does: they add their icons again. A program that doesn't listen to that is
-  missing until it is restarted; Windows' own bar has it.
+  missing then, so Windows' own list of icons is looked through as well (decision 140).
 - An icon is remembered by its id, or else by its program and number, in
   `taskbar-tray.txt`: on the bar or in the popup, and in which order. New ones
   go to the popup.
@@ -149,7 +149,6 @@ The copies in progress. An app that is ended by its menu is asked to close, noth
   button they offer the pinned folders.
 - **Scroll** over the volume, middle click for a new window.
 - **Shutter's** roll of recent captures.
-- Later: unread counts for apps that offer them officially.
 
 ## To be aware of
 
@@ -484,6 +483,8 @@ is pinned on the right. **A click on Start opens**, in the menu, chooses between
 
 - **Typing** finds an app by the start of its name, of a word, by its initials (`vsc`), or by what
   is in it (`apps.rs`). The arrows go through the list, Enter opens, Escape closes.
+  Below the apps are the pages of Windows' settings (`pages.rs`) and the user's own files and folders
+  (`files_core::finder`), found by their names. A file's right click has "Open its folder".
 - **Pinned** starts with what is on the bar. Windows tells nobody what is pinned in its own Start.
   They are dragged into order (`pinned.rs`); dropped on the middle of another, an app goes into
   that, and they are a folder. New ones grow in, and those that leave shrink.
@@ -508,6 +509,17 @@ one wanted first (`queue.rs`): some icons take Windows seconds, and 290 at once 
 
 The Windows key opens and closes it. While Windows' own Start or search is open, the key is left to
 Windows, which closes that with it.
+
+## Numbers
+
+`Windows+1` to `9` press the apps on the bar, from the left, as a click would; with `Shift`, one more window
+opens. Pressed again, the app's next window comes. In the menu: "Windows+1 to 9 open the apps on the bar".
+
+## How far an app is
+
+What an app tells the taskbar is on its icon: the mark below it fills as far as it is (amber when it
+is paused, red when it failed, all of it lit faintly when nobody knows how far), and its badge is in the corner,
+such as the number of messages (`told.rs`, `band.rs`). With several windows, what needs the user counts first.
 
 ## An app that calls
 
@@ -564,7 +576,6 @@ goes through it without the keys.
 
 Wanted, in no fixed order. Nothing of it is built.
 
-- **Progress and badges on the icons.** They arrive in `band.rs` already, and are only passed on.
 - **More widgets**, such as the weather.
 - **Our own windows in place of Windows' popups.** Explorer's Properties is the
   first (`sheet.rs`), and `look::question` asks. Next could be "Open with", the

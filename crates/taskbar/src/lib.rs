@@ -24,6 +24,7 @@ mod mixer;
 mod model;
 mod notes;
 mod notice;
+mod pages;
 mod panel;
 mod peek;
 mod pinned;
@@ -36,6 +37,7 @@ mod switch;
 mod switcher;
 mod switching;
 mod sys;
+mod told;
 mod widgets;
 
 use gpui::{AppContext as _, QuitMode};
@@ -60,6 +62,7 @@ const WIDGETS: &str = "playing";
 const PANELS: &str = "panels";
 const OPENS: &str = "start";
 const WIN_KEY: &str = "windows-key";
+const DIGITS: &str = "windows-numbers";
 const ALT_TAB: &str = "alt-tab";
 /// Windows' own bar, for a while.
 const LENT: &str = "lend";
@@ -201,6 +204,10 @@ const ICONS: lithe::assets::Files = &[
     include_bytes!("../../../assets/icons/program.svg"),
   ),
   (
+    "folder.svg",
+    include_bytes!("../../../assets/icons/folder.svg"),
+  ),
+  (
     "performance.svg",
     include_bytes!("../../../assets/icons/performance.svg"),
   ),
@@ -228,6 +235,8 @@ struct Choices {
   theirs: bool,
   /// The Windows key opens ours.
   win_key: bool,
+  /// With a number, it opens the app at that place.
+  digits: bool,
   /// Alt+Tab opens our switcher.
   alt_tab: bool,
   /// Which of the panels are one.
@@ -251,6 +260,7 @@ fn choices() -> Choices {
     widgets: SETTINGS.get(WIDGETS).is_none_or(|v| v != "off"),
     theirs: SETTINGS.get(OPENS).is_some_and(|v| v == "windows"),
     win_key: SETTINGS.get(WIN_KEY).is_none_or(|v| v != "off"),
+    digits: SETTINGS.get(DIGITS).is_none_or(|v| v != "off"),
     alt_tab: SETTINGS.get(ALT_TAB).is_none_or(|v| v != "off"),
     together: {
       let kept = SETTINGS.get(PANELS);
@@ -282,6 +292,7 @@ impl Plugin for Bar {
       together,
       theirs: start,
       win_key,
+      digits,
       alt_tab,
       ..
     } = choices();
@@ -301,6 +312,7 @@ impl Plugin for Bar {
         usize::from(start),
       ),
       Control::switch(WIN_KEY, "The Windows key opens Winoxide's menu", win_key),
+      Control::switch(DIGITS, "Windows+1 to 9 open the apps on the bar", digits),
       Control::switch(
         ALT_TAB,
         "Alt+Tab shows windows in Winoxide's switcher",
@@ -330,6 +342,7 @@ impl Plugin for Bar {
       (WIDGETS, Value::On(on)) => SETTINGS.put(WIDGETS, if on { "on" } else { "off" }),
       (OPENS, Value::At(at)) => SETTINGS.put(OPENS, if at == 1 { "windows" } else { "ours" }),
       (WIN_KEY, Value::On(on)) => SETTINGS.put(WIN_KEY, if on { "on" } else { "off" }),
+      (DIGITS, Value::On(on)) => SETTINGS.put(DIGITS, if on { "on" } else { "off" }),
       (ALT_TAB, Value::On(on)) => SETTINGS.put(ALT_TAB, if on { "on" } else { "off" }),
       (PANELS, Value::At(at)) => SETTINGS.put(PANELS, Together::at(at).id()),
       (TRAY, Value::At(at)) => SETTINGS.put(TRAY, if at == 1 { "apart" } else { "together" }),
@@ -392,6 +405,7 @@ fn live(link: Link, cx: &mut gpui::App) {
           (WIDGETS, Value::On(on)) => s.show_widgets(on, cx),
           (OPENS, Value::At(at)) => s.open_with(at == 1, s.win_key, cx),
           (WIN_KEY, Value::On(on)) => s.open_with(s.theirs, on, cx),
+          (DIGITS, Value::On(on)) => s.take_digits(on, cx),
           (ALT_TAB, Value::On(on)) => s.take_alt_tab(on, cx),
           (PANELS, Value::At(at)) => s.together = Together::at(at),
           (TRAY, Value::At(at)) => s.choose(at == 1, s.when, cx),

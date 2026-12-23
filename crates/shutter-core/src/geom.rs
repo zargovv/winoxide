@@ -152,6 +152,15 @@ impl Rect {
     )
   }
 
+  /// Moved to lie within `room`; where it is larger than that, cut off.
+  #[must_use]
+  pub fn held_in(&self, room: &Rect) -> Rect {
+    let (w, h) = (self.w.min(room.w), self.h.min(room.h));
+    let x = self.x.min(room.right() - w).max(room.x);
+    let y = self.y.min(room.bottom() - h).max(room.y);
+    Rect::new(x, y, w, h)
+  }
+
   #[must_use]
   pub fn inset(&self, d: f32) -> Rect {
     Rect::new(

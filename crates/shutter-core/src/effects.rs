@@ -302,12 +302,15 @@ pub fn flat(rect: Rect, rgba: [u8; 4], radius: f32) -> RgbaImage {
 }
 
 /// Pixels outside every monitor are transparent; give them their nearest
-/// row neighbour so a blur doesn't bleed black.
+/// neighbor in the row, and rows without any the nearest row. A patch that
+/// were transparent anywhere would let through what it is to hide.
 fn fill_gaps(img: &mut RgbaImage) {
   let w = img.width() as usize;
-  for row in img.as_mut().chunks_exact_mut(w * 4) {
+  let mut full = Vec::new();
+  for (y, row) in img.as_mut().chunks_exact_mut(w * 4).enumerate() {
     let first = row.as_chunks::<4>().0.iter().position(|p| p[3] != 0);
     let Some(first) = first else { continue };
+    full.push(y);
     let mut last = [0u8; 4];
     last.copy_from_slice(&row[first * 4..first * 4 + 4]);
     for px in row.as_chunks_mut::<4>().0 {
@@ -316,6 +319,16 @@ fn fill_gaps(img: &mut RgbaImage) {
       } else {
         last.copy_from_slice(px);
       }
+    }
+  }
+  let rows = img.height() as usize;
+  for y in (0..rows).filter(|_| full.len() < rows) {
+    let Some(near) = full.iter().min_by_key(|f| f.abs_diff(y)) else {
+      return;
+    };
+    if *near != y {
+      let from = near * w * 4;
+      img.as_mut().copy_within(from..from + w * 4, y * w * 4);
     }
   }
 }
@@ -547,6 +560,44 @@ mod tests {
         p.0[0]
       );
       assert!((i32::from(p.0[1]) - 90).abs() <= 1 && p.0[3] == 255);
+    }
+  }
+
+  #[test]
+  fn nothing_shows_through_a_blur_at_the_edge_of_a_screen() {
+    let (w, h) = (120u32, 60u32);
+    // Text of black and white stripes.
+    let screen = vec![crate::pixels::OwnedPlane {
+      rect: Rect::new(0.0, 0.0, w as f32, h as f32),
+      width: w,
+      height: h,
+      bgra: (0..w * h)
+        .flat_map(|i| {
+          [if i % w / 3 % 2 == 0 { 0 } else { 255 }; 3]
+            .into_iter()
+            .chain([255])
+        })
+        .collect(),
+    }];
+    let corners = [(0.0, 0.0), (80.0, 0.0), (0.0, 30.0), (80.0, 30.0)];
+    for (x, y) in corners {
+      for amount in [12.0, 48.0] {
+        let p = patch(
+          &screen,
+          Rect::new(x, y, 40.0, 30.0),
+          Effect::Blur,
+          amount,
+          0.0,
+        );
+        assert!(p.pixels().all(|p| p.0[3] == 255), "opaque at {x},{y}");
+        let row = |y: u32| (2..38).map(move |x| (x, y));
+        let all = (0..30).flat_map(row).map(|(x, y)| p.get_pixel(x, y).0[0]);
+        let (low, high) = all.fold((255, 0), |(l, h), c| (l.min(c), h.max(c)));
+        assert!(
+          high - low < 60,
+          "still {low} to {high} at {x},{y} by {amount}"
+        );
+      }
     }
   }
 

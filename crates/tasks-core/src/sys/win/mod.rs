@@ -3,6 +3,7 @@
 
 mod act;
 mod counters;
+mod held;
 mod meta;
 mod processes;
 mod services;
@@ -21,7 +22,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::IsUserAnAdmin;
 use windows::core::{PCWSTR, w};
 
-pub use act::{open, perform, perform_elevated};
+pub use act::{open, perform, perform_elevated, run};
+pub use held::who_has;
 
 use crate::{Machine, Update};
 
@@ -45,13 +47,16 @@ unsafe fn text_at(at: *const u16) -> String {
   unsafe { PCWSTR(at).to_string() }.unwrap_or_default()
 }
 
-fn machine() -> Machine {
+fn windows_dir() -> String {
   let mut dir = [0u16; 260];
-  // SAFETY: plain calls filling buffers of the sizes given.
-  let elevated = unsafe {
-    GetSystemWindowsDirectoryW(Some(&mut dir));
-    IsUserAnAdmin().as_bool()
-  };
+  // SAFETY: fills a buffer of the size given.
+  unsafe { GetSystemWindowsDirectoryW(Some(&mut dir)) };
+  text(&dir)
+}
+
+fn machine() -> Machine {
+  // SAFETY: a plain query.
+  let elevated = unsafe { IsUserAnAdmin() }.as_bool();
   let mut name = [0u16; 128];
   let mut size = size_of_val(&name) as u32;
   // SAFETY: `size` is the buffer's size in bytes.
@@ -72,7 +77,7 @@ fn machine() -> Machine {
     } else {
       "Processor".into()
     },
-    windows_dir: text(&dir),
+    windows_dir: windows_dir(),
     elevated,
   }
 }

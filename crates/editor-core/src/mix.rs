@@ -265,7 +265,7 @@ mod tests {
     let b = p.add_source("b.wav".into(), song(1));
     p.place(a, 0, None);
     let made = p.place(b, SECOND / 2, None);
-    p.change(&made, |c| c.gain = -6.020_6);
+    p.set_gain(&made, -6.020_6);
     let mut mixer = Mixer::new(|s: &Source, _| {
       let value = if s.path.to_string_lossy() == "a.wav" {
         0.2

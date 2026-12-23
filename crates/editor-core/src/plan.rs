@@ -4,8 +4,11 @@
 use crate::model::{Lane, Project, SECOND, Us};
 use crate::wire::{Export, Format};
 
-/// Bits a second of the sound that goes with pictures.
-pub const SOUND_BITS: u32 = 160_000;
+/// Bits a second a track of sound can have beside pictures, the best first:
+/// what Windows' AAC encoder knows.
+const SOUND_BITS: [u32; 4] = [192_000, 160_000, 128_000, 96_000];
+/// The heights a picture is made smaller to when there are too few bits.
+const SMALLER: [u32; 7] = [1440, 1080, 720, 540, 480, 360, 240];
 
 /// The frame written, and how often.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,8 +21,23 @@ fn even(n: f32) -> u32 {
   ((n.round() as u32).max(2) + 1) & !1
 }
 
-/// As the first picture on the lowest track, or full HD where there is none,
-/// and as high as asked.
+/// A frame of another shape, as large as this one the short way.
+fn shaped((w, h): (u32, u32), shape: Option<(u32, u32)>) -> (u32, u32) {
+  let Some((across, down)) = shape.filter(|(a, d)| *a > 0 && *d > 0) else {
+    return (w, h);
+  };
+  let short = w.min(h) as f32;
+  let long = |by: u32, of: u32| (short * by as f32 / of as f32).round() as u32;
+  if across >= down {
+    (long(across, down), w.min(h))
+  } else {
+    (w.min(h), long(down, across))
+  }
+}
+
+/// As the first video, or full HD where there is none, in the shape the
+/// project is given, and as high as asked. Photos don't count: they are
+/// larger than any screen.
 #[must_use]
 pub fn frame(project: &Project, height: u32) -> Frame {
   let first = project
@@ -27,9 +45,11 @@ pub fn frame(project: &Project, height: u32) -> Frame {
     .iter()
     .filter(|t| t.lane == Lane::Video)
     .flat_map(|t| &t.clips)
+    .filter(|c| !project.is_still(c))
     .min_by_key(|c| c.start)
     .and_then(|c| project.source(c.source)?.facts.video);
   let (w, h, fps) = first.unwrap_or((1920, 1080, 30.0));
+  let (w, h) = shaped((w, h), project.shape);
   let fps = if fps.is_finite() {
     fps.clamp(1.0, 120.0)
   } else {
@@ -65,22 +85,66 @@ pub fn sound_parts(project: &Project, e: &Export) -> Vec<Project> {
   ids.into_iter().map(|id| project.only_sound(id)).collect()
 }
 
-/// Bits a second for the picture: as asked, or to fit in a size, or as good
-/// as usual for its size.
-#[must_use]
-pub fn bitrate(e: &Export, frame: Frame, length: Us) -> u32 {
-  let seconds = (length as f64 / SECOND as f64).max(0.1);
-  if e.most > 0 {
-    // A little is the container's.
-    let all = e.most as f64 * 8.0 * 0.96 / seconds;
-    return (all - f64::from(SOUND_BITS)).max(100_000.0) as u32;
-  }
-  if e.bitrate > 0 {
-    return e.bitrate;
-  }
+/// What the bits of a file go to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Budget {
+  pub frame: Frame,
+  /// Bits a second of the picture, and of each track of sound.
+  pub picture: u32,
+  pub sound: u32,
+}
+
+/// Bits a second a picture of this size is good with. A quarter of them is
+/// the least that is worth looking at.
+fn usual(format: Format, frame: Frame) -> f64 {
   let pixels = f64::from(frame.size.0) * f64::from(frame.size.1) * f64::from(frame.fps);
-  let per_pixel = if e.format == Format::Hevc { 0.06 } else { 0.1 };
-  (pixels * per_pixel).clamp(500_000.0, 80_000_000.0) as u32
+  let per_pixel = if format == Format::Hevc { 0.06 } else { 0.1 };
+  (pixels * per_pixel).clamp(500_000.0, 80_000_000.0)
+}
+
+/// How the project is written: as asked, or to fit in a size, or as good as
+/// usual. To fit, sound gives way first, then the picture gets smaller rather
+/// than turning into blocks. `part` is how much of the size may be used: a
+/// little is always the container's, and encoders aren't exact. None if it
+/// can't fit.
+#[must_use]
+pub fn budget(project: &Project, e: &Export, part: f64) -> Option<Budget> {
+  let frame = frame(project, e.height);
+  let usual_budget = Budget {
+    frame,
+    picture: usual(e.format, frame) as u32,
+    sound: SOUND_BITS[0],
+  };
+  if e.most == 0 || !e.format.has_video() {
+    return Some(usual_budget);
+  }
+  let seconds = (project.length() as f64 / SECOND as f64).max(0.1);
+  let tracks = sound_parts(project, e).len() as f64;
+  let all = e.most as f64 * 8.0 * part / seconds;
+  let least = SOUND_BITS[SOUND_BITS.len() - 1];
+  let sound = SOUND_BITS
+    .into_iter()
+    .find(|s| f64::from(*s) * tracks <= all * 0.2)
+    .unwrap_or(least);
+  let picture = all - f64::from(sound) * tracks;
+  let enough = |f: Frame| {
+    let pixels = f64::from(f.size.0) * f64::from(f.size.1) * f64::from(f.fps);
+    let per_pixel = if e.format == Format::Hevc {
+      0.012
+    } else {
+      0.02
+    };
+    picture >= pixels * per_pixel
+  };
+  let smaller = SMALLER.into_iter().filter(|h| *h < frame.size.1);
+  let sizes = smaller.map(|h| self::frame(project, h));
+  let frame = std::iter::once(frame).chain(sizes).find(|f| enough(*f))?;
+  Some(Budget {
+    frame,
+    // More than usual is for nothing.
+    picture: picture.min(usual(e.format, frame) * 2.0) as u32,
+    sound,
+  })
 }
 
 /// How many frames, and when each is.
@@ -111,57 +175,6 @@ pub fn black(size: (u32, u32)) -> Vec<u8> {
   let mut out = vec![16u8; w * h];
   out.resize(w * h * 3 / 2, 128);
   out
-}
-
-/// Lays a picture in the middle of a frame, both NV12, with `level` of its
-/// light: less is closer to black.
-pub fn lay(frame: &mut [u8], size: (u32, u32), picture: &[u8], at_size: (u32, u32), level: f32) {
-  let (fw, fh) = (size.0 as usize, size.1 as usize);
-  let (pw, ph) = (at_size.0 as usize, at_size.1 as usize);
-  if picture.len() < pw * ph * 3 / 2 || frame.len() < fw * fh * 3 / 2 {
-    return;
-  }
-  let (x, y) = (((fw - pw.min(fw)) / 2) & !1, ((fh - ph.min(fh)) / 2) & !1);
-  let light = |v: u8| (16.0 + (f32::from(v) - 16.0) * level) as u8;
-  let color = |v: u8| (128.0 + (f32::from(v) - 128.0) * level) as u8;
-  let whole = level >= 0.999;
-  for row in 0..ph.min(fh) {
-    let from = &picture[row * pw..row * pw + pw.min(fw)];
-    let to = &mut frame[(y + row) * fw + x..(y + row) * fw + x + from.len()];
-    if whole {
-      to.copy_from_slice(from);
-    } else {
-      to.iter_mut().zip(from).for_each(|(t, f)| *t = light(*f));
-    }
-  }
-  let (frame_uv, picture_uv) = (fw * fh, pw * ph);
-  for row in 0..(ph / 2).min(fh / 2) {
-    let start = picture_uv + row * pw;
-    let from = &picture[start..start + pw.min(fw)];
-    let at = frame_uv + (y / 2 + row) * fw + x;
-    let to = &mut frame[at..at + from.len()];
-    if whole {
-      to.copy_from_slice(from);
-    } else {
-      to.iter_mut().zip(from).for_each(|(t, f)| *t = color(*f));
-    }
-  }
-}
-
-/// Takes a picture toward black, as a fade does: `level` is how much of its
-/// light is left.
-pub fn dim(picture: &mut [u8], size: (u32, u32), level: f32) {
-  if level >= 0.999 {
-    return;
-  }
-  let luma = (size.0 as usize * size.1 as usize).min(picture.len());
-  let (light, color) = picture.split_at_mut(luma);
-  for v in light {
-    *v = (16.0 + (f32::from(*v) - 16.0) * level) as u8;
-  }
-  for v in color {
-    *v = (128.0 + (f32::from(*v) - 128.0) * level) as u8;
-  }
 }
 
 /// A picture's color, laid side by side, as two planes of their own.
@@ -210,18 +223,73 @@ mod tests {
   }
 
   #[test]
-  fn a_size_limit_sets_the_bitrate() {
-    let p = project((1920, 1080), 30.0);
-    let e = Export {
+  fn a_shape_of_its_own_and_photos_that_dont_count() {
+    let mut p = project((1920, 1080), 60.0);
+    p.shape = Some((9, 16));
+    assert_eq!(frame(&p, 0).size, (1080, 1920));
+    p.shape = Some((1, 1));
+    assert_eq!(frame(&p, 0).size, (1080, 1080));
+    p.shape = Some((4, 3));
+    assert_eq!(frame(&p, 720).size, (960, 720));
+    let mut tall = project((1080, 1920), 30.0);
+    tall.shape = Some((16, 9));
+    assert_eq!(frame(&tall, 0).size, (1920, 1080));
+    let mut p = Project::new();
+    let photo = p.add_source("a.jpg".into(), Facts::photo((6000, 8000)));
+    p.place(photo, 0, None);
+    assert_eq!((frame(&p, 0).size, frame(&p, 0).fps), ((1920, 1080), 30.0));
+    let video = p.add_source(
+      "a.mp4".into(),
+      Facts {
+        length: SECOND,
+        video: Some((1280, 720, 50.0)),
+        ..Facts::default()
+      },
+    );
+    p.place(video, 9 * SECOND, None);
+    assert_eq!((frame(&p, 0).size, frame(&p, 0).fps), ((1280, 720), 50.0));
+  }
+
+  /// A video so long, with so many tracks of sound.
+  fn long(seconds: i64, sounds: u8) -> Project {
+    let mut p = Project::new();
+    let facts = Facts {
+      length: seconds * SECOND,
+      video: Some((1920, 1080, 30.0)),
+      audio: Some((48_000, 2)),
+      sounds,
+    };
+    let s = p.add_source("a.mp4".into(), facts);
+    p.place(s, 0, None);
+    p
+  }
+
+  #[test]
+  fn a_size_limit_is_shared_by_picture_and_sound() {
+    let mut e = Export {
+      format: Format::Mp4,
       most: 10 << 20,
       ..Export::default()
     };
-    let rate = bitrate(&e, frame(&p, 0), 60 * SECOND);
-    // 10 MiB in a minute, less the sound.
-    let all = f64::from(rate + SOUND_BITS) * 60.0 / 8.0;
-    assert!(all < f64::from(10 << 20) && all > 9.0e6, "{rate}");
-    let usual = bitrate(&Export::default(), frame(&p, 0), 60 * SECOND);
-    assert!((5_000_000..8_000_000).contains(&usual), "{usual}");
+    let bytes = |b: Budget, seconds: f64, tracks: f64| {
+      (f64::from(b.picture) + f64::from(b.sound) * tracks) * seconds / 8.0
+    };
+    let most = f64::from(10 << 20);
+    let b = budget(&long(45, 1), &e, 0.96).expect("fits");
+    assert!((most * 0.9..most).contains(&bytes(b, 45.0, 1.0)), "{b:?}");
+    assert_eq!(b.frame.size.1, 1080, "just enough for all of it");
+    // Longer: a smaller picture rather than one of blocks, and less for the
+    // sound.
+    let b = budget(&long(300, 1), &e, 0.96).expect("fits");
+    assert!((most * 0.9..most).contains(&bytes(b, 300.0, 1.0)), "{b:?}");
+    assert!(b.frame.size.1 < 720 && b.sound < 192_000, "{b:?}");
+    // Each track of sound counts.
+    e.apart = true;
+    let b = budget(&long(120, 3), &e, 0.96).expect("fits");
+    assert!((most * 0.9..most).contains(&bytes(b, 120.0, 3.0)), "{b:?}");
+    assert_eq!(budget(&long(7200, 1), &e, 0.96), None, "two hours can't");
+    let usual = budget(&long(60, 1), &Export::default(), 0.96).expect("any size");
+    assert!((5_000_000..8_000_000).contains(&usual.picture), "{usual:?}");
   }
 
   #[test]
@@ -232,21 +300,9 @@ mod tests {
   }
 
   #[test]
-  fn pictures_are_laid_in_the_middle_keeping_their_shape() {
+  fn pictures_keep_their_shape() {
     assert_eq!(fit((1280, 720), (1920, 1080)), (1920, 1080));
     assert_eq!(fit((1080, 1920), (1920, 1080)), (608, 1080));
-    let mut f = black((8, 4));
-    let pic = vec![200u8; 4 * 2 * 3 / 2];
-    lay(&mut f, (8, 4), &pic, (4, 2), 1.0);
-    // Rows 1 and 2, columns 2 to 5.
-    assert_eq!(&f[8..16], &[16, 16, 200, 200, 200, 200, 16, 16]);
-    assert_eq!(f[0], 16);
-    let mut dim = black((8, 4));
-    lay(&mut dim, (8, 4), &pic, (4, 2), 0.5);
-    assert_eq!(dim[10], 108);
-    let mut faded = vec![216, 216, 216, 216, 28, 228];
-    super::dim(&mut faded, (2, 2), 0.5);
-    assert_eq!(faded, [116, 116, 116, 116, 78, 178]);
     let (y, u, v) = planes(&[1, 2, 3, 4, 5, 6], (2, 2)).expect("whole");
     assert_eq!((y, u, v), (vec![1, 2, 3, 4], vec![5], vec![6]));
   }

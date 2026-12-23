@@ -4,10 +4,13 @@
 
 mod app;
 mod export;
+mod hold;
+mod leaving;
 mod menu;
 mod project;
 mod stage;
 mod timeline;
+mod title;
 mod view;
 
 use std::path::PathBuf;
@@ -34,11 +37,13 @@ const GLYPHS: lithe::assets::Files = glyphs!(
   "save" in "editor",
   "undo" in "editor",
   "unlink" in "editor",
+  "chevron" in "icons",
   "cut" in "icons",
   "disk" in "icons",
   "file" in "icons",
   "folder" in "icons",
   "hidden" in "icons",
+  "large" in "icons",
   "music" in "icons",
   "open" in "icons",
   "plus" in "icons",
@@ -47,6 +52,7 @@ const GLYPHS: lithe::assets::Files = glyphs!(
   "pause" in "taskbar",
   "play" in "taskbar",
   "speaker" in "taskbar",
+  "text" in "shutter/icons",
 );
 
 const TITLE: &str = "Winoxide Editor";

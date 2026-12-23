@@ -14,21 +14,31 @@ use editor_core::loudness;
 use editor_core::media::{Heard, Media};
 use editor_core::wire::{Said, Tell};
 use editor_core::{Clip, Facts, History, Lane, Project, SECOND, Us};
+use gpui::{AnyWindowHandle, AppContext as _};
 use gpui::{
   Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
   Render, SharedString, Styled as _, Subscription, Task, VideoFrame, Window, div, px,
 };
 use lithe::{Host, Motion, Pointer};
-use look::{FONT, Menus, Theme};
+use look::{Asked, FONT, Menus, Theme};
 use plugin::Home;
 
 use crate::export::Choice;
+use crate::hold::Hold;
+use crate::leaving::{Answer, Copied, Leaving};
 use crate::menu::Do;
 use crate::timeline::Grab;
+use crate::title::Naming;
 use crate::view::View;
 
 /// How long something said stays.
 const NOTICE: Duration = Duration::from_secs(4);
+/// The media process says something at least this often when it was asked for
+/// something. Past that, a codec hangs in it.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// It is asked again for what was lost after it stopped, but not if that
+/// happens over and over.
+const STOPS: usize = 3;
 /// Thumbnails are this high, in the screen's pixels.
 pub const THUMB: u32 = 96;
 
@@ -57,6 +67,8 @@ struct Coming {
   path: PathBuf,
   at: Option<Us>,
   track: Option<u32>,
+  /// What it holds, once that is known. Those before it go first.
+  facts: Option<Facts>,
 }
 
 /// An export under way, or how the last one went.
@@ -75,13 +87,18 @@ pub struct Editor {
   pub menus: Menus<Do>,
   pub home: Arc<dyn Home>,
   media: Media,
-  /// The media process was restarted: it is told the project again first.
-  fresh: bool,
+  /// Since when it owes an answer, and when it stopped.
+  waiting: Option<Instant>,
+  stops: Vec<Instant>,
 
   pub project: Project,
   pub history: History,
   pub known: HashMap<u32, Known>,
-  coming: HashMap<u32, Coming>,
+  /// By number, which is the order they were added in.
+  coming: BTreeMap<u32, Coming>,
+  /// Files of a project just opened, looked into again: which question is
+  /// about which file.
+  pub refreshing: HashMap<u32, u32>,
   n: u32,
   pub selected: Vec<u32>,
 
@@ -103,6 +120,18 @@ pub struct Editor {
   /// The same, as shown this frame.
   pub scrolled: f32,
   pub grab: Option<Grab>,
+  /// A picture held on the stage, and where the stage was drawn last.
+  pub hold: Option<Hold>,
+  pub stage_cell: Rc<Cell<Bounds<Pixels>>>,
+  /// How large titles are at a scale of 1, as shares of the frame, by clip.
+  pub titles: HashMap<u32, (f32, f32)>,
+  /// The title that is written, whether its field takes the keys now, and
+  /// what the row last showed.
+  pub naming: Option<Naming>,
+  pub name_now: bool,
+  pub titled_last: Option<Arc<editor_core::Title>>,
+  /// How high the title's row is, or will be when it has opened.
+  pub row_high: f32,
   /// Where the timeline was drawn last, and the export button.
   pub lanes_cell: Rc<Cell<Bounds<Pixels>>>,
   pub export_cell: Rc<Cell<Bounds<Pixels>>>,
@@ -112,14 +141,23 @@ pub struct Editor {
 
   pub choice: Choice,
   pub exporting: Exporting,
-  /// Where the project is saved.
+  /// Where the project is saved, and being saved right now.
   pub kept: crate::project::Kept,
+  pub saving: Option<Task<()>>,
+  /// The copy of what isn't saved, and its next writing.
+  pub copied: Option<Arc<Copied>>,
+  pub copying: Option<Task<()>>,
+  /// A question before something is lost, and what waits for its answer.
+  pub asked: Asked<Answer>,
+  pub leaving: Option<Leaving>,
+  pub window: AnyWindowHandle,
   /// The project's name in the window's title, as last set.
   titled: String,
   /// Where its name was drawn, the way to the project's menu.
   pub name_cell: Rc<Cell<Bounds<Pixels>>>,
   pub notice: Option<(SharedString, Instant)>,
   _news: Task<()>,
+  _leaves: (plugin::unsaved::Held, Task<()>),
   _subs: Vec<Subscription>,
 }
 
@@ -171,11 +209,13 @@ impl Editor {
       menus: Menus::default(),
       home,
       media,
-      fresh: false,
+      waiting: None,
+      stops: Vec::new(),
       project: Project::new(),
       history: History::default(),
       known: HashMap::new(),
-      coming: HashMap::new(),
+      coming: BTreeMap::new(),
+      refreshing: HashMap::new(),
       n: 0,
       selected: Vec::new(),
       at: 0,
@@ -189,6 +229,13 @@ impl Editor {
       down: 0.0,
       scrolled: 0.0,
       grab: None,
+      hold: None,
+      stage_cell: Rc::default(),
+      titles: HashMap::new(),
+      naming: None,
+      name_now: false,
+      titled_last: None,
+      row_high: 0.0,
       lanes_cell: Rc::default(),
       export_cell: Rc::default(),
       snapping: true,
@@ -196,22 +243,54 @@ impl Editor {
       choice: Choice::default(),
       exporting: Exporting::Idle,
       kept: crate::project::Kept::default(),
+      saving: None,
+      copied: None,
+      copying: None,
+      asked: Asked::default(),
+      leaving: None,
+      window: window.window_handle(),
       titled: String::new(),
       name_cell: Rc::default(),
       notice: None,
       _news: hearing,
+      _leaves: crate::leaving::listen(window, cx),
       _subs: vec![dressed],
     };
     Self::remember(cx);
+    if files.is_empty() {
+      Self::bring_back(cx);
+    }
     new.add(files, None, None, cx);
     new
   }
 
   pub fn tell(&mut self, tell: Tell) {
-    if std::mem::take(&mut self.fresh) {
-      self.media.tell(Tell::Project(self.project.clone()));
-    }
     self.media.tell(tell);
+  }
+
+  /// The number of the next question about a file.
+  pub fn next_n(&mut self) -> u32 {
+    self.n += 1;
+    self.n
+  }
+
+  /// An answer is owed from now on. If there is nothing at all for long, a
+  /// codec hangs, and the process is given up for another.
+  fn expect_word(&mut self, cx: &mut Context<Self>) {
+    if self.waiting.is_some() {
+      return;
+    }
+    let since = Instant::now();
+    self.waiting = Some(since);
+    cx.spawn(async move |this, cx| {
+      cx.background_executor().timer(PATIENCE).await;
+      let _ = this.update(cx, |this, _| {
+        if this.waiting == Some(since) {
+          this.media.give_up();
+        }
+      });
+    })
+    .detach();
   }
 
   pub fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -238,43 +317,71 @@ impl Editor {
     for file in projects {
       self.open_project(file, cx);
     }
+    if files.is_empty() {
+      return;
+    }
+    // Whether one is a folder, the disk knows.
+    let looking = cx.background_spawn(async move {
+      let files = files.into_iter().filter(|f| !f.is_dir());
+      files.collect::<Vec<PathBuf>>()
+    });
+    cx.spawn(async move |this, cx| {
+      let files = looking.await;
+      let _ = this.update(cx, |this, cx| this.probe(files, at, track, cx));
+    })
+    .detach();
+  }
+
+  fn probe(
+    &mut self,
+    files: Vec<PathBuf>,
+    at: Option<Us>,
+    track: Option<u32>,
+    cx: &mut Context<Self>,
+  ) {
     for (i, path) in files.into_iter().enumerate() {
-      if path.is_dir() {
-        continue;
-      }
-      self.n += 1;
+      let n = self.next_n();
       // The second and later go after the first, wherever it went.
       let at = if i == 0 { at } else { None };
       let path: PathBuf = path.components().collect();
       self.tell(Tell::Probe {
-        n: self.n,
+        n,
         path: path.clone(),
       });
-      self.coming.insert(self.n, Coming { path, at, track });
+      self.expect_word(cx);
+      let coming = Coming {
+        path,
+        at,
+        track,
+        facts: None,
+      };
+      self.coming.insert(n, coming);
     }
-    cx.notify();
   }
 
   fn heard(&mut self, heard: Heard, cx: &mut Context<Self>) {
     let said = match heard {
       Heard::Said(said) => said,
-      Heard::Stopped => {
-        self.fresh = true;
-        self.playing = false;
-        if let Exporting::Busy(_) = self.exporting {
-          self.exporting = Exporting::Idle;
-          self.say("Exporting stopped: what writes media stopped working", cx);
-        }
-        return;
-      }
+      Heard::Stopped => return self.stopped(cx),
     };
+    self.waiting = None;
     match said {
-      Said::Facts { n, facts } => self.arrived(n, facts, cx),
+      Said::Facts { n, facts } => {
+        if let Some(source) = self.refreshing.remove(&n) {
+          return self.refreshed(source, facts, cx);
+        }
+        if let Some(coming) = self.coming.get_mut(&n) {
+          coming.facts = Some(facts);
+        }
+        self.arrive(cx);
+      }
       Said::Failed { n, why } => {
+        self.refreshing.remove(&n);
         if let Some(c) = self.coming.remove(&n) {
           let name = file_name(&c.path);
           self.say(format!("{name} can't be added: {why}"), cx);
         }
+        self.arrive(cx);
       }
       Said::Overview {
         n,
@@ -299,7 +406,16 @@ impl Editor {
           self.known.entry(n).or_default().thumbs.insert(at, frame);
         }
       }
-      Said::Frame { at: _, size, nv12 } => self.frame = video_frame(size, &nv12),
+      Said::Frame {
+        at: _,
+        size,
+        nv12,
+        titles,
+      } => {
+        self.frame = video_frame(size, &nv12);
+        let sizes = titles.into_iter().map(|(id, w, h)| (id, (w, h)));
+        self.titles.extend(sizes);
+      }
       Said::Clock(at) => {
         if self.playing {
           self.at = at;
@@ -309,8 +425,17 @@ impl Editor {
       }
       Said::Ended => self.playing = false,
       Said::Progress(share) => self.exporting = Exporting::Busy(share),
-      Said::Exported(path) => {
-        self.say(format!("Exported {}", file_name(&path)), cx);
+      Said::Exported(path, missed) => {
+        let name = file_name(&path);
+        let said = match missed.as_slice() {
+          [] => format!("Exported {name}"),
+          [one] => format!("Exported {name}, but parts of {one} couldn't be read"),
+          more => format!(
+            "Exported {name}, but parts of {} files couldn't be read",
+            more.len()
+          ),
+        };
+        self.say(said, cx);
         self.exporting = Exporting::Done(path);
       }
       Said::NotExported(why) => {
@@ -320,11 +445,80 @@ impl Editor {
     }
   }
 
-  /// A file was looked into: it goes on the timeline.
-  fn arrived(&mut self, n: u32, facts: Facts, cx: &mut Context<Self>) {
-    let Some(coming) = self.coming.remove(&n) else {
+  /// The media process ended: what it was asked for is lost.
+  fn stopped(&mut self, cx: &mut Context<Self>) {
+    self.waiting = None;
+    self.playing = false;
+    self.refreshing.clear();
+    let lost = std::mem::take(&mut self.coming);
+    if let Exporting::Busy(_) = self.exporting {
+      self.exporting = Exporting::Idle;
+      self.say("Exporting stopped: what writes media stopped working", cx);
+    } else if let Some(first) = lost.values().next() {
+      let name = file_name(&first.path);
+      let why = "what reads media stopped working";
+      self.say(format!("{name} can't be added: {why}"), cx);
+    }
+    let now = Instant::now();
+    self
+      .stops
+      .retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+    self.stops.push(now);
+    if self.stops.len() > STOPS {
       return;
-    };
+    }
+    for known in self.known.values_mut() {
+      known.asked = known.thumbs.keys().copied().collect();
+    }
+    let unmeasured: Vec<u32> = self
+      .project
+      .sources
+      .iter()
+      .filter(|s| {
+        let heard = self.known.get(&s.id).map_or(0, |k| {
+          let done = k.voices.iter().filter(|v| v.wave.is_some());
+          done.count()
+        });
+        heard < sounds_in(s.facts)
+      })
+      .map(|s| s.id)
+      .collect();
+    for source in unmeasured {
+      self.known.remove(&source);
+      self.look_into(source);
+    }
+    self.show();
+  }
+
+  /// A file of a project just opened was looked into again. What it holds is
+  /// no change of the user's.
+  fn refreshed(&mut self, source: u32, facts: Facts, cx: &mut Context<Self>) {
+    let was = self.kept.was.as_mut();
+    let mut changed = false;
+    for project in [Some(&mut self.project), was].into_iter().flatten() {
+      let found = project.sources.iter_mut().find(|s| s.id == source);
+      if let Some(s) = found.filter(|s| s.facts != facts) {
+        s.facts = facts;
+        changed = true;
+      }
+    }
+    if changed {
+      self.changed(cx);
+    }
+  }
+
+  /// Files that were looked into go on the timeline, in the order they were
+  /// added: each waits for those before it.
+  fn arrive(&mut self, cx: &mut Context<Self>) {
+    while let Some(first) = self.coming.first_entry()
+      && let Some(facts) = first.get().facts
+    {
+      let coming = first.remove();
+      self.arrived(&coming, facts, cx);
+    }
+  }
+
+  fn arrived(&mut self, coming: &Coming, facts: Facts, cx: &mut Context<Self>) {
     let was = self.project.clone();
     let source = self.project.add_source(coming.path.clone(), facts);
     let at = coming.at.unwrap_or_else(|| self.project.length());
@@ -354,7 +548,15 @@ impl Editor {
       return;
     }
     self.history.keep(&was);
+    self.typed(false);
     self.changed(cx);
+  }
+
+  /// Whether what is typed next belongs to what was typed last.
+  fn typed(&mut self, goes_on: bool) {
+    if let Some(n) = &mut self.naming {
+      n.typed = goes_on;
+    }
   }
 
   /// The process hears of the change, and the picture is drawn again.
@@ -365,6 +567,7 @@ impl Editor {
     if !self.playing {
       self.show();
     }
+    self.copy_soon(cx);
     cx.notify();
   }
 
@@ -375,6 +578,7 @@ impl Editor {
       self.history.redo(&mut self.project)
     };
     if done {
+      self.typed(false);
       self.changed(cx);
     }
   }
@@ -467,7 +671,7 @@ impl Editor {
   /// Brings each chosen clip to the usual loudness, by what was measured of
   /// its file.
   pub fn normalize(&mut self, cx: &mut Context<Self>) {
-    let ids = self.project.with_links(&self.targets());
+    let ids = self.project.sounds(&self.targets());
     let mut gains = Vec::new();
     for id in &ids {
       let Some((_, clip)) = self.project.clip(*id) else {
@@ -484,7 +688,7 @@ impl Editor {
     self.change(
       |p| {
         for (id, gain) in gains {
-          p.change(&[id], |c| c.gain = gain);
+          p.change_only(&[id], |c| c.gain = gain);
         }
       },
       cx,
@@ -499,12 +703,7 @@ impl Editor {
     };
     if let Entry::Vacant(slot) = self.known.entry(source) {
       slot.insert(Known::default());
-      let sounds = if s.facts.audio.is_some() {
-        s.facts.sounds.max(1)
-      } else {
-        0
-      };
-      for stream in 0..sounds {
+      for stream in 0..sounds_in(s.facts) as u8 {
         self.tell(Tell::Overview {
           n: source,
           path: s.path.clone(),
@@ -570,6 +769,15 @@ impl Editor {
   }
 }
 
+/// How many tracks of sound a file has.
+fn sounds_in(facts: Facts) -> usize {
+  if facts.audio.is_some() {
+    usize::from(facts.sounds.max(1))
+  } else {
+    0
+  }
+}
+
 pub fn file_name(path: &Path) -> String {
   path.file_name().map_or_else(
     || path.display().to_string(),
@@ -585,6 +793,11 @@ fn video_frame(size: (u32, u32), nv12: &[u8]) -> Option<Arc<VideoFrame>> {
 
 impl Render for Editor {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    self.settle();
+    let forgotten = !self.asked.is_open() && self.naming.is_none();
+    if (self.asked.is_open() || forgotten) && !self.focus.is_focused(window) {
+      window.focus(&self.focus, cx);
+    }
     self.m.begin_frame();
     self.glide();
     // The project's name, for Alt+Tab and the taskbar's list.
@@ -599,9 +812,11 @@ impl Render for Editor {
     let transport = self.transport(cx);
     let head = self.head(window, cx);
     let stage = self.stage(window, cx);
+    let title = self.title_row(window, cx);
     let timeline = self.timeline(window, cx);
     let menus = look::menus(self, &t, window, cx);
-    let grabbing = self.grab.is_some();
+    let question = look::question(self, &t, crate::stage::HEAD, cx);
+    let grabbing = self.grab.is_some() || self.hold.is_some();
     let root = div()
       .id("root")
       .relative()
@@ -621,20 +836,32 @@ impl Render for Editor {
         if !this.menus.contains(e.position) && this.menus.shut() {
           cx.notify();
         }
+        // Beside the question, on the window's title bar: a no, too.
+        if e.position.y < px(crate::stage::HEAD) && this.asked.shut() {
+          cx.notify();
+        }
       }))
       .child(lithe::press_guard(cx))
       .child(lithe::captured(
         cx,
         grabbing,
-        |this, e, cx| this.dragged(e.position, e.modifiers.shift, cx),
-        |this, _, cx| this.let_go(cx),
+        |this, e, cx| {
+          this.dragged(e.position, e.modifiers.shift, cx);
+          this.hold_moved(e.position, e.modifiers.shift, cx);
+        },
+        |this, _, cx| {
+          this.let_go(cx);
+          this.hold_let_go(cx);
+        },
       ))
       .child(div().size_0().track_focus(&self.focus))
       .child(head)
       .child(stage)
+      .children(title)
       .child(transport)
       .child(timeline)
-      .children(menus);
+      .children(menus)
+      .children(question);
     self.m.end_frame(window);
     root
   }
@@ -676,7 +903,7 @@ impl Editor {
       "normalize" => self.normalize(cx),
       "gain" => {
         let ids = self.targets();
-        self.change(|p| p.change(&ids, |c| c.gain = n as f32), cx);
+        self.change(|p| p.set_gain(&ids, n as f32), cx);
       }
       "fade" => {
         let ids = self.targets();
@@ -765,6 +992,14 @@ impl Editor {
           cx,
         );
       }
+      "title" => self.add_title(cx),
+      "words" => self.demo_words(arg, cx),
+      "place" => self.demo_place(arg, cx),
+      "shape" => {
+        let shape = arg.split_once(':');
+        let shape = shape.and_then(|(a, d)| Some((a.parse().ok()?, d.parse().ok()?)));
+        self.change(|p| p.shape = shape, cx);
+      }
       "altwheel" => {
         let x = 300.0;
         self.move_view(Some(x), |v| v.zoom(1.002f32.powf(n as f32), x));
@@ -775,6 +1010,60 @@ impl Editor {
         cx.notify();
       }
       _ => eprintln!("editor: nothing is called {name}"),
+    }
+  }
+}
+
+impl Editor {
+  /// `words=plate Two\nlines`: the chosen title's style and words.
+  fn demo_words(&mut self, arg: &str, cx: &mut Context<Self>) {
+    let (style, text) = arg.split_once(' ').unwrap_or((arg, ""));
+    let style = ["plain", "shadow", "plate"]
+      .iter()
+      .position(|s| *s == style);
+    let text = text.replace("\\n", "\n");
+    self.change(
+      |p| {
+        let ids: Vec<u32> = p
+          .tracks
+          .iter()
+          .flat_map(|t| &t.clips)
+          .map(|c| c.id)
+          .collect();
+        p.change_only(&ids, |c| {
+          if let Some(t) = &mut c.title {
+            let t = Arc::make_mut(t);
+            t.text.clone_from(&text);
+            t.style = style.map_or(t.style, |i| editor_core::Style::ALL[i]);
+          }
+        });
+      },
+      cx,
+    );
+  }
+
+  /// `place=fill`, `corner`, `whole`, or `0.3,0.7,0.5` for the middle and the
+  /// scale, for what is chosen.
+  fn demo_place(&mut self, arg: &str, cx: &mut Context<Self>) {
+    match arg {
+      "fill" => self.put(|p, whole, frame| p.filling(true, whole, frame), cx),
+      "corner" => self.put(editor_core::Place::in_corner, cx),
+      "whole" => self.put(|p, whole, frame| p.filling(false, whole, frame), cx),
+      _ => {
+        let n: Vec<f32> = arg.split(',').filter_map(|v| v.parse().ok()).collect();
+        let ids = self.pictures(&self.targets());
+        if let [x, y, scale] = n[..] {
+          let to = |c: &mut Clip| {
+            c.place = editor_core::Place {
+              x,
+              y,
+              scale,
+              ..c.place
+            };
+          };
+          self.change(|p| p.change_only(&ids, to), cx);
+        }
+      }
     }
   }
 }

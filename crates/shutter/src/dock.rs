@@ -13,7 +13,7 @@ use shutter_core::doc::{Color, CursorLook, Style, Tool};
 
 use crate::overlay::Overlay;
 use crate::paint::Xf;
-use crate::session::{Drag, Phase, Session, SessionEvent};
+use crate::session::{Drag, Phase, Purpose, Reading, Session, SessionEvent};
 use crate::theme::{Theme, float_shadow, ink};
 
 const BTN: f32 = 34.0;
@@ -29,6 +29,8 @@ enum Slot {
   Gap,
   Undo,
   Redo,
+  Record,
+  Read,
   Copy,
   Save,
   Done,
@@ -42,6 +44,8 @@ fn slots() -> Vec<Slot> {
     Slot::Undo,
     Slot::Redo,
     Slot::Gap,
+    Slot::Record,
+    Slot::Read,
     Slot::Copy,
     Slot::Save,
     Slot::Done,
@@ -122,6 +126,8 @@ pub fn dock(
     }
   }
   v.ptr.sync_hover(window.mouse_position(), &stack);
+  let reading = s.reading.clone();
+  let reads = reading == Reading::Busy;
   let can_undo = s.history.can_undo();
   let can_redo = s.history.can_redo();
   let list = slots();
@@ -209,8 +215,12 @@ pub fn dock(
         cx,
         super::session::Session::redo,
       ),
+      Slot::Record => button(v, "record", "record", false, true, cx, Session::record),
+      Slot::Read => button(v, "read", "read", reads, true, cx, |_, cx| {
+        cx.emit(SessionEvent::Read);
+      }),
       Slot::Copy => button(v, "copy", "copy", false, true, cx, |_, cx| {
-        cx.emit(SessionEvent::Done);
+        cx.emit(SessionEvent::Copy);
       }),
       Slot::Save => button(v, "save", "save", false, true, cx, |_, cx| {
         cx.emit(SessionEvent::SaveAs);
@@ -221,7 +231,7 @@ pub fn dock(
     at += w;
   }
 
-  let caption = caption(v, win, x, y, width, down);
+  let caption = caption(v, &reading, width, down);
   Some(
     lithe::layer(
       div()
@@ -281,33 +291,14 @@ pub fn split_px(v: f32) -> (f32, f32) {
 }
 
 /// The hovered button's name and key, above (or below) the dock.
-fn caption(
-  v: &mut Overlay,
-  _win: Bounds<Pixels>,
-  _x: f32,
-  _y: f32,
-  width: f32,
-  down: bool,
-) -> Option<AnyElement> {
-  let hovered = v.ptr.hovered.clone()?;
-  let key = hovered.as_ref().strip_prefix("btn:")?;
-  let text: String = match key {
-    "adjust" => format!("{}  ·  V", tr().adjust),
-    "undo" => format!("{}  ·  Ctrl+Z", tr().undo),
-    "redo" => format!("{}  ·  Ctrl+Y", tr().redo),
-    "copy" => format!("{}  ·  Ctrl+C", tr().copy_and_close),
-    "save" => format!("{}  ·  Ctrl+S", tr().save_as),
-    "done" => format!("{}  ·  Enter", tr().done),
-    k => {
-      let tl = Tool::ALL.iter().find(|t| t.icon() == k)?;
-      format!(
-        "{}  ·  {}   ({})",
-        crate::i18n::tool(*tl),
-        tl.key().to_uppercase(),
-        tr().right_click_style
-      )
-    }
+fn caption(v: &mut Overlay, reading: &Reading, width: f32, down: bool) -> Option<AnyElement> {
+  let said = match reading {
+    Reading::No => None,
+    Reading::Busy => Some(tr().reading.to_string()),
+    Reading::Copied(_, words) => Some(crate::i18n::words_copied(*words)),
+    Reading::None(why) => Some(why.clone()),
   };
+  let text = said.or_else(|| named(v.ptr.hovered.as_ref()?.strip_prefix("btn:")?))?;
   let t = v.theme;
   let top = if down { px(DOCK_H + 6.0) } else { px(-28.0) };
   Some(
@@ -332,6 +323,29 @@ fn caption(
       )
       .into_any_element(),
   )
+}
+
+/// What a button does, with its key.
+fn named(key: &str) -> Option<String> {
+  Some(match key {
+    "adjust" => format!("{}  ·  V", tr().adjust),
+    "undo" => format!("{}  ·  Ctrl+Z", tr().undo),
+    "redo" => format!("{}  ·  Ctrl+Y", tr().redo),
+    "record" => format!("{}  ·  Ctrl+R", tr().record_this),
+    "read" => format!("{}  ·  Ctrl+T", tr().copy_words),
+    "copy" => format!("{}  ·  Ctrl+C", tr().copy_and_close),
+    "save" => format!("{}  ·  Ctrl+S", tr().save_as),
+    "done" => format!("{}  ·  Enter", tr().done),
+    k => {
+      let tl = Tool::ALL.iter().find(|t| t.icon() == k)?;
+      format!(
+        "{}  ·  {}   ({})",
+        crate::i18n::tool(*tl),
+        tl.key().to_uppercase(),
+        tr().right_click_style
+      )
+    }
+  })
 }
 
 fn icon_color(t: &Theme, on: bool, enabled: bool, hover: f32) -> Hsla {
@@ -1250,10 +1264,15 @@ pub fn hint(
   }
   let t = v.theme;
   let leaving = s.phase == Phase::Leaving;
+  let take = if s.purpose == Purpose::Film {
+    tr().record_it
+  } else {
+    tr().take_it
+  };
   let items: Vec<(&'static str, &'static str, bool)> = match (&s.phase, &s.drag) {
     (Phase::Leaving, _) => v.last_hint.clone(),
     (Phase::Framing, _) if s.drag.is_none() => vec![
-      (tr().click, tr().take_it, false),
+      (tr().click, take, false),
       (tr().drag, tr().own_frame, false),
       (tr().scroll, tr().bigger_smaller, false),
       (tr().ctrl_scroll, tr().zoom, false),

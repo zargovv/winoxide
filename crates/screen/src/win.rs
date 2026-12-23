@@ -17,17 +17,16 @@ use windows::Win32::Graphics::Gdi::{
   DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetMonitorInfoW, HBITMAP,
   HDC, HMONITOR, MONITORINFO, ReleaseDC, SRCCOPY, SelectObject,
 };
-use windows::Win32::System::Threading::{
-  AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
-};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-  BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetCursorPos,
-  GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-  HWND_TOPMOST, IsWindow, IsWindowVisible, LWA_ALPHA, MONITORINFOF_PRIMARY, SW_HIDE,
-  SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursorPos, SetForegroundWindow,
-  SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_LAYERED,
-  WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
+  EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow, GetWindow,
+  GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsWindow,
+  IsWindowVisible, LWA_ALPHA, MONITORINFOF_PRIMARY, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+  SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursorPos, SetForegroundWindow,
+  SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+  ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+  WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::BOOL;
 
@@ -143,8 +142,9 @@ impl Dib {
 impl Drop for Dib {
   fn drop(&mut self) {
     unsafe {
-      let _ = DeleteObject(self.bmp.into());
+      // It is selected there, and isn't deleted before that is gone.
       let _ = DeleteDC(self.dc);
+      let _ = DeleteObject(self.bmp.into());
     }
   }
 }
@@ -359,23 +359,14 @@ pub fn place_overlay(id: isize, rect: Rect) {
 /// Bring a window to the front and give it the keyboard, even though the
 /// key that asked for it went to another app.
 pub fn focus(window: &gpui::Window) {
-  let Some(h) = hwnd_of(window) else { return };
   unsafe {
     let fg = GetForegroundWindow();
     // Remembered, to hand the keyboard back the moment a capture ends.
     if !fg.is_invalid() && !surface_of_ours(fg) {
       BEFORE.store(fg.0 as isize, Ordering::Relaxed);
     }
-    let fg_thread = GetWindowThreadProcessId(fg, None);
-    let me = GetCurrentThreadId();
-    let attached =
-      fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool();
-    let _ = BringWindowToTop(h);
-    let _ = SetForegroundWindow(h);
-    if attached {
-      let _ = AttachThreadInput(me, fg_thread, false);
-    }
   }
+  lithe::platform::desktop::activate(window);
 }
 
 /// The window that had the keyboard before a capture took it.
@@ -407,6 +398,49 @@ pub fn let_through(ids: &[isize]) {
       let _ = SetForegroundWindow(before);
     }
   }
+}
+
+/// Lays a small window over everything at `rect`. The keyboard stays with the
+/// program that has it, then and when it is clicked; `through`: the pointer
+/// goes through it too. Call it as [`place_overlay`].
+pub fn float(id: isize, rect: Rect, through: bool) {
+  place_overlay(id, rect);
+  let h = HWND(id as *mut c_void);
+  // SAFETY: styles of our own window.
+  unsafe {
+    let mut ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 | WS_EX_NOACTIVATE.0;
+    if through {
+      ex |= WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+    }
+    SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
+    if through {
+      // A layered window is drawn only once it has its attributes.
+      let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+    }
+  }
+}
+
+/// Moves a window laid over everything. Call it as [`place_overlay`].
+pub fn shift(id: isize, to: Pt) {
+  let how = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+  // SAFETY: moves our own window.
+  unsafe {
+    let h = HWND(id as *mut c_void);
+    let _ = SetWindowPos(h, None, to.x as i32, to.y as i32, 0, 0, how);
+  }
+}
+
+/// Leaves a window of ours out of pictures and films of the screen, or not
+/// any more. Windows before 2004 can't, and it is in them.
+pub fn keep_out(id: isize, out: bool) {
+  let how = if out {
+    WDA_EXCLUDEFROMCAPTURE
+  } else {
+    WDA_NONE
+  };
+  // SAFETY: a setting of our own window.
+  let done = unsafe { SetWindowDisplayAffinity(HWND(id as *mut c_void), how) };
+  crate::trace(|| format!("keep_out {id:#x} {out}: {done:?}"));
 }
 
 pub fn hide(window: &gpui::Window) {
