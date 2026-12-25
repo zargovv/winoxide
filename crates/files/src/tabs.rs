@@ -240,7 +240,7 @@ impl Explorer {
       path: self.path.clone(),
       back: std::mem::take(&mut self.back),
       forward: std::mem::take(&mut self.forward),
-      entries: self.entries.clone(),
+      entries: self.own(),
       sort: self.sort,
       picked: std::mem::take(&mut self.picked),
       scrolled: self.list.offset(),
@@ -262,7 +262,7 @@ impl Explorer {
       // As the tab was left, rather than as the folder was left elsewhere.
       (self.expected, self.resume) = (None, None);
       let resort = tab.sort != self.sort;
-      self.entries = tab.entries;
+      self.restore(tab.entries);
       self.picked = tab.picked;
       self.refilter();
       if resort {

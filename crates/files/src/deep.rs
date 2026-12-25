@@ -51,6 +51,25 @@ impl Explorer {
     (self.entries, self.deep.own) = (Arc::new(own), count);
   }
 
+  /// What the folder itself holds, without what was found further down.
+  pub fn own(&self) -> Arc<Vec<Entry>> {
+    match self.entries.get(..self.deep.own) {
+      Some(own) if own.len() < self.entries.len() => Arc::new(own.to_vec()),
+      _ => self.entries.clone(),
+    }
+  }
+
+  /// Lists again what [`Self::own`] gave. The count goes with it: without it
+  /// all of this would be taken for found further down, and stay beside what
+  /// is read next.
+  pub fn restore(&mut self, own: Arc<Vec<Entry>>) {
+    self.deep = Deep {
+      own: own.len(),
+      ..Deep::default()
+    };
+    self.entries = own;
+  }
+
   fn set_found(&mut self, found: Vec<Entry>, instead: bool) {
     let all = Arc::make_mut(&mut self.entries);
     if instead {
