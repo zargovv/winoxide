@@ -28,6 +28,7 @@ use crate::plan::{
   BUTTON, EDGES, HEIGHT, MARGIN, PAD, Plan, REACH, REACH_BELOW, STEP, Shape, Wide, goes_on, plan,
   reveal, view, whole,
 };
+use crate::sky::WEATHER;
 use crate::state::{ICON, When};
 use crate::sys::{Battery, Layout, Net, Volume};
 use crate::told::{Progress, Stand};
@@ -255,7 +256,7 @@ impl View {
     interactive(key, hit, cx)
   }
 
-  fn lit(&mut self, key: &str, t: &Theme, cx: &Context<Self>) -> Hsla {
+  pub(crate) fn lit(&mut self, key: &str, t: &Theme, cx: &Context<Self>) -> Hsla {
     let (hover, _) = hp(self, key);
     // Lit, too, while what came from it is open.
     let menu = key == START && self.asked.as_deref() == Some(key) && self.state.read(cx).seen.ours;
@@ -1056,6 +1057,7 @@ impl View {
         }
       }
       PLAYS => s.playing()?.media.line(),
+      WEATHER if self.panel != Some(WEATHER) => crate::sky::words(s),
       _ => return None,
     };
     Some(words)

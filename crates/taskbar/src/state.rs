@@ -35,6 +35,7 @@ use crate::sys::{
   Notes, Now, Player, Radio, SYSTEM, Sound, Tray, Voice, Volume, WinKey,
 };
 use crate::told::{Progress, Tales};
+use crate::weather::Weather;
 
 const PINS: &str = "taskbar-pins.txt";
 /// The apps in Start ([`Board`]).
@@ -114,6 +115,9 @@ const PATIENCE: Duration = Duration::from_millis(2500);
 const FADED: Duration = Duration::from_secs(2);
 /// Monitors that change do so several times in a row.
 const SETTLED: Duration = Duration::from_millis(800);
+/// How often it is looked whether a game still has a screen, where the bars
+/// wait for it to be done.
+const GAME: Duration = Duration::from_secs(1);
 
 /// What the user asked Windows for.
 #[derive(Clone, Copy)]
@@ -268,6 +272,7 @@ pub struct State {
   guessing: Task<()>,
   /// The widgets are to be there.
   widgets: bool,
+  pub weather: Weather,
   pub net: Net,
   /// By the index of its screen.
   pub materials: Vec<Material>,
@@ -357,6 +362,9 @@ impl State {
       all,
       peek,
       widgets,
+      weather,
+      place,
+      degrees,
       together,
       theirs,
       win_key,
@@ -398,6 +406,7 @@ impl State {
       guess: None,
       guessing: Task::ready(()),
       widgets,
+      weather: Weather::new(weather, place, degrees),
       events,
       tray: None,
       wanted: (icons, false),
@@ -463,6 +472,7 @@ impl State {
     // Looked at once, so that the panel has something to show at first.
     drop(Linked::start(Links::default(), state.events.clone()));
     state.learn();
+    state.tend_weather(cx);
     Self::learn_power(cx);
     state.paint(Duration::ZERO, cx);
     state
@@ -538,6 +548,7 @@ impl State {
       self.now = now;
       cx.notify();
     }
+    self.tend_weather(cx);
     // A slide show of wallpapers says nothing.
     if sys::papered() != self.paper {
       self.paint(Duration::ZERO, cx);
@@ -951,7 +962,12 @@ impl State {
       }
       Event::Media(media) => self.heard_media(media, cx),
       Event::Network(net) if net == self.net => return,
-      Event::Network(net) => self.net = net,
+      Event::Network(net) => {
+        self.net = net;
+        if net.there && net.internet {
+          self.weather_again(cx);
+        }
+      }
       // What was still under way when it was switched off.
       Event::Tray(_) | Event::Buttons(_) | Event::Told(_) if self.tray.is_none() => return,
       Event::Tray(now) => self.noticed(now, cx),
@@ -1634,6 +1650,14 @@ impl State {
   fn open(after: Duration, cx: &mut Context<Self>) -> Task<()> {
     cx.spawn(async move |this, cx| {
       cx.background_executor().timer(after).await;
+      // New windows on top could take the screen from a game that has it. The
+      // bars that are there stay until it is done, and mostly fit again then.
+      let there = this.update(cx, |s, _| !s.bars.is_empty());
+      if there.unwrap_or_default() {
+        while cx.background_spawn(async { desktop::exclusive() }).await {
+          cx.background_executor().timer(GAME).await;
+        }
+      }
       let monitors = desktop::monitors();
       let old = this.update(cx, |s, _| {
         let there: Vec<&Monitor> = s.bars.iter().map(|(m, ..)| m).collect();
@@ -1943,6 +1967,7 @@ impl State {
       _ if step.starts_with("notes ") => {
         self.demo_notes(step[6..].parse().unwrap_or_default(), cx);
       }
+      _ if step.starts_with("weather ") => self.demo_weather(&step[8..], cx),
       _ if step.starts_with("media ") => self.demo_media(&step[6..], cx),
       // As if there were these two, and which one is in use.
       _ if step.starts_with("types ") => {

@@ -4686,6 +4686,8 @@ dependencies = [
  "lithe",
  "look",
  "plugin",
+ "serde",
+ "serde_json",
  "settings",
  "windows 0.61.3",
  "windows-collections 0.2.0",

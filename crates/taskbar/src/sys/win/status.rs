@@ -3,7 +3,8 @@
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::Globalization::{
   DATE_LONGDATE, DATE_SHORTDATE, DATE_YEARMONTH, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx,
-  LOCALE_IFIRSTDAYOFWEEK, LOCALE_SSHORTESTDAYNAME1, TIME_NOSECONDS,
+  LOCALE_IFIRSTDAYOFWEEK, LOCALE_IMEASURE, LOCALE_SSHORTESTDAYNAME1, TIME_NOMINUTESORSECONDS,
+  TIME_NOSECONDS,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -82,6 +83,40 @@ pub fn month(year: i32, month: u32) -> String {
     GetDateFormatEx(user, DATE_YEARMONTH, day, none, Some(&mut name), none);
   }
   super::text(&name)
+}
+
+/// An hour of the day, as the user writes it: "3 PM", or "15:00".
+#[must_use]
+pub fn hour(hour: u32) -> String {
+  let time = SYSTEMTIME {
+    wHour: hour as u16,
+    ..SYSTEMTIME::default()
+  };
+  let said = |how| {
+    let mut said = [0u16; 80];
+    // SAFETY: the buffer goes with its length.
+    unsafe {
+      let (user, time) = (PCWSTR::null(), Some(&raw const time));
+      GetTimeFormatEx(user, how, time, PCWSTR::null(), Some(&mut said));
+    }
+    super::text(&said)
+  };
+  let short = said(TIME_NOMINUTESORSECONDS);
+  // A number alone doesn't look like a time.
+  if short.chars().all(|c| c.is_ascii_digit()) {
+    said(TIME_NOSECONDS)
+  } else {
+    short
+  }
+}
+
+/// Whether the user's region measures in miles, and so in Fahrenheit.
+#[must_use]
+pub fn fahrenheit() -> bool {
+  let mut said = [0u16; 4];
+  // SAFETY: the buffer goes with its length.
+  unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_IMEASURE, Some(&mut said)) };
+  super::text(&said) == "1"
 }
 
 /// The days' short names, from Monday, and which one the user's week begins

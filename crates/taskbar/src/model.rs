@@ -261,6 +261,41 @@ pub fn covered(seen: &Seen, part: Bounds<f32>) -> bool {
   })
 }
 
+/// Whether a window covers its screen to the last pixel.
+#[must_use]
+pub fn covers(window: Bounds<f32>, screen: Bounds<f32>) -> bool {
+  window.left() <= screen.left()
+    && window.top() <= screen.top()
+    && window.right() >= screen.right()
+    && window.bottom() >= screen.bottom()
+}
+
+/// Whether a window reaches from edge to edge one way, and leaves the same at
+/// both sides the other way: a game in 4:3 on a wide screen, with nothing or
+/// black beside it. Only for windows without a frame.
+#[must_use]
+pub fn spans(window: Bounds<f32>, screen: Bounds<f32>) -> bool {
+  /// Rounding, when what is left can't be halved.
+  const OFF: f32 = 2.0;
+  /// 4:3 on the widest screens there are, 32:9, is a little more than this.
+  const LEAST: f32 = 0.35;
+  let (sides, ends) = (
+    [
+      window.left() - screen.left(),
+      screen.right() - window.right(),
+    ],
+    [
+      window.top() - screen.top(),
+      screen.bottom() - window.bottom(),
+    ],
+  );
+  let reaches = |[a, b]: [f32; 2]| a <= 0.0 && b <= 0.0;
+  let centered = |[a, b]: [f32; 2]| a > 0.0 && b > 0.0 && (a - b).abs() <= OFF;
+  let large = |is: f32, all: f32| is >= all * LEAST;
+  reaches(ends) && centered(sides) && large(window.size.width, screen.size.width)
+    || reaches(sides) && centered(ends) && large(window.size.height, screen.size.height)
+}
+
 /// Whether there is a maximized window on a screen.
 #[must_use]
 pub fn maximized(seen: &Seen, screen: usize) -> bool {
@@ -411,6 +446,30 @@ mod tests {
     assert!(filled.has(1) && !filled.has(0));
     // A game in front, though it isn't among the windows on the bar.
     assert_eq!(Filled::of(Some(0), []).all, [0]);
+  }
+
+  #[test]
+  fn a_game_in_4_to_3_has_its_screen() {
+    let at = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(x, y), size(w, h));
+    let wide = at(1920.0, 0.0, 1920.0, 1080.0);
+    // The screen was switched to its shape, before and after its window was.
+    let switched = at(0.0, 0.0, 1280.0, 960.0);
+    assert!(covers(switched, switched));
+    assert!(covers(at(0.0, 0.0, 1920.0, 1080.0), switched));
+    // Or it is in the middle: 1440 of 1920, and an odd rest on another.
+    assert!(!covers(at(2160.0, 0.0, 1440.0, 1080.0), wide));
+    assert!(spans(at(2160.0, 0.0, 1440.0, 1080.0), wide));
+    let odd = at(0.0, 0.0, 1366.0, 768.0);
+    assert!(spans(at(171.0, 0.0, 1024.0, 768.0), odd));
+    let widest = at(0.0, 0.0, 5120.0, 1440.0);
+    assert!(spans(at(1600.0, 0.0, 1920.0, 1440.0), widest));
+    // Black above and below.
+    assert!(spans(at(1920.0, 138.0, 1920.0, 804.0), wide));
+    // Something else: at one side, not up to the edge, or only a strip.
+    assert!(!spans(at(1920.0, 0.0, 960.0, 1080.0), wide));
+    assert!(!spans(at(2160.0, 40.0, 1440.0, 1000.0), wide));
+    assert!(!spans(at(2160.0, 0.0, 1440.0, 1032.0), wide));
+    assert!(!spans(at(2680.0, 0.0, 400.0, 1080.0), wide));
   }
 
   #[test]

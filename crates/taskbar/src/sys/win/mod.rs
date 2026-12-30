@@ -19,6 +19,7 @@ mod tabkey;
 mod tray;
 mod typing;
 mod watch;
+mod web;
 mod winkey;
 
 pub use act::{
@@ -36,11 +37,12 @@ pub use net::Network;
 pub use notes::Listener;
 pub use paper::{around, paper, papered};
 pub use sound::Sound;
-pub use status::{month, now, week};
+pub use status::{fahrenheit, hour, month, now, week};
 pub use tabkey::{TabKey, alt_held};
 pub use tray::Tray;
 pub use typing::type_with;
 pub use watch::{Watch, watch_tray};
+pub use web::fetch;
 pub use winkey::WinKey;
 
 use windows::Win32::Foundation::HWND;

@@ -30,6 +30,7 @@ mod peek;
 mod pinned;
 mod plan;
 mod queue;
+mod sky;
 mod start;
 mod state;
 mod strip;
@@ -38,6 +39,7 @@ mod switcher;
 mod switching;
 mod sys;
 mod told;
+mod weather;
 mod widgets;
 
 use gpui::{AppContext as _, QuitMode};
@@ -46,6 +48,7 @@ use settings::Settings;
 
 use panel::Together;
 use state::{State, When};
+use weather::{Degrees, Place};
 
 pub use sys::{put_back, put_back_by};
 
@@ -59,6 +62,10 @@ const THEIRS: &str = "icons";
 const APPS: &str = "apps";
 const PEEK: &str = "resting";
 const WIDGETS: &str = "playing";
+const WEATHER: &str = "weather";
+const DEGREES: &str = "degrees";
+/// Where the weather is asked for.
+const PLACE: &str = "weather-place";
 const PANELS: &str = "panels";
 const OPENS: &str = "start";
 const WIN_KEY: &str = "windows-key";
@@ -69,6 +76,47 @@ const LENT: &str = "lend";
 const LEND: &str = "Windows' taskbar for a moment";
 
 const ICONS: lithe::assets::Files = &[
+  ("sun.svg", include_bytes!("../../../assets/taskbar/sun.svg")),
+  (
+    "sun-behind.svg",
+    include_bytes!("../../../assets/taskbar/sun-behind.svg"),
+  ),
+  (
+    "moon-behind.svg",
+    include_bytes!("../../../assets/taskbar/moon-behind.svg"),
+  ),
+  (
+    "cloud.svg",
+    include_bytes!("../../../assets/taskbar/cloud.svg"),
+  ),
+  (
+    "cloud-low.svg",
+    include_bytes!("../../../assets/taskbar/cloud-low.svg"),
+  ),
+  (
+    "cloud-high.svg",
+    include_bytes!("../../../assets/taskbar/cloud-high.svg"),
+  ),
+  (
+    "drops.svg",
+    include_bytes!("../../../assets/taskbar/drops.svg"),
+  ),
+  (
+    "flakes.svg",
+    include_bytes!("../../../assets/taskbar/flakes.svg"),
+  ),
+  (
+    "bolt.svg",
+    include_bytes!("../../../assets/taskbar/bolt.svg"),
+  ),
+  (
+    "mist.svg",
+    include_bytes!("../../../assets/taskbar/mist.svg"),
+  ),
+  (
+    "place.svg",
+    include_bytes!("../../../assets/taskbar/place.svg"),
+  ),
   (
     "play.svg",
     include_bytes!("../../../assets/taskbar/play.svg"),
@@ -231,6 +279,10 @@ struct Choices {
   peek: bool,
   /// What plays is shown beside the apps.
   widgets: bool,
+  /// The weather is, too, for this place and in these degrees.
+  weather: bool,
+  place: Option<Place>,
+  degrees: Degrees,
   /// A click on Start opens Windows' own.
   theirs: bool,
   /// The Windows key opens ours.
@@ -258,6 +310,15 @@ fn choices() -> Choices {
     all: SETTINGS.get(APPS).is_some_and(|v| v == "all"),
     peek: SETTINGS.get(PEEK).is_some_and(|v| v == "windows"),
     widgets: SETTINGS.get(WIDGETS).is_none_or(|v| v != "off"),
+    weather: SETTINGS.is_on(WEATHER),
+    place: SETTINGS.get(PLACE).and_then(|p| Place::of(&p)),
+    degrees: {
+      let kept = SETTINGS.get(DEGREES);
+      let mut all = Degrees::ALL.into_iter();
+      all
+        .find(|d| Some(d.id()) == kept.as_deref())
+        .unwrap_or_default()
+    },
     theirs: SETTINGS.get(OPENS).is_some_and(|v| v == "windows"),
     win_key: SETTINGS.get(WIN_KEY).is_none_or(|v| v != "off"),
     digits: SETTINGS.get(DIGITS).is_none_or(|v| v != "off"),
@@ -289,6 +350,8 @@ impl Plugin for Bar {
       all,
       peek,
       widgets,
+      weather,
+      degrees,
       together,
       theirs: start,
       win_key,
@@ -305,6 +368,13 @@ impl Plugin for Bar {
       Control::choice(APPS, "Each screen shows apps", &whose, usize::from(all)).apart(),
       Control::choice(PEEK, "Resting on an app shows", &rests, usize::from(peek)),
       Control::switch(WIDGETS, "Show what is playing", widgets),
+      Control::switch(WEATHER, "Show the weather", weather),
+      Control::choice(
+        DEGREES,
+        "Temperatures",
+        &Degrees::ALL.map(Degrees::label),
+        degrees as usize,
+      ),
       Control::choice(
         OPENS,
         "A click on Start opens",
@@ -340,6 +410,8 @@ impl Plugin for Bar {
       (APPS, Value::At(at)) => SETTINGS.put(APPS, if at == 1 { "all" } else { "own" }),
       (PEEK, Value::At(at)) => SETTINGS.put(PEEK, if at == 1 { "windows" } else { "name" }),
       (WIDGETS, Value::On(on)) => SETTINGS.put(WIDGETS, if on { "on" } else { "off" }),
+      (WEATHER, Value::On(on)) => SETTINGS.put(WEATHER, if on { "on" } else { "off" }),
+      (DEGREES, Value::At(at)) => SETTINGS.put(DEGREES, Degrees::at(at).id()),
       (OPENS, Value::At(at)) => SETTINGS.put(OPENS, if at == 1 { "windows" } else { "ours" }),
       (WIN_KEY, Value::On(on)) => SETTINGS.put(WIN_KEY, if on { "on" } else { "off" }),
       (DIGITS, Value::On(on)) => SETTINGS.put(DIGITS, if on { "on" } else { "off" }),
@@ -403,6 +475,8 @@ fn live(link: Link, cx: &mut gpui::App) {
           (LENT, _) => s.lend(),
           (PEEK, Value::At(at)) => s.show_windows(at == 1, cx),
           (WIDGETS, Value::On(on)) => s.show_widgets(on, cx),
+          (WEATHER, Value::On(on)) => s.show_weather(on, cx),
+          (DEGREES, Value::At(at)) => s.measure(Degrees::at(at), cx),
           (OPENS, Value::At(at)) => s.open_with(at == 1, s.win_key, cx),
           (WIN_KEY, Value::On(on)) => s.open_with(s.theirs, on, cx),
           (DIGITS, Value::On(on)) => s.take_digits(on, cx),

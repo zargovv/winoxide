@@ -17,6 +17,8 @@ gpui.workspace = true
 gpui_platform.workspace = true
 lithe.workspace = true
 async-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.61", features = [
@@ -31,6 +33,8 @@ windows = { version = "0.61", features = [
   "Storage_Streams",
   "UI_Notifications",
   "UI_Notifications_Management",
+  "Web_Http",
+  "Web_Http_Filters",
   "Win32_Devices_FunctionDiscovery",
   "Win32_Foundation",
   "Win32_Globalization",

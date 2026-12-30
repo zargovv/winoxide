@@ -27,6 +27,7 @@ use crate::panel::BUTTONS;
 use crate::peek::Peeks;
 use crate::pinned::Pinned;
 use crate::plan::PAD;
+use crate::sky::Places;
 use crate::start::Search;
 use crate::state::{State, When};
 use crate::strip::Said;
@@ -143,6 +144,7 @@ pub struct View {
   asking: Task<()>,
   /// The apps whose notifications are all shown.
   pub(crate) opened: HashSet<String>,
+  pub(crate) places: Places,
   pub(crate) noted: ScrollHandle,
   pub(crate) listed_notes: Listed,
   pub(crate) sliders: Sliders,
@@ -349,6 +351,7 @@ impl View {
       ending: false,
       asking: Task::ready(()),
       opened: HashSet::new(),
+      places: Places::new(window, cx),
       noted: ScrollHandle::new(),
       listed_notes: Listed::default(),
       sliders: Sliders::default(),
@@ -854,6 +857,11 @@ impl View {
           cx.emit(lithe::text_field::TextFieldEvent::Changed);
         });
       }
+      "place" => self.places.field().clone().update(cx, |f, cx| {
+        f.set_text(which, cx);
+        cx.emit(lithe::text_field::TextFieldEvent::Changed);
+      }),
+      "take" => self.take_place(which.parse().unwrap_or(0), window, cx),
       "pins" => self.demo_pins(which, window, cx),
       // As if the windows of an app asked for the user, or not any more.
       "calls" => {
@@ -920,7 +928,8 @@ impl View {
       ("unpeek", _) => self.peeks.shut(None),
       ("pop", _) => self.toggle_pop(window, cx),
       ("panel", _) if which == START => self.toggle_start(window, cx),
-      ("find" | "pins" | "devices" | "ending" | "right" | "calls", _) => {
+      ("panel", _) if which == "weather" => self.toggle_weather(window, cx),
+      ("place" | "take" | "find" | "pins" | "devices" | "ending" | "right" | "calls", _) => {
         self.demo_start(name, which, window, cx);
       }
       ("panel", _) => {

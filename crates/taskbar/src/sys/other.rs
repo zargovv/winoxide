@@ -157,6 +157,21 @@ impl Listener {
 }
 
 #[must_use]
+pub fn hour(hour: u32) -> String {
+  format!("{hour}:00")
+}
+
+#[must_use]
+pub fn fahrenheit() -> bool {
+  false
+}
+
+#[must_use]
+pub fn fetch(_address: String) -> async_channel::Receiver<Result<String, String>> {
+  async_channel::bounded(1).1
+}
+
+#[must_use]
 pub fn month(year: i32, month: u32) -> String {
   format!("{year}-{month:02}")
 }

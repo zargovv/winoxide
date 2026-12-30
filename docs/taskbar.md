@@ -31,6 +31,30 @@ shown ("Since then"). What is missing is under "Not yet".
   and could crash Explorer on Windows 10 21H2. Set it only when it differs.
 - `SHAppBarMessage` waits for Explorer: never on a window's thread.
 
+### Games and other things that fill a screen
+
+The bar goes while a window has a screen to itself (`sys/win/watch.rs`, `model::covers` and `spans`):
+
+- it covers the screen to the last pixel, whatever the resolution is at the time;
+- or it has no frame, reaches from edge to edge one way and leaves the same on both sides the other
+  way: a game in 4:3 in the middle of a wide screen;
+- or Direct3D says that the window in front has the screen (exclusive full screen), whatever size the
+  window says it is.
+
+A game that changes the resolution goes on arranging itself after that, so it is looked at again 1.5 s
+later, and until then a game that had the screen keeps it. While no window is in front, the last one
+counts, where it is then. A game's window counts even if it is of a kind that doesn't belong on a taskbar.
+
+*Seen* with a test program on a screen of 1920x1080, switched to 1440x1080 in exclusive full screen: for
+0.2 s during the change its window fit no screen, and after it had lost the screen no window was in front
+for seconds. Both brought the bar back too early; what is said above about them came from it. Tried again,
+the first was gone, and of the second 0.07 s were left.
+
+The test program also lost its screen about 2 s after the change, both times. The bars were made anew 0.8 s
+after any change of the screens, on top of everything. They now wait until no game has a screen in
+exclusive full screen; mostly the resolution is the old one then, and they stay. With that (one run) the
+program kept its screen for the 6 s until it gave it back, though another window had the keyboard by then.
+
 ### Putting it back
 
 1. The state found is written to a file **before** anything is changed.
@@ -372,6 +396,28 @@ The first shows **what plays**. It comes when something plays, stays with that w
 it does, and goes five minutes after a pause. A click brings the app forward.
 "Show what is playing" turns it off.
 
+### The weather
+
+"Show the weather" in the menu turns it on; until then nothing is asked of anybody. It stands at the
+left (`sky.rs`): the sky and the temperature. A click opens the next hours, each second one, and seven
+days, with a line for how cold and warm they get among each other. "Change", or a first click, leads to
+a field for the place.
+
+- **From Open-Meteo.com**, which needs no account and no key, is free for uses that aren't commercial,
+  and asks to be named: the last line of the panel does that. `weather.rs` knows what is asked and what
+  an answer means.
+- **What is sent** is what is typed to find a place, and then only where the place is, to about a
+  kilometer. Where the user is, is asked neither of Windows nor of the network address.
+- **When**: every half hour, after a failure in 1, 3, 10 and then 30 minutes, and at once when the
+  network comes back. It goes along with the clock's minute and has no timer of its own. What is older
+  than 3 hours isn't shown anymore.
+- **How** (`sys/win/web.rs`): Windows' own web client, with its proxy and certificates. Two traps: it
+  can't unpack what Open-Meteo packs and says only `0x80072F8F`, so nothing packed is asked for; and it
+  keeps answers on the disk unless told not to.
+- Celsius or Fahrenheit is as the user's region has it, or chosen in the menu.
+
+`TASKBAR_DEMO="5:weather 61 -12"` makes one up: the code of the sky, the degrees, and `0` for night.
+
 ## Many apps
 
 The apps take half of the screen's width at most, less if the tray and the widgets
@@ -576,7 +622,7 @@ goes through it without the keys.
 
 Wanted, in no fixed order. Nothing of it is built.
 
-- **More widgets**, such as the weather.
+- **More widgets.**
 - **Our own windows in place of Windows' popups.** Explorer's Properties is the
   first (`sheet.rs`), and `look::question` asks. Next could be "Open with", the
   progress of copying, and what to do about a name that is taken.

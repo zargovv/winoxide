@@ -512,3 +512,12 @@ still hold us.
 154. **A helper is of the same version as its window.** Put over a copy that runs, a new version would be
     started as its helper and the two might not understand each other. So whoever starts one looks whether
     the file is still the one we were started from, and says that Winoxide has to be started again.
+155. **A game in 4:3 has its screen too.** One was reported to keep the taskbar. Only a window that covers
+    its screen counted, so a 4:3 picture in the middle of a wide one didn't; and moves of a window that
+    doesn't belong on a taskbar weren't followed, so one that got its size after the resolution changed was
+    missed. Now both count, and what Direct3D says is asked as well. And the bars
+    aren't made anew while a game has the screen, which seems to have thrown it out ([taskbar.md](taskbar.md)).
+156. **The weather is asked for a place the user typed.** Windows could tell where the PC is, but that takes
+    a permission and says more than a widget needs; an address lookup would tell a third party. So it is off
+    until it is turned on, and nothing is sent before there is a place. Open-Meteo needs no key that would
+    have to be kept in the program.

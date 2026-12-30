@@ -12,6 +12,7 @@ use look::Theme;
 use crate::bar::View;
 use crate::draw::on;
 use crate::plan::BUTTON;
+use crate::sky::{self, WEATHER};
 use crate::state::State;
 use crate::strip::PLACE;
 
@@ -25,11 +26,18 @@ pub struct Widget {
 }
 
 /// All there are, from the left.
-const ALL: &[Widget] = &[Widget {
-  id: PLAYS,
-  wide: |s, _| s.playing().map(|_| 252.0),
-  draw: plays,
-}];
+const ALL: &[Widget] = &[
+  Widget {
+    id: WEATHER,
+    wide: sky::wide,
+    draw: |v, wide, t, cx| Some(sky::draw(v, wide, t, cx)),
+  },
+  Widget {
+    id: PLAYS,
+    wide: |s, _| s.playing().map(|_| 252.0),
+    draw: plays,
+  },
+];
 pub const PLAYS: &str = "widget:plays";
 /// What opens all that plays.
 pub const MEDIA: &str = "media";
@@ -148,11 +156,11 @@ impl View {
         continue;
       }
       // Laid out as wide as it will be, or was: only its ground grows.
-      let full = *self
-        .full
-        .entry(w.id)
-        .and_modify(|f| *f = end.max(*f))
-        .or_insert(*end);
+      let full = self.full.entry(w.id).or_insert(*end);
+      if *end > 0.0 {
+        *full = *end;
+      }
+      let full = *full;
       let there = lithe::smooth(0.35, 1.0, now / full.max(1.0));
       if let Some(el) = (w.draw)(self, full, t, cx) {
         let el = div().absolute().left(px(x)).top_0().child(el);

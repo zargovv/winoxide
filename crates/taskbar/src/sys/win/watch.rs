@@ -39,14 +39,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
   PostThreadMessageW, RegisterClassW, RegisterShellHookWindow, RegisterWindowMessageW, SetTimer,
   WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST,
   WM_QUIT, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW,
-  WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+  WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{BOOL, PWSTR, w};
 
 use super::aside::Tell;
 use super::tray::Nudge;
 use super::typing::Typing;
-use crate::model::{Filled, Layer, Seen, Win, screen_of};
+use crate::model::{Filled, Layer, Seen, Win, covers, screen_of, spans};
 use crate::sys::Event;
 
 /// How long news are gathered before the windows are looked at again.
@@ -58,6 +58,10 @@ const LANGUAGE: usize = 8;
 /// The timer that gathers, and the one that looks at the layout.
 const SOON: usize = 1;
 const TYPING: usize = 2;
+/// Looks once more when the screens have settled: a game that changes their
+/// resolution goes on arranging itself after that, and not all of it is told.
+const LATER: usize = 3;
+const SETTLED: u32 = 1500;
 /// Windows doesn't tell everybody of every change of layout: where there is more
 /// than one, it is looked at this often.
 const TYPES: u32 = 500;
@@ -140,6 +144,8 @@ struct Watcher {
   full: Vec<isize>,
   /// The window the user is moving or resizing.
   moving: Option<isize>,
+  /// The screens have changed, and what is on them still arranges itself.
+  settling: bool,
   typing: Typing,
 }
 
@@ -160,6 +166,7 @@ fn serve(events: Events<Event>, bars: Tell) {
       wants: Vec::new(),
       full: Vec::new(),
       moving: None,
+      settling: false,
       typing: Typing::default(),
     };
     WATCHER.set(Some(watcher));
@@ -239,13 +246,21 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
     }
     WM_TIMER => {
       // SAFETY: our own timer.
-      let _ = unsafe { KillTimer(Some(h), SOON) };
-      with(Watcher::look);
+      let _ = unsafe { KillTimer(Some(h), wp.0) };
+      with(|w| {
+        w.settling &= wp.0 != LATER;
+        w.look();
+      });
       return LRESULT(0);
     }
     WM_DISPLAYCHANGE => with(|w| {
       w.say(Event::Screens);
+      w.settling = true;
       w.soon();
+      // SAFETY: a timer of our own window; one that runs begins anew.
+      unsafe {
+        SetTimer(Some(w.window), LATER, SETTLED, None);
+      }
     }),
     WM_TIMECHANGE | WM_POWERBROADCAST => with(|w| w.say(Event::Time)),
     WM_SETTINGCHANGE => with(|w| w.say(Event::Look)),
@@ -297,15 +312,21 @@ unsafe extern "system" fn heard(
       _ => {}
     }
     // Of all that moves and changes its name, only what is on the bar
-    // matters, and what comes forward or goes.
+    // matters, what is in front, and what comes forward or goes.
     let moved = event == EVENT_OBJECT_LOCATIONCHANGE || event == EVENT_OBJECT_NAMECHANGE;
-    if !moved || w.known.contains_key(&(h.0 as isize)) {
+    if !moved || w.minds(h.0 as isize) {
       w.soon();
     }
   });
 }
 
 impl Watcher {
+  /// Whether it matters where this window is. A game may not belong on the
+  /// bar, and still fill the screen or stop doing so.
+  fn minds(&self, id: isize) -> bool {
+    self.known.contains_key(&id) || self.last.front == Some(id) || self.full.contains(&id)
+  }
+
   fn say(&self, event: Event) {
     let _ = self.events.send_blocking(event);
   }
@@ -389,10 +410,20 @@ impl Watcher {
     let program = if ours { String::new() } else { program(owner) };
     let name = program.rsplit('\\').next().unwrap_or_default();
     let start = ["StartMenuExperienceHost.exe", "SearchHost.exe"];
-    let filled = if keeps {
+    let filled = if ours {
       self.last.filled.clone()
     } else {
-      self.filled(front, &stack, &screens)
+      // Between two windows it is still the last one's: a game that lost its
+      // screen may be left so for seconds.
+      let id = self.last.front.filter(|_| between).unwrap_or(front_id);
+      let now = self.filled(super::hwnd(id), &stack, &screens);
+      // A game that changes the resolution is out of shape for a moment.
+      let same = self.last.front == Some(id) && self.last.filled.front.is_some();
+      if self.settling && same && now.front.is_none() {
+        self.last.filled.clone()
+      } else {
+        now
+      }
     };
     Seen {
       ours: ours || between && self.last.ours,
@@ -411,7 +442,7 @@ impl Watcher {
   /// The screens that are filled. `stack` has the windows from the front.
   fn filled(&mut self, front: HWND, stack: &[HWND], screens: &[Bounds<f32>]) -> Filled {
     let front_id = front.0 as isize;
-    let of_front = filled(front, screens);
+    let of_front = filled(front, screens).or_else(|| taken(front, screens));
     self
       .full
       .retain(|id| *id != front_id && stack.iter().any(|h| h.0 as isize == *id));
@@ -600,24 +631,52 @@ fn monitor(h: HWND) -> Option<Bounds<f32>> {
   known.then(|| bounds(info.rcMonitor))
 }
 
-/// The monitor a window fills to the last pixel, which a maximized one with a
-/// title bar doesn't count as.
+/// The monitor a window has to itself, which a maximized one with a title bar
+/// doesn't count as.
 fn filled(h: HWND, screens: &[Bounds<f32>]) -> Option<usize> {
   if h.is_invalid() || matches!(super::class(h).as_str(), "Progman" | "WorkerW") {
     return None;
   }
   // SAFETY: plain queries.
-  let framed = unsafe {
-    let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
-    !IsWindowVisible(h).as_bool() || IsZoomed(h).as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0
+  let (style, shown, zoomed) = unsafe {
+    (
+      GetWindowLongPtrW(h, GWL_STYLE) as u32,
+      IsWindowVisible(h).as_bool(),
+      IsZoomed(h).as_bool(),
+    )
   };
-  let (is, all) = (frame(h), monitor(h)?);
-  let fills = is.left() <= all.left()
-    && is.top() <= all.top()
-    && is.right() >= all.right()
-    && is.bottom() >= all.bottom();
-  if framed || !fills {
+  let titled = style & WS_CAPTION.0 == WS_CAPTION.0;
+  if !shown || zoomed && titled {
     return None;
   }
-  screen_of(all, screens)
+  let (is, all) = (frame(h), monitor(h)?);
+  let bare = !titled && style & WS_THICKFRAME.0 == 0;
+  let has = covers(is, all) || bare && !zoomed && spans(is, all);
+  has.then(|| screen_of(all, screens)).flatten()
+}
+
+/// The monitor a game in exclusive full screen has, where its window doesn't
+/// tell: some leave it as large as it was. `front` is the window in front, as
+/// a game that isn't has let go of the screen.
+fn taken(front: HWND, screens: &[Bounds<f32>]) -> Option<usize> {
+  // Start and other parts of Windows may be in front while a game that isn't
+  // is still said to have a screen.
+  let class = super::class(front);
+  if front.is_invalid()
+    || matches!(
+      class.as_str(),
+      "Progman" | "WorkerW" | "Windows.UI.Core.CoreWindow"
+    )
+  {
+    return None;
+  }
+  // SAFETY: a plain query.
+  let style = unsafe { GetWindowLongPtrW(front, GWL_STYLE) } as u32;
+  let (is, all) = (frame(front), monitor(front)?);
+  // Only asked for what may be one: it is a question to the shell.
+  let large = is.size.width >= all.size.width / 3.0 && is.size.height >= all.size.height / 3.0;
+  let may = large && style & WS_THICKFRAME.0 == 0;
+  (may && desktop::exclusive())
+    .then(|| screen_of(all, screens))
+    .flatten()
 }

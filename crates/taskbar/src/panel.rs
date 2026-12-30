@@ -1,6 +1,6 @@
 //! The panels above the bar: what is in which, where they are, and how they
 //! come and go. What is in them is made of columns of rows: [`crate::links`],
-//! [`crate::mixer`] and [`crate::day`].
+//! [`crate::mixer`], [`crate::sky`] and [`crate::day`].
 
 use gpui::{
   AnyElement, Bounds, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -13,6 +13,7 @@ use look::{MenuHost as _, Theme};
 use crate::bar::{GAP, START, View};
 use crate::draw::{NAME, on, placed};
 use crate::plan::{MARGIN, Plan, whole};
+use crate::sky::WEATHER;
 use crate::widgets::MEDIA;
 
 pub const WIDE: f32 = 324.0;
@@ -23,9 +24,9 @@ pub const LINE: f32 = 34.0;
 pub const RULE: f32 = 11.0;
 
 /// The buttons of the bar that open one.
-pub const BUTTONS: [&str; 6] = [START, MEDIA, "net", "sound", "battery", "clock"];
+pub const BUTTONS: [&str; 7] = [START, WEATHER, MEDIA, "net", "sound", "battery", "clock"];
 /// Every row there is, by its key.
-const ROWS: [&str; 25] = [
+const ROWS: [&str; 32] = [
   "find",
   "apps",
   "pinned",
@@ -51,6 +52,13 @@ const ROWS: [&str; 25] = [
   "grid",
   "notices",
   "day.end",
+  "sky.place",
+  "sky.now",
+  "sky.hours",
+  "sky.days",
+  "sky.find",
+  "sky.hits",
+  "sky.end",
 ];
 
 /// Which panels are one.
@@ -93,6 +101,7 @@ impl Together {
     match (self, button) {
       (_, START) => &[Column::Apps, Column::Pinned],
       (_, MEDIA) => &[Column::Media],
+      (_, WEATHER) => &[Column::Weather],
       (Self::All, _) => &[Column::Links, Column::Sound, Column::Notes, Column::Day],
       (_, "clock") => &[Column::Notes, Column::Day],
       (Self::Quick, _) => &[Column::Links, Column::Sound],
@@ -113,6 +122,7 @@ pub enum Column {
   Media,
   Notes,
   Day,
+  Weather,
 }
 
 /// A part of a column. The last one is at the panel's end, whatever is beside
@@ -268,6 +278,7 @@ impl View {
         Column::Media => self.media_rows(t, cx),
         Column::Notes => self.note_rows(t, cx),
         Column::Day => self.day_rows(t, cx),
+        Column::Weather => self.weather_rows(t, cx),
       });
     }
     let tall = made
