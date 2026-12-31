@@ -47,6 +47,32 @@ impl Format {
   }
 }
 
+/// How good the picture is, and so how large the file. What it is in bits
+/// is in [`crate::plan`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Quality {
+  /// Small files, for sending.
+  Standard,
+  /// Hard to tell from what was filmed.
+  #[default]
+  High,
+  /// To keep, or to be edited again.
+  Best,
+}
+
+impl Quality {
+  pub const ALL: [Self; 3] = [Self::Standard, Self::High, Self::Best];
+
+  #[must_use]
+  pub fn name(self) -> &'static str {
+    ["Standard", "High", "Best"][self as usize]
+  }
+
+  fn of(n: u8) -> Self {
+    Self::ALL.get(usize::from(n)).copied().unwrap_or_default()
+  }
+}
+
 /// How a project is written.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Export {
@@ -54,6 +80,8 @@ pub struct Export {
   pub format: Format,
   /// How high the picture is; 0 is as the project's.
   pub height: u32,
+  /// Counts where the size is free.
+  pub quality: Quality,
   /// So many bytes at most, if more than 0: the bitrate follows.
   pub most: u64,
   /// The whole sound brought to the usual loudness.
@@ -436,6 +464,7 @@ impl Tell {
         let (o, e) = (o.u8(6), e);
         o.path(&e.to).u8(e.format as u8).u32(e.height);
         o.u64(e.most)
+          .u8(e.quality as u8)
           .u8(u8::from(e.normalize))
           .u8(u8::from(e.apart))
       }
@@ -487,6 +516,7 @@ impl Tell {
         format: Format::of(i.u8()?),
         height: i.u32()?,
         most: i.u64()?,
+        quality: Quality::of(i.u8()?),
         normalize: i.u8()? == 1,
         apart: i.u8()? == 1,
       }),
@@ -684,6 +714,7 @@ mod tests {
         format: Format::Hevc,
         height: 720,
         most: 10 << 20,
+        quality: Quality::Best,
         normalize: true,
         apart: true,
       }),

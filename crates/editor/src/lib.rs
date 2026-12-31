@@ -33,6 +33,7 @@ const GLYPHS: lithe::assets::Files = glyphs!(
   "fade" in "editor",
   "fit" in "editor",
   "level" in "editor",
+  "star" in "editor",
   "redo" in "editor",
   "save" in "editor",
   "undo" in "editor",

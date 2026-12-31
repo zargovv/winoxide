@@ -310,13 +310,7 @@ impl Film {
     let Some((&first, rest)) = chosen.split_first() else {
       return;
     };
-    // SAFETY: settings of our own player.
-    unsafe {
-      for &s in &self.voices {
-        let _ = self.engine.SetStreamSelection(s, s == first);
-      }
-      let _ = self.engine.ApplyStreamSelections();
-    }
+    self.hear(first);
     self.companions.retain(|c| rest.contains(&c.stream));
     for &stream in rest {
       if self.companions.iter().any(|c| c.stream == stream) {
@@ -329,6 +323,24 @@ impl Film {
     }
     self.sound(self.sound);
     self.follow();
+  }
+
+  /// The one track of sound the video's own player plays.
+  fn hear(&self, voice: u32) {
+    // SAFETY: settings of our own player.
+    unsafe {
+      let is_so = |s: u32| {
+        let on = self.engine.GetStreamSelection(s);
+        on.is_ok_and(|on| on.as_bool() == (s == voice))
+      };
+      if self.voices.iter().all(|s| is_so(*s)) {
+        return;
+      }
+      for &s in &self.voices {
+        let _ = self.engine.SetStreamSelection(s, s == voice);
+      }
+      let _ = self.engine.ApplyStreamSelections();
+    }
   }
 
   fn companion(&self, stream: u32, films: &Films) -> Result<Companion> {
@@ -528,6 +540,11 @@ impl Film {
     // SAFETY: the file's streams are known now.
     let streams = unsafe { sound_streams(&self.engine) };
     self.voices = streams.iter().map(|(s, _)| *s).collect();
+    // Windows begins with one of its own choice: the second in files its own
+    // writer made, such as Shutter's.
+    if let Some(&first) = self.voices.first() {
+      self.hear(first);
+    }
     if streams.len() > 1 {
       let names = streams.into_iter().map(|(_, name)| name).collect();
       voice.say(&Said::Voices(self.n, names));

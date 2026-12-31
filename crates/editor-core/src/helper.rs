@@ -104,6 +104,8 @@ mod sys {
     cancel: Arc<AtomicBool>,
     /// A file is being written.
     writing: Arc<AtomicBool>,
+    /// Playing starts or stops: that doesn't wait for a picture.
+    hurry: Arc<AtomicBool>,
   }
 
   fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
@@ -123,8 +125,10 @@ mod sys {
       let (preview, shown) = mpsc::channel();
       let (export, exports) = mpsc::channel();
       let cancel = Arc::new(AtomicBool::new(false));
+      let hurry = Arc::new(AtomicBool::new(false));
       let (s, p) = (say.clone(), project.clone());
-      thread("editor-preview", move || show(&shown, &p, &s));
+      let soon = hurry.clone();
+      thread("editor-preview", move || show(&shown, &p, &s, &soon));
       let writing = Arc::new(AtomicBool::new(false));
       let (s, c, w) = (say.clone(), cancel.clone(), writing.clone());
       thread("editor-export", move || {
@@ -142,6 +146,7 @@ mod sys {
         export,
         cancel,
         writing,
+        hurry,
       }
     }
 
@@ -160,6 +165,7 @@ mod sys {
         Tell::Cancel => return self.cancel.store(true, Ordering::SeqCst),
         // Here, not where it is written: canceled before it began counts.
         Tell::Export(_) => self.cancel.store(false, Ordering::SeqCst),
+        Tell::Play(_) => self.hurry.store(true, Ordering::Relaxed),
         _ => {}
       }
       let say = self.say.clone();
@@ -219,7 +225,7 @@ mod sys {
           return;
         };
         for at in times {
-          if let Ok(Some(nv12)) = p.at(at) {
+          if let Ok(Some(nv12)) = p.at(at, || false) {
             let size = p.size;
             if say.send(Said::Thumb { n, at, size, nv12 }).is_err() {
               return;
@@ -241,7 +247,7 @@ mod sys {
     let per_step = (rate as usize / 10).max(1);
     let (mut wave, mut peaks) = (Vec::new(), Vec::new());
     let (mut low, mut high, mut peak, mut count) = (0f32, 0f32, 0f32, 0usize);
-    while let Some((_, raw)) = sound.next_raw()? {
+    while let Some(raw) = sound.next_heard()? {
       meter.feed(&raw);
       for frame in raw.chunks_exact(channels) {
         let mono = frame.iter().sum::<f32>() / channels as f32;
@@ -272,8 +278,8 @@ mod sys {
   }
 
   /// Pictures for the window: where it asks, or where playing is.
-  fn show(told: &Receiver<Tell>, project: &Shared, say: &Sender<Said>) {
-    let mut layers = Layers::new(Care::Quick);
+  fn show(told: &Receiver<Tell>, project: &Shared, say: &Sender<Said>, hurry: &Arc<AtomicBool>) {
+    let mut layers = Layers::new(Care::Quick, hurry.clone());
     let mut room = (640, 360);
     let mut playing: Option<Playing> = None;
     let mut last: Option<Us> = None;
@@ -288,6 +294,8 @@ mod sys {
         Err(RecvTimeoutError::Timeout) => Vec::new(),
         Err(RecvTimeoutError::Disconnected) => return,
       };
+      // After all that was told was taken: nothing is left that hurries.
+      hurry.store(false, Ordering::Relaxed);
       let mut wanted = None;
       for tell in tells {
         match tell {
@@ -303,9 +311,12 @@ mod sys {
           Tell::Play(Some(from)) => {
             // The old one lets go of the speakers first.
             drop(playing.take());
-            playing = Some(Playing::start(project.clone(), from));
+            playing = Some(Playing::start(project.clone(), from, say.clone()));
           }
-          Tell::Play(None) => playing = None,
+          Tell::Play(None) => {
+            // The picture where it stopped may have been given up for this.
+            wanted = playing.take().map(|p| p.at()).or(last);
+          }
           _ => {}
         }
       }
@@ -315,7 +326,6 @@ mod sys {
         .clone();
       if let Some(play) = &playing {
         let at = play.at();
-        let _ = say.send(Said::Clock(at));
         if at >= p.length() {
           playing = None;
           let _ = say.send(Said::Ended);
@@ -325,6 +335,9 @@ mod sys {
       if let Some(at) = wanted {
         last = Some(at);
         let frame = frame(&p, at, room, &mut layers);
+        if hurry.load(Ordering::Relaxed) {
+          continue;
+        }
         if say.send(frame).is_err() {
           return;
         }

@@ -976,9 +976,17 @@ impl Editor {
   fn demo_more(&mut self, name: &str, arg: &str, n: f64, cx: &mut Context<Self>) {
     match name {
       "apart" => self.choice.apart = true,
+      "quality" => {
+        let all = editor_core::wire::Quality::ALL;
+        self.choice.quality = all.get(n as usize).copied().unwrap_or_default();
+      }
       "save" => self.save_to_demo(PathBuf::from(arg), cx),
       "open" => self.open_project(PathBuf::from(arg), cx),
       "projectmenu" => self.project_menu(cx),
+      "menukey" => {
+        let _ = self.menus.key(arg);
+        cx.notify();
+      }
       "ask" => self.pick(cx),
       "asksave" => self.save(true, cx),
       "mute" => {

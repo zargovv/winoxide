@@ -174,7 +174,7 @@ leads somewhere by itself.
   says at which. What is under the pointer is taken, the highest first.
 - A title is a clip like others. Its words, look and color are in one row under the stage, which is there only
   while a title is chosen, and never moves the picture while something is held.
-- Export is the one primary button. Its menu keeps the choices (format, size, a size limit, loudness)
+- Export is the one primary button. Its menu keeps the choices (format, size, quality, a size limit, loudness)
   and stays open while they are changed; while it writes, the button fills with its progress and cancels.
 - The window never waits: files are read and written by a process of its own, which can crash alone.
 - Zoom and scroll glide; the time under the pointer stays under it while the zoom moves. Hiding or

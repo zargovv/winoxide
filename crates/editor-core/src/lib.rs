@@ -14,6 +14,7 @@ pub mod place;
 pub mod plan;
 pub mod saved;
 pub mod sys;
+pub mod times;
 pub mod turn;
 pub mod wire;
 

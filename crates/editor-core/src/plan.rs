@@ -2,11 +2,14 @@
 //! picture is laid into the frame.
 
 use crate::model::{Lane, Project, SECOND, Us};
-use crate::wire::{Export, Format};
+use crate::wire::{Export, Format, Quality};
 
 /// Bits a second a track of sound can have beside pictures, the best first:
 /// what Windows' AAC encoder knows.
 const SOUND_BITS: [u32; 4] = [192_000, 160_000, 128_000, 96_000];
+/// Bits a second of a picture at most: more than this, H.264 has no level
+/// for, and drives and players begin to have trouble.
+const MOST_BITS: f64 = 200_000_000.0;
 /// The heights a picture is made smaller to when there are too few bits.
 const SMALLER: [u32; 7] = [1440, 1080, 720, 540, 480, 360, 240];
 
@@ -94,16 +97,34 @@ pub struct Budget {
   pub sound: u32,
 }
 
-/// Bits a second a picture of this size is good with. A quarter of them is
-/// the least that is worth looking at.
-fn usual(format: Format, frame: Frame) -> f64 {
+/// Bits a second a picture of this size gets. Measured with a moving clip of
+/// 1080p at 60, H.264: 33 dB from what it was made of, then 36, then 39.
+fn usual(format: Format, frame: Frame, quality: Quality) -> f64 {
   let pixels = f64::from(frame.size.0) * f64::from(frame.size.1) * f64::from(frame.fps);
-  let per_pixel = if format == Format::Hevc { 0.06 } else { 0.1 };
-  (pixels * per_pixel).clamp(500_000.0, 80_000_000.0)
+  let per_pixel = match quality {
+    Quality::Standard => 0.1,
+    Quality::High => 0.25,
+    Quality::Best => 0.5,
+  };
+  // HEVC is as good with fewer, but less so the more there are.
+  let of = match (format, quality) {
+    (Format::Hevc, Quality::Standard) => 0.6,
+    (Format::Hevc, _) => 0.8,
+    _ => 1.0,
+  };
+  (pixels * per_pixel * of).clamp(500_000.0, MOST_BITS)
 }
 
-/// How the project is written: as asked, or to fit in a size, or as good as
-/// usual. To fit, sound gives way first, then the picture gets smaller rather
+/// How large a file of this will be, about.
+#[must_use]
+pub fn bytes(project: &Project, e: &Export) -> Option<u64> {
+  let b = budget(project, e, 1.0)?;
+  let tracks = sound_parts(project, e).len() as f64;
+  let bits = f64::from(b.picture) + f64::from(b.sound) * tracks;
+  Some((bits / 8.0 * project.length() as f64 / SECOND as f64) as u64)
+}
+
+/// How the project is written: as good as asked, or to fit in a size. To fit, sound gives way first, then the picture gets smaller rather
 /// than turning into blocks. `part` is how much of the size may be used: a
 /// little is always the container's, and encoders aren't exact. None if it
 /// can't fit.
@@ -112,7 +133,7 @@ pub fn budget(project: &Project, e: &Export, part: f64) -> Option<Budget> {
   let frame = frame(project, e.height);
   let usual_budget = Budget {
     frame,
-    picture: usual(e.format, frame) as u32,
+    picture: usual(e.format, frame, e.quality) as u32,
     sound: SOUND_BITS[0],
   };
   if e.most == 0 || !e.format.has_video() {
@@ -141,8 +162,8 @@ pub fn budget(project: &Project, e: &Export, part: f64) -> Option<Budget> {
   let frame = std::iter::once(frame).chain(sizes).find(|f| enough(*f))?;
   Some(Budget {
     frame,
-    // More than usual is for nothing.
-    picture: picture.min(usual(e.format, frame) * 2.0) as u32,
+    // More than the best is for nothing.
+    picture: picture.min(usual(e.format, frame, Quality::Best)) as u32,
     sound,
   })
 }
@@ -288,8 +309,37 @@ mod tests {
     let b = budget(&long(120, 3), &e, 0.96).expect("fits");
     assert!((most * 0.9..most).contains(&bytes(b, 120.0, 3.0)), "{b:?}");
     assert_eq!(budget(&long(7200, 1), &e, 0.96), None, "two hours can't");
-    let usual = budget(&long(60, 1), &Export::default(), 0.96).expect("any size");
-    assert!((5_000_000..8_000_000).contains(&usual.picture), "{usual:?}");
+  }
+
+  #[test]
+  fn better_quality_is_more_bits() {
+    let of = |quality, format| Export {
+      format,
+      quality,
+      ..Export::default()
+    };
+    let p = long(60, 1);
+    let bits = |quality, format| {
+      let b = budget(&p, &of(quality, format), 0.96).expect("any size");
+      b.picture
+    };
+    let all = Quality::ALL.map(|q| bits(q, Format::Mp4));
+    assert!((5_000_000..8_000_000).contains(&all[0]), "{all:?}");
+    assert!(
+      all[1] >= all[0] * 2 && all[2] >= all[1] * 19 / 10,
+      "{all:?}"
+    );
+    assert!(bits(Quality::High, Format::Hevc) < all[1]);
+    let huge = project((7680, 4320), 60.0);
+    let b = budget(&huge, &of(Quality::Best, Format::Mp4), 0.96).expect("any size");
+    assert_eq!(b.picture, 200_000_000, "never more than codecs take");
+    // A minute of full HD at 30, in high quality.
+    let mb = bytes(&p, &Export::default()).expect("any size") >> 20;
+    assert!((100..125).contains(&mb), "{mb}");
+    // A limit counts more than the quality.
+    let mut e = of(Quality::Best, Format::Mp4);
+    e.most = 10 << 20;
+    assert!(bytes(&p, &e).expect("fits") <= e.most);
   }
 
   #[test]

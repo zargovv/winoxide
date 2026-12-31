@@ -63,6 +63,7 @@ impl Film {
       fps: wish.fps as f32,
       bits: plan::bits(size, wish.fps),
       hevc: false,
+      fine: false,
     })?;
     // SAFETY: types made here, for a writer that lives for the calls.
     let (video, sound) = unsafe {

@@ -521,3 +521,30 @@ still hold us.
     a permission and says more than a widget needs; an address lookup would tell a third party. So it is off
     until it is turned on, and nothing is sent before there is a place. Open-Meteo needs no key that would
     have to be kept in the program.
+157. **An export has a quality, High unless chosen.** One bitrate had to do for all, and H.264 was written in
+    its Baseline profile, Windows' default. Now it is the High profile, which every player knows, and the choice
+    is bits per pixel (`plan.rs`): 0.1, 0.25 or 0.5. Measured with a moving clip of 1080p at 60, as PSNR to what
+    it was made of: 32.6 dB before, now 33.0, 35.9 and 39.1. Other settings of the encoders, such as two pictures
+    made of later ones or a variable bitrate, made no difference worth it on the graphics card, and each is one
+    more that some card may refuse. Windows' own encoder is told not to make pictures of later ones, as the
+    file then begins a picture late. A size limit counts more than the quality. The menu says how large the
+    file gets, about: a bitrate, unlike a constant quality, can be told before.
+158. **What a file says about its times is read by us where Windows gets it wrong** (`times.rs`). An MP4 may say
+    that a track begins later than its first piece, as nearly all with pictures out of order or with AAC do.
+    Windows' reader passes over that: *seen* with a flash and a beep at one moment, the picture came 45 ms after
+    the sound, and what was cut off without writing the file anew was there again. Of MKV and WebM it says half
+    the rate, and leaves out every second picture once it converts them. That is only put right where the
+    pictures, counted, really come twice as fast, so a Windows that says it right is left alone.
+159. **A recording in fragments is as long as what is in it.** Recorders write such files as they survive being
+    cut off. Windows plays them to the end and jumps in them, but says a length that is too short, or 0 after a
+    crash, and then they were cut to that or refused. So the length is taken from the last fragments, as far as
+    their samples are really in the file. In these files Windows does follow where tracks begin, but says 0 of
+    the first piece of sound whatever it is: the second tells. Where it can't jump, it is read from the start.
+160. **Playing doesn't wait for a picture.** A jump begins at the last whole picture before, so many are made on
+    the way that nobody sees. Each was fetched from the graphics card, which took most of the 1.3 s a jump into
+    a 1080p60 file took; now only the last one is: 0.14 s. Up to a second ahead is read on to instead of jumped
+    to. Play and Pause give up a picture on its way, and the time is told by the thread of the sound, so the
+    playhead moves while the first picture is made.
+161. **The Viewer says which track of sound it plays.** Windows begins with one of its own choice: the second in
+    files written by its own writer (Shutter's, and the Editor's with the tracks kept apart), heard by recording
+    the player's own sound. The Viewer said the first, and now chooses it.

@@ -1,6 +1,6 @@
 //! What can be done by the menus and by keys: to clips, and to the export.
 
-use editor_core::wire::Format;
+use editor_core::wire::{Format, Quality};
 use editor_core::{Clip, Place, SECOND, Us};
 use gpui::{Context, KeyDownEvent, Pixels, Point, Window};
 use look::{AskHost as _, Contents, Mark, MenuHost, MenuItem, Menus, Pressed, Reply};
@@ -47,6 +47,7 @@ pub enum Do {
   Shape(Option<(u32, u32)>),
   Format(Format),
   Height(u32),
+  Quality(Quality),
   Most(u64),
   Loudness,
   Apart(bool),
@@ -243,6 +244,7 @@ impl Editor {
         format!("Size: {}", Choice::height_name(c.height)),
         heights,
       ));
+      rows.push(self.quality_row());
       rows.push(leads("disk", Choice::limit_name(c.most), limits));
     }
     if editor_core::plan::holds_tracks(c.format) && self.sound_tracks() > 1 {
@@ -264,6 +266,22 @@ impl Editor {
     }
     let strip = vec![MenuItem::new("export", "Export…", Do::Export)];
     Contents { strip, rows }
+  }
+
+  /// How good the picture gets, with how large that makes the file. Under a
+  /// limit it is as good as fits.
+  fn quality_row(&self) -> MenuItem<Do> {
+    let c = self.choice;
+    if c.most > 0 {
+      let label = "Quality: as good as fits".into();
+      return leads("star", label, Vec::new()).enabled(false);
+    }
+    let ways = Quality::ALL.map(|q| MenuItem {
+      mark: Mark::Tick(c.quality == q),
+      ..MenuItem::new("", q.name(), Do::Quality(q)).hint(self.size_in(q))
+    });
+    let label = format!("Quality: {}", c.quality.name());
+    leads("star", label, ways.into())
   }
 
   /// Does it; true keeps the menu open, as for choices of the export.
@@ -291,6 +309,10 @@ impl Editor {
       }
       Do::Height(h) => {
         self.choose(|c| c.height = h, cx);
+        return self.reopen_export(cx);
+      }
+      Do::Quality(q) => {
+        self.choose(|c| c.quality = q, cx);
         return self.reopen_export(cx);
       }
       Do::Most(m) => {

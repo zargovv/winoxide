@@ -2,6 +2,7 @@
 //! and keeps the time by it: pictures follow the sound.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ use windows::core::Result;
 use super::reader::Sound;
 use crate::mix::{Mixer, RATE, Stream, frames_to_us};
 use crate::model::{Project, Source, Us};
+use crate::wire::Said;
 
 /// What is played, shared with the thread that plays it.
 pub type Shared = Arc<Mutex<Project>>;
@@ -26,14 +28,31 @@ pub type Shared = Arc<Mutex<Project>>;
 /// Playing, for as long as this is kept.
 pub struct Playing {
   stop: Arc<AtomicBool>,
-  clock: Arc<AtomicI64>,
+  clock: Arc<Clock>,
   thread: Option<JoinHandle<()>>,
 }
 
+/// Where playing is. The window is told from here: making a picture may take
+/// a while, and the time goes on meanwhile.
+struct Clock {
+  at: AtomicI64,
+  say: Sender<Said>,
+}
+
+impl Clock {
+  fn set(&self, at: Us) {
+    self.at.store(at, Ordering::Relaxed);
+    let _ = self.say.send(Said::Clock(at));
+  }
+}
+
 impl Playing {
-  pub fn start(project: Shared, from: Us) -> Self {
+  pub fn start(project: Shared, from: Us, say: Sender<Said>) -> Self {
     let stop = Arc::new(AtomicBool::new(false));
-    let clock = Arc::new(AtomicI64::new(from));
+    let clock = Arc::new(Clock {
+      at: AtomicI64::new(from),
+      say,
+    });
     let (s, c) = (stop.clone(), clock.clone());
     let thread = std::thread::Builder::new()
       .name("editor-sound".into())
@@ -44,7 +63,7 @@ impl Playing {
         let dry = std::env::var_os("EDITOR_DRY").is_some();
         if dry || speakers(&project, from, &s, &c).is_err() {
           // Without speakers, time goes on all the same.
-          silent(c.load(Ordering::Relaxed), &s, &c);
+          silent(c.at.load(Ordering::Relaxed), &s, &c);
         }
       })
       .ok();
@@ -58,7 +77,7 @@ impl Playing {
   /// Where it is.
   #[must_use]
   pub fn at(&self) -> Us {
-    self.clock.load(Ordering::Relaxed)
+    self.clock.at.load(Ordering::Relaxed)
   }
 }
 
@@ -71,12 +90,12 @@ impl Drop for Playing {
   }
 }
 
-fn silent(from: Us, stop: &AtomicBool, clock: &AtomicI64) {
+fn silent(from: Us, stop: &AtomicBool, clock: &Clock) {
   let began = Instant::now();
   while !stop.load(Ordering::Relaxed) {
     std::thread::sleep(Duration::from_millis(10));
     let gone = began.elapsed().as_micros() as i64;
-    clock.store(from + gone, Ordering::Relaxed);
+    clock.set(from + gone);
   }
 }
 
@@ -87,7 +106,7 @@ pub fn open_sound(s: &Source, stream: u8) -> Option<Box<dyn Stream>> {
     .map(|s| Box::new(s) as Box<dyn Stream>)
 }
 
-fn speakers(project: &Shared, from: Us, stop: &AtomicBool, clock: &AtomicI64) -> Result<()> {
+fn speakers(project: &Shared, from: Us, stop: &AtomicBool, clock: &Clock) -> Result<()> {
   // SAFETY: Windows' audio, used on this thread only; buffers are written
   // within what was asked for.
   unsafe {
@@ -134,7 +153,7 @@ fn speakers(project: &Shared, from: Us, stop: &AtomicBool, clock: &AtomicI64) ->
         written += i64::from(free);
       }
       let heard = written - i64::from(client.GetCurrentPadding()?);
-      clock.store(from + frames_to_us(heard), Ordering::Relaxed);
+      clock.set(from + frames_to_us(heard));
       std::thread::sleep(Duration::from_millis(8));
     }
     let _ = client.Stop();

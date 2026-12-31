@@ -4,17 +4,19 @@
 use std::path::Path;
 
 use windows::Win32::Media::MediaFoundation::{
-  IMFAttributes, IMFDXGIDeviceManager, IMFMediaType, IMFSample, IMFSinkWriter,
-  MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
-  MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
-  MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO,
-  MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES,
-  MF_MT_YUV_MATRIX, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_D3D_MANAGER,
+  CODECAPI_AVEncMPVDefaultBPictureCount, IMFAttributes, IMFDXGIDeviceManager, IMFMediaType,
+  IMFSample, IMFSinkWriter, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+  MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
+  MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+  MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
+  MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+  MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_D3D_MANAGER,
   MF_SINK_WRITER_DISABLE_THROTTLING, MFAudioFormat_AAC, MFAudioFormat_MP3, MFAudioFormat_PCM,
   MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
   MFCreateSinkWriterFromURL, MFMediaType_Audio, MFMediaType_Video, MFNominalRange_16_235,
   MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
   MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709,
+  eAVEncH264VProfile_High,
 };
 use windows::core::{GUID, HSTRING, Result};
 
@@ -44,6 +46,9 @@ pub struct Picture {
   /// Bits a second.
   pub bits: u32,
   pub hevc: bool,
+  /// With all that H.264 can do, which every player knows by now, and not
+  /// only the little that is quick to write: better at the same size.
+  pub fine: bool,
 }
 
 /// Of a stream of pictures: as it is in the file, and as it is given (NV12).
@@ -75,7 +80,26 @@ pub fn video_types(p: &Picture) -> Result<(IMFMediaType, IMFMediaType)> {
       t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
     }
     out.SetUINT32(&MF_MT_AVG_BITRATE, p.bits)?;
+    if p.fine && !p.hevc {
+      out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+    }
     Ok((out, input))
+  }
+}
+
+/// What Windows' own encoder is asked for: no pictures made of later ones, or
+/// the file begins a picture late.
+///
+/// # Errors
+/// If Windows' media parts aren't there.
+pub fn in_order() -> Result<IMFAttributes> {
+  // SAFETY: plain creation and a setting.
+  unsafe {
+    let mut with: Option<IMFAttributes> = None;
+    MFCreateAttributes(&raw mut with, 1)?;
+    let with = with.ok_or_else(windows::core::Error::empty)?;
+    with.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0)?;
+    Ok(with)
   }
 }
 

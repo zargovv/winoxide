@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Media::MediaFoundation::IMFSinkWriter;
@@ -229,11 +230,13 @@ fn encode(job: &Job, p: &mut Progress, missed: &mut Vec<String>) -> Result<()> {
       fps: frame.fps,
       bits: job.budget.picture,
       hevc: e.format == Format::Hevc,
+      fine: true,
     })?;
+    let ways = (!job.on_card).then(film::in_order).transpose()?;
     // SAFETY: types made above, for a writer that lives for the calls.
     unsafe {
       let n = w.AddStream(&out)?;
-      w.SetInputMediaType(n, &input, None)?;
+      w.SetInputMediaType(n, &input, ways.as_ref())?;
       Some(n)
     }
   } else {
@@ -261,7 +264,7 @@ fn encode(job: &Job, p: &mut Progress, missed: &mut Vec<String>) -> Result<()> {
   // SAFETY: the writer is set up.
   unsafe { w.BeginWriting()? };
   if let Some(n) = video {
-    let mut layers = Layers::new(Care::Exact);
+    let mut layers = Layers::new(Care::Exact, Arc::default());
     let count = plan::frames(length, frame.fps);
     for k in 0..count {
       if p.cancel.load(Ordering::Relaxed) {

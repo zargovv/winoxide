@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use photos::Reader;
 use windows::core::Result;
@@ -55,6 +56,9 @@ struct Seen {
 
 pub struct Layers {
   care: Care,
+  /// Something else is wanted: a frame being made is given up, and is of no
+  /// use.
+  hurry: Arc<AtomicBool>,
   /// The one used last at the end.
   seen: Vec<Seen>,
   photos: Option<Reader>,
@@ -80,9 +84,10 @@ fn stepped(scale: f32, care: Care) -> f32 {
 
 impl Layers {
   #[must_use]
-  pub fn new(care: Care) -> Self {
+  pub fn new(care: Care, hurry: Arc<AtomicBool>) -> Self {
     Self {
       care,
+      hurry,
       seen: Vec::new(),
       photos: Reader::new().ok(),
       writer: Writer::new().ok(),
@@ -110,6 +115,7 @@ impl Layers {
       }
     }
     self.make_room(&clips);
+    let hurry = self.hurry.clone();
     for clip in clips.into_iter().rev() {
       let source = p.source(clip.source);
       let now = self.take(clip, source, size);
@@ -118,9 +124,9 @@ impl Layers {
       let level = clip.level(at);
       match &mut now.from {
         From::Film { pictures, last } => {
-          match pictures.at(clip.source_time(at)) {
+          match pictures.at(clip.source_time(at), || hurry.load(Ordering::Relaxed)) {
             Ok(Some(bytes)) => *last = bytes,
-            // Past its last picture: that stays.
+            // Past its last picture, or given up: that stays.
             Ok(None) => {}
             Err(_) => source.into_iter().for_each(&mut failed),
           }
